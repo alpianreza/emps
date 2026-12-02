@@ -239,8 +239,8 @@ class KpiManager extends Component
             'safety_inspections' => 'Catatan Inspeksi & Laporan Bahaya K3',
             'safety_violations + safety_inspections' => 'Log Pelanggaran & Penutupan Temuan K3',
             'safety_violations' => 'Log Pelanggaran Keselamatan Kerja (K3)',
-            'five_s_audits (attribution=individual)' => 'Audit 5S Area Kerja Individu',
-            'five_s_audits + audit_findings' => 'Audit 5S Individu & Penutupan Temuan',
+            'five_s_audits (attribution=individual)' => 'Audit 5R Area Kerja Individu',
+            'five_s_audits + audit_findings' => 'Audit 5R Individu & Tindak Lanjut Temuan',
             'cutting_qc_logs' => 'Log Cek Akurasi Potong Cutting',
             'cutting_marker_records' => 'Laporan Efisiensi Marker & Kain',
             'cutting_bundling_checks' => 'Pengecekan Bundling Panel Cutting',
@@ -761,7 +761,7 @@ class KpiManager extends Component
             $s5 = max(0, 100 - (5 * $mult));
 
             return [
-                "Cacat 0% → Skor sempurna 100",
+                'Cacat 0% → Skor sempurna 100',
                 "Cacat 1% → 100 − (1 × {$mult}) = Skor {$s1}",
                 "Cacat 2% → 100 − (2 × {$mult}) = Skor {$s2}",
                 "Cacat 5% → 100 − (5 × {$mult}) = Skor {$s5}",

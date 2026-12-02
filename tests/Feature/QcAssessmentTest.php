@@ -194,19 +194,19 @@ class QcAssessmentTest extends TestCase
 
         $eval = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
 
+        // Simplified evidence-based QC: actual inspection counts apply regardless of root-cause attribution!
+        // 10 actual defects / 200 inspected = 5.00% -> QC-DEF=40.00, QC-FPY=95.00; 6 rework / 200 = 3.00% -> QC-RWK=70.00 => 62.50
         $this->assertTrue($eval['is_complete']);
-        $this->assertEquals(0, $eval['metrics']['operator_defect_qty']);
-        $this->assertEquals(10, $eval['metrics']['non_operator_defect_qty']);
-        $this->assertEquals(0, $eval['metrics']['operator_rework_qty']);
-        $this->assertEquals(6, $eval['metrics']['non_operator_rework_qty']);
-        $this->assertEquals(0, $eval['metrics']['repeated_operator_events']);
-        $this->assertEquals('100.00', $eval['indicators']['QC-DEF']['score']);
-        $this->assertEquals('100.00', $eval['indicators']['QC-RWK']['score']);
-        $this->assertEquals('100.00', $eval['indicators']['QC-RPT']['score']);
-        $this->assertEquals('100.00', $eval['indicators']['QC-FPY']['score']);
-        $this->assertEquals('100.00', $eval['indicators']['QC-CMP']['score']);
-        $this->assertEquals('100.00', $eval['indicators']['QC-SLF']['score']);
-        $this->assertEquals('100.00', $eval['total_score']);
+        $this->assertEquals(10, $eval['metrics']['actual_defect_qty']);
+        $this->assertEquals(6, $eval['metrics']['actual_rework_qty']);
+        $this->assertTrue($eval['metrics']['attribution_excluded_from_score']);
+        $this->assertEquals('40.00', $eval['indicators']['QC-DEF']['score']);
+        $this->assertEquals('95.00', $eval['indicators']['QC-FPY']['score']);
+        $this->assertEquals('70.00', $eval['indicators']['QC-RWK']['score']);
+        $this->assertArrayNotHasKey('QC-RPT', $eval['indicators']);
+        $this->assertArrayNotHasKey('QC-CMP', $eval['indicators']);
+        $this->assertArrayNotHasKey('QC-SLF', $eval['indicators']);
+        $this->assertEquals('62.50', $eval['total_score']);
     }
 
     public function test_operator_defects_severity_weighting_rework_repeated_fpy_compliance_and_self_detection_bcmath(): void
@@ -216,7 +216,7 @@ class QcAssessmentTest extends TestCase
 
         $op = $this->makeOperator('YHS95003', '3215049500000003', 'Operator Kalkulasi Bcmath');
 
-        // Inspection 1: 200 pcs, non-compliant, 2 self-detected, 6 operator defects (2 minor + 2 major + 2 critical repeated)
+        // Inspection 1: 200 pcs, 6 actual defects (2+2+2), 4 rework
         $qcService->recordInspection($op, [
             'production_order_id' => $this->order->id,
             'operation_id' => $this->operation->id,
@@ -226,19 +226,19 @@ class QcAssessmentTest extends TestCase
             'quality_compliance_flag' => false,
         ], [
             [
-                'defect_category_id' => $this->cats['DEF-THR']->id, // Minor 0.5x -> 1.0 weighted
+                'defect_category_id' => $this->cats['DEF-THR']->id,
                 'root_cause_id' => $this->rcas['RCA-OP']->id,
                 'defect_qty' => 2,
                 'rework_qty' => 0,
             ],
             [
-                'defect_category_id' => $this->cats['DEF-BRK']->id, // Major 1.0x -> 2.0 weighted
+                'defect_category_id' => $this->cats['DEF-BRK']->id,
                 'root_cause_id' => $this->rcas['RCA-OP']->id,
                 'defect_qty' => 2,
                 'rework_qty' => 0,
             ],
             [
-                'defect_category_id' => $this->cats['DEF-LBL']->id, // Critical 2.0x -> 4.0 weighted
+                'defect_category_id' => $this->cats['DEF-LBL']->id,
                 'root_cause_id' => $this->rcas['RCA-OP']->id,
                 'defect_qty' => 2,
                 'rework_qty' => 4,
@@ -246,7 +246,7 @@ class QcAssessmentTest extends TestCase
             ],
         ], $this->qcAdmin->id);
 
-        // Inspection 2: 200 pcs, compliant, zero defect -> total inspected = 400 pcs
+        // Inspection 2: 200 pcs, zero defect -> total inspected = 400 pcs
         $qcService->recordInspection($op, [
             'production_order_id' => $this->order->id,
             'operation_id' => $this->operation->id,
@@ -258,16 +258,15 @@ class QcAssessmentTest extends TestCase
 
         $eval = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
 
+        // 6 / 400 = 1.50% * 12 = 18.00 -> QC-DEF=82.00; FPY=(400-6)/400 = 98.50; RWK=4/400=1.00%*10=10 -> 90.00
+        // Total = 82*0.50 + 98.50*0.30 + 90*0.20 = 41.00 + 29.55 + 18.00 = 88.55
         $this->assertTrue($eval['is_complete']);
-        $this->assertEquals(6, $eval['metrics']['operator_defect_qty']);
-        $this->assertEquals('7.00', $eval['metrics']['weighted_operator_defect_qty']);
-        $this->assertEquals('79.00', $eval['indicators']['QC-DEF']['score']);
-        $this->assertEquals('90.00', $eval['indicators']['QC-RWK']['score']);
-        $this->assertEquals('85.00', $eval['indicators']['QC-RPT']['score']);
+        $this->assertEquals(6, $eval['metrics']['actual_defect_qty']);
+        $this->assertEquals(4, $eval['metrics']['actual_rework_qty']);
+        $this->assertEquals('82.00', $eval['indicators']['QC-DEF']['score']);
         $this->assertEquals('98.50', $eval['indicators']['QC-FPY']['score']);
-        $this->assertEquals('50.00', $eval['indicators']['QC-CMP']['score']);
-        $this->assertEquals('25.00', $eval['indicators']['QC-SLF']['score']);
-        $this->assertEquals('79.43', $eval['total_score']);
+        $this->assertEquals('90.00', $eval['indicators']['QC-RWK']['score']);
+        $this->assertEquals('88.55', $eval['total_score']);
     }
 
     public function test_defect_investigation_reattribution_selectively_syncs_rework_audits_and_restores_score(): void
@@ -302,16 +301,15 @@ class QcAssessmentTest extends TestCase
         ], $this->qcAdmin->id);
 
         $beforeEval = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
-        $this->assertEquals(5, $beforeEval['metrics']['operator_defect_qty']);
-        $this->assertEquals(5, $beforeEval['metrics']['operator_rework_qty']);
-        $this->assertEquals(1, $beforeEval['metrics']['under_investigation_count']);
+        $this->assertEquals(5, $beforeEval['metrics']['actual_defect_qty']);
+        $this->assertEquals(5, $beforeEval['metrics']['actual_rework_qty']);
 
         /** @var DefectRecord $disputedDefect */
         $disputedDefect = $inspection->defectRecords->firstWhere('defect_category_id', $this->cats['DEF-PCK']->id);
         /** @var DefectRecord $verifiedDefect */
         $verifiedDefect = $inspection->defectRecords->firstWhere('defect_category_id', $this->cats['DEF-BRK']->id);
 
-        // Re-attribute disputed defect to Machine -> ONLY its linked rework flips to affects_operator_score = false
+        // Re-attributing root cause updates quality report history & audit log, WITHOUT changing individual QC score!
         $updated = $qcService->investigateDefect(
             $disputedDefect,
             $this->rcas['RCA-MCH']->id,
@@ -336,14 +334,17 @@ class QcAssessmentTest extends TestCase
         ]);
 
         $midEval = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
-        $this->assertEquals(2, $midEval['metrics']['operator_defect_qty']);
-        $this->assertEquals(3, $midEval['metrics']['non_operator_defect_qty']);
-        $this->assertEquals(2, $midEval['metrics']['operator_rework_qty']);
-        $this->assertEquals(3, $midEval['metrics']['non_operator_rework_qty']);
-        $this->assertEquals(0, $midEval['metrics']['under_investigation_count']);
-        $this->assertTrue(bccomp((string) $midEval['total_score'], (string) $beforeEval['total_score'], 2) > 0);
+        $this->assertEquals(5, $midEval['metrics']['actual_defect_qty']);
+        $this->assertEquals($beforeEval['total_score'], $midEval['total_score']);
 
-        // Dismiss the remaining defect -> full score recovery to 100.00 without manual score editing
+        // Dismissing BOTH defects as entry errors (DISMISSED) recovers full score to 100.00!
+        $qcService->investigateDefect(
+            $disputedDefect,
+            $this->rcas['RCA-MCH']->id,
+            InvestigationStatus::DISMISSED,
+            'Dibatalkan: salah catat batch inspeksi.',
+            $this->qcAdmin->id
+        );
         $qcService->investigateDefect(
             $verifiedDefect,
             $this->rcas['RCA-OP']->id,
@@ -353,8 +354,9 @@ class QcAssessmentTest extends TestCase
         );
 
         $afterEval = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
-        $this->assertEquals(0, $afterEval['metrics']['operator_defect_qty']);
-        $this->assertEquals(0, $afterEval['metrics']['operator_rework_qty']);
+        $this->assertEquals(0, $afterEval['metrics']['actual_defect_qty']);
+        $this->assertEquals(0, $afterEval['metrics']['actual_rework_qty']);
+        $this->assertEquals(5, $afterEval['metrics']['dismissed_defect_qty']);
         $this->assertEquals('100.00', $afterEval['total_score']);
     }
 

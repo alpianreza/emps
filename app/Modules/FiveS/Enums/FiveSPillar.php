@@ -13,27 +13,27 @@ enum FiveSPillar: string
     public function label(): string
     {
         return match ($this) {
-            self::SEIRI => 'Seiri (Ringkas)',
-            self::SEITON => 'Seiton (Rapi)',
-            self::SEISO => 'Seiso (Resik)',
-            self::SEIKETSU => 'Seiketsu (Rawat)',
-            self::SHITSUKE => 'Shitsuke (Rajin)',
+            self::SEIRI => 'Ringkas (Seiri)',
+            self::SEITON => 'Rapi (Seiton)',
+            self::SEISO => 'Resik (Seiso)',
+            self::SEIKETSU => 'Rawat (Seiketsu)',
+            self::SHITSUKE => 'Rajin (Shitsuke)',
         };
     }
 
     public function shortLabel(): string
     {
         return match ($this) {
-            self::SEIRI => 'Seiri',
-            self::SEITON => 'Seiton',
-            self::SEISO => 'Seiso',
-            self::SEIKETSU => 'Seiketsu',
-            self::SHITSUKE => 'Shitsuke',
+            self::SEIRI => 'Ringkas',
+            self::SEITON => 'Rapi',
+            self::SEISO => 'Resik',
+            self::SEIKETSU => 'Rawat',
+            self::SHITSUKE => 'Rajin',
         };
     }
 
     /**
-     * Standard 4-item objective garment floor checklist per 5S pillar (25 points each = 100%).
+     * Standard 4-item objective garment floor checklist per 5R pillar (25 points each = 100%).
      *
      * @return array<string, string>
      */
@@ -59,15 +59,15 @@ enum FiveSPillar: string
                 'cleaning_tools_ready' => 'Peralatan kebersihan stasiun bersih & siap pakai',
             ],
             self::SEIKETSU => [
-                'visual_std_followed' => 'Standar visual 5S & batas warna area dipatuhi konsisten',
+                'visual_std_followed' => 'Standar visual 5R & batas warna area dipatuhi konsisten',
                 'checklist_updated' => 'Checklist kebersihan harian stasiun terisi lengkap',
                 'lighting_ergonomic' => 'Pencahayaan & penataan stasiun sesuai standar perawatan',
-                'prev_finding_sustained' => 'Tidak ada pengulangan temuan 5S dari audit sebelumnya',
+                'prev_finding_sustained' => 'Tidak ada pengulangan temuan 5R dari audit sebelumnya',
             ],
             self::SHITSUKE => [
                 'daily_habit' => 'Kebiasaan membersihkan stasiun 5 menit sebelum pulang dijalankan',
                 'uniform_badge' => 'Seragam, ID card, & atribut kerja sesuai ketentuan perusahaan',
-                'audit_cooperation' => 'Responsif & proaktif menindaklanjuti masukan auditor 5S',
+                'audit_cooperation' => 'Responsif & proaktif menindaklanjuti masukan auditor 5R',
                 'discipline_rules' => 'Tidak makan/minum/meletakkan barang pribadi di meja produksi',
             ],
         };

@@ -60,11 +60,11 @@ class FiveSAudit extends Model
     {
         static::updating(static function (self $audit): void {
             if ($audit->getOriginal('is_locked') === true) {
-                throw new LogicException('Catatan audit 5S pada periode terkunci tidak dapat diubah langsung; gunakan Correction Request.');
+                throw new LogicException('Catatan audit 5R pada periode terkunci tidak dapat diubah langsung; gunakan Correction Request.');
             }
 
             if ($audit->getOriginal('evidence_path') !== null && ($audit->isDirty('evidence_path') || $audit->isDirty('evidence_original_name'))) {
-                throw new LogicException('Bukti audit 5S (evidence) bersifat immutable dan tidak dapat dihapus atau diganti.');
+                throw new LogicException('Bukti audit 5R (evidence) bersifat immutable dan tidak dapat dihapus atau diganti.');
             }
 
             $immutableCols = [
@@ -88,7 +88,7 @@ class FiveSAudit extends Model
         });
 
         static::deleting(static function (): void {
-            throw new LogicException('Catatan audit 5S (five_s_audits) bersifat immutable dan tidak dapat dihapus.');
+            throw new LogicException('Catatan audit 5R (five_s_audits) bersifat immutable dan tidak dapat dihapus.');
         });
     }
 

@@ -387,15 +387,13 @@ class NonHrdAssessmentIntegrationTest extends TestCase
         $this->seedPerfectHse($e11);
         $this->seedPerfectFiveS($e11);
 
-        // EMP012: Data QC tanpa root cause -> rejected on write -> QC stays PENDING
-        $e12 = $this->makeEmp('EMP012', 12, 'EMP012 QC No RCA');
+        // EMP012: Data QC tidak valid (defect_qty > inspection_qty) -> rejected on write -> QC stays PENDING
+        $e12 = $this->makeEmp('EMP012', 12, 'EMP012 QC Invalid Input');
         $this->seedPerfectHrd($e12);
         $this->seedPerfectProd($e12);
         $qcRejected = false;
         try {
-            $qc->recordInspection($e12, ['production_order_id' => $this->order->id, 'operation_id' => $this->op1->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 100], [
-                ['defect_category_id' => $this->cats['DEF-BRK']->id, 'root_cause_id' => null, 'defect_qty' => 5],
-            ], $this->admin->id);
+            $qc->recordInspection($e12, ['production_order_id' => $this->order->id, 'operation_id' => $this->op1->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 100, 'defect_qty' => 150], [], $this->admin->id);
         } catch (ValidationException) {
             $qcRejected = true;
         }
@@ -545,35 +543,40 @@ class NonHrdAssessmentIntegrationTest extends TestCase
             'completion_status' => TrainingCompletionStatus::COMPLETED,
         ]);
 
-        // Verify Production math: available = 480 + 120 - 60 = 540m; earned = 300*1 + 105*2 = 510m; active = 510m
+        // Verify Production math: actual working = 480 + 120 = 600m (downtime stored as operational log only); earned = 300*1 + 105*2 = 510m => 85.00%
         $prodEval = app(ProductionScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30');
-        $this->assertEquals(540, $prodEval['metrics']['available_working_minutes']);
+        $this->assertEquals(600, $prodEval['metrics']['available_working_minutes']);
         $this->assertEquals('510.00', $prodEval['metrics']['earned_standard_minutes']);
-        $this->assertEquals('94.44', $prodEval['indicators']['PROD-PRD']['score']);
-        $this->assertEquals('94.44', $prodEval['indicators']['PROD-UTL']['score']);
+        $this->assertEquals('85.00', $prodEval['indicators']['PROD-TGT']['score']);
+        $this->assertEquals('85.00', $prodEval['indicators']['PROD-PRD']['score']);
+        $this->assertArrayNotHasKey('PROD-UTL', $prodEval['indicators']);
 
-        // Other section isolated from SEW power outage
+        // Other section employee unaffected: 480/480 = 100.00%
         $otherEval = app(ProductionScoringService::class)->evaluate($empOtherSec, '2026-11-01', '2026-11-30');
         $this->assertEquals(480, $otherEval['metrics']['available_working_minutes']);
 
-        // Verify QC ignores 5 machine defects/rework and counts only 4 operator defects (weighted = 2*0.5 + 2*1.0 = 3.0) & 3 operator rework
+        // Verify QC uses pure actual defects (2+2+5 = 9 actual defects) & actual rework (2+1+5 = 8 actual rework) out of 200 inspected
+        // QC-DEF = 100 - (9/200*100*12) = 100 - 54 = 46.00; QC-FPY = 191/200 = 95.50; QC-RWK = 100 - (8/200*100*10) = 60.00
         $qcEval = app(QcScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30');
-        $this->assertEquals(4, $qcEval['metrics']['operator_defect_qty']);
-        $this->assertEquals(5, $qcEval['metrics']['non_operator_defect_qty']);
-        $this->assertEquals('3.00', $qcEval['metrics']['weighted_operator_defect_qty']);
-        $this->assertEquals(3, $qcEval['metrics']['operator_rework_qty']);
-        $this->assertEquals('82.00', $qcEval['indicators']['QC-DEF']['score']);
-        $this->assertEquals('85.00', $qcEval['indicators']['QC-RWK']['score']);
+        $this->assertEquals(9, $qcEval['metrics']['actual_defect_qty']);
+        $this->assertEquals(8, $qcEval['metrics']['actual_rework_qty']);
+        $this->assertEquals('46.00', $qcEval['indicators']['QC-DEF']['score']);
+        $this->assertEquals('95.50', $qcEval['indicators']['QC-FPY']['score']);
+        $this->assertEquals('60.00', $qcEval['indicators']['QC-RWK']['score']);
 
-        // Verify IE net delta = +2 (L1 -> L3) and efficiency synced to exact 510/540 = 94.44%
+        // Verify IE uses current verified competency L3 (75.00) without baseline delta or efficiency duplication
         $ieEval = app(IeScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30');
-        $this->assertEquals(2, $ieEval['metrics']['period_level_delta']);
-        $this->assertEquals('94.44', $ieEval['indicators']['IE-EFF']['score']);
+        $this->assertEquals('75.00', $ieEval['indicators']['IE-SKL']['score']);
+        $this->assertEquals('75.00', $ieEval['total_score']);
+        $this->assertArrayNotHasKey('IE-IMP', $ieEval['indicators']);
+        $this->assertArrayNotHasKey('IE-EFF', $ieEval['indicators']);
 
-        // Verify HSE point-in-time training (0% in Nov, 100% in Dec)
+        // Verify HSE does NOT penalize uncompleted HRD training (4 verified K3 indicators = 100.00 in both Nov and Dec)
         $hseNov = app(HseScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30');
         $hseDec = app(HseScoringService::class)->evaluate($emp, '2026-12-01', '2026-12-31');
-        $this->assertEquals('0.00', $hseNov['indicators']['HSE-TRN']['score']);
-        $this->assertEquals('100.00', $hseDec['indicators']['HSE-TRN']['score']);
+        $this->assertEquals('100.00', $hseNov['total_score']);
+        $this->assertEquals('100.00', $hseDec['total_score']);
+        $this->assertArrayNotHasKey('HSE-TRN', $hseNov['indicators']);
+        $this->assertArrayNotHasKey('HSE-HZD', $hseNov['indicators']);
     }
 }

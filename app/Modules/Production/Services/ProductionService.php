@@ -305,31 +305,16 @@ class ProductionService
                 ]
             );
 
-            // Compute non-operator downtime affecting this employee/section on this date
-            $nonOpDowntime = (int) DowntimeRecord::query()
-                ->whereDate('record_date', $date)
-                ->where('attributable_to_operator', false)
-                ->where(function ($q) use ($employee): void {
-                    $q->where('employee_id', $employee->id);
-                    if ($employee->section_id !== null) {
-                        $q->orWhere(function ($secQ) use ($employee): void {
-                            $secQ->whereNull('employee_id')
-                                ->where('section_id', $employee->section_id);
-                        });
-                    }
-                })
-                ->sum('downtime_minutes');
-
             $totalWorkingMinutes = $wh->effective_working_minutes + $wh->overtime_minutes;
-            $availableMinutes = max(1, $totalWorkingMinutes - $nonOpDowntime);
 
             // Earned Standard Minutes = Actual Output × SMV Applied (bcmath exact)
             $earnedMinutes = bcmul((string) $actualOutput, $smvApplied, 4);
 
-            // Adjusted Target Snapshot calibrated to available working minutes (including overtime) & SMV
+            // Target Snapshot calibrated purely to recorded working minutes (regular + overtime) & SMV
+            // Downtime records remain stored as operational logs only and NEVER alter scoring targets.
             $adjustedTarget = isset($data['adjusted_target_qty']) && $data['adjusted_target_qty'] !== ''
                 ? number_format((float) $data['adjusted_target_qty'], 2, '.', '')
-                : bcdiv((string) $availableMinutes, $smvApplied, 2);
+                : bcdiv((string) $totalWorkingMinutes, $smvApplied, 2);
 
             $baseTargetQty = max(1, (int) round((float) bcdiv((string) $totalWorkingMinutes, $smvApplied, 2)));
 
@@ -342,11 +327,9 @@ class ProductionService
                 'base_target_qty' => $baseTargetQty,
                 'adjusted_target_qty' => $adjustedTarget,
                 'smv_used' => $smvApplied,
-                'working_minutes_planned' => $wh->effective_working_minutes,
+                'working_minutes_planned' => $totalWorkingMinutes,
                 'version' => 1,
-                'change_reason' => $nonOpDowntime > 0
-                    ? "Target dikalibrasi otomatis untuk non-operator downtime {$nonOpDowntime} menit"
-                    : 'Target standar berbasis SMV & faktor kesulitan style',
+                'change_reason' => 'Target standar berbasis SMV, jam kerja aktual, & faktor kesulitan style',
                 'created_by' => $actorId,
             ]);
 

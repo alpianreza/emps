@@ -70,25 +70,32 @@ class QcService
                 ]);
             }
             if ($qty > 0) {
-                if (empty($d['defect_category_id']) || empty($d['root_cause_id'])) {
+                if (empty($d['defect_category_id'])) {
                     throw ValidationException::withMessages([
-                        'root_cause_id' => 'Setiap temuan defect wajib memiliki kategori defect dan root cause yang valid.',
+                        'defect_category_id' => 'Setiap rincian temuan defect wajib memilih kategori defect yang valid.',
                     ]);
                 }
-                $dupKey = ((int) $d['defect_category_id']).':'.((int) $d['root_cause_id']).':'.((bool) ($d['is_repeated_defect'] ?? false) ? '1' : '0');
+                $rcaKey = ! empty($d['root_cause_id']) ? (int) $d['root_cause_id'] : 0;
+                $dupKey = ((int) $d['defect_category_id']).':'.$rcaKey.':'.((bool) ($d['is_repeated_defect'] ?? false) ? '1' : '0');
                 if (isset($seenDefectKeys[$dupKey])) {
                     throw ValidationException::withMessages([
-                        'defect_qty' => 'Duplikasi baris defect dengan kategori dan root cause yang sama dalam satu inspeksi tidak diizinkan.',
+                        'defect_qty' => 'Duplikasi baris defect dengan kategori yang sama dalam satu inspeksi tidak diizinkan.',
                     ]);
                 }
                 $seenDefectKeys[$dupKey] = true;
             }
             $totalDefectQty += $qty;
         }
-        if ($totalDefectQty === 0 && isset($inspectionData['defect_qty']) && (int) $inspectionData['defect_qty'] > 0) {
-            throw ValidationException::withMessages([
-                'defect_qty' => 'Setiap temuan defect wajib dilengkapi klasifikasi kategori dan root cause agar atribusi skor akurat.',
-            ]);
+
+        // Evidence-based simplified QC: direct actual defect_qty is allowed without forcing speculative root-cause blame
+        if ($totalDefectQty === 0 && isset($inspectionData['defect_qty'])) {
+            $directDefect = (int) $inspectionData['defect_qty'];
+            if ($directDefect < 0) {
+                throw ValidationException::withMessages([
+                    'defect_qty' => 'Jumlah defect tidak boleh bernilai negatif.',
+                ]);
+            }
+            $totalDefectQty = $directDefect;
         }
 
         if ($totalDefectQty > $inspectionQty) {
@@ -117,6 +124,8 @@ class QcService
                 'notes' => $inspectionData['notes'] ?? null,
             ]);
 
+            $defaultInformationalRootCause = null;
+
             foreach ($defects as $def) {
                 $qty = (int) ($def['defect_qty'] ?? 0);
                 if ($qty <= 0) {
@@ -129,19 +138,31 @@ class QcService
                         'defect_category_id' => 'Kategori defect tidak ditemukan atau sudah tidak aktif.',
                     ]);
                 }
-                $rootCause = DefectRootCause::query()->where('is_active', true)->find((int) $def['root_cause_id']);
-                if (! $rootCause) {
-                    throw ValidationException::withMessages([
-                        'root_cause_id' => 'Root cause defect tidak ditemukan atau sudah tidak aktif.',
-                    ]);
+
+                if (! empty($def['root_cause_id'])) {
+                    $rootCause = DefectRootCause::query()->where('is_active', true)->find((int) $def['root_cause_id']);
+                    if (! $rootCause) {
+                        throw ValidationException::withMessages([
+                            'root_cause_id' => 'Root cause defect tidak ditemukan atau sudah tidak aktif.',
+                        ]);
+                    }
+                } else {
+                    $defaultInformationalRootCause ??= DefectRootCause::query()->where('is_active', true)->orderBy('id')->first();
+                    if (! $defaultInformationalRootCause) {
+                        throw ValidationException::withMessages([
+                            'root_cause_id' => 'Master root cause kualitas belum tersedia di database.',
+                        ]);
+                    }
+                    $rootCause = $defaultInformationalRootCause;
                 }
+
                 $invStatus = isset($def['investigation_status'])
                     ? ($def['investigation_status'] instanceof InvestigationStatus
                         ? $def['investigation_status']
                         : InvestigationStatus::from((string) $def['investigation_status']))
                     : InvestigationStatus::VERIFIED;
 
-                // STRICT SECTION 9 RULE: ONLY operator root cause (and non-dismissed) affects operator score!
+                // Root cause metadata is preserved strictly for quality analysis reports (no longer filters individual score)
                 $affectsOperator = $rootCause->affects_operator_score && $invStatus !== InvestigationStatus::DISMISSED;
 
                 $defectRecord = DefectRecord::query()->create([

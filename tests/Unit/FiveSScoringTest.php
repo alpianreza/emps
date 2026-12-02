@@ -187,8 +187,9 @@ class FiveSScoringTest extends TestCase
 
         $eval = app(FiveSScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30');
         $this->assertTrue($eval['is_complete']);
-        $this->assertEquals('75.00', $eval['indicators']['5S-SEITON']['score']);
+        $this->assertEquals('75.00', $eval['indicators']['5R-RAPI']['score']);
         $this->assertEquals('95.00', $eval['total_score']);
         $this->assertEquals(1, $eval['metrics']['open_findings_count']);
+        $this->assertTrue($eval['metrics']['findings_penalty_excluded_from_score']);
     }
 }

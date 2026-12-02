@@ -93,67 +93,43 @@ class ManualVsSystemScoringTest extends TestCase
     }
 
     /**
-     * Pure independent mathematical computation for Production (25% of Final).
+     * Pure independent mathematical computation for Simplified Evidence-Based Production (25% of Final).
+     * Indicators: PROD-TGT (45%), PROD-PRD (35%), PROD-RWK (20%). Zero downtime/flexibility/manual flags.
      */
     private function manualProductionScore(
         float $earnedMinutes,
-        float $availableMinutes,
-        float $operatorDowntimeMinutes,
-        int $onTimeRecords,
-        int $totalRecords,
+        float $actualWorkingMinutes,
         int $actualOutput,
         int $reworkQty,
-        int $sopCompliantRecords,
-        int $distinctProductiveOps,
     ): float {
-        $tgt = min(100.0, round(($earnedMinutes / $availableMinutes) * 100.0, 2));
-        $prd = min(100.0, round(($earnedMinutes / $availableMinutes) * 100.0, 2));
-        $activeMin = max(0.0, $availableMinutes - $operatorDowntimeMinutes);
-        $utl = min(100.0, round(($activeMin / $availableMinutes) * 100.0, 2));
-        $cmp = round(($onTimeRecords / $totalRecords) * 100.0, 2);
+        $tgt = min(100.0, round(($earnedMinutes / $actualWorkingMinutes) * 100.0, 2));
+        $prd = min(100.0, round(($earnedMinutes / $actualWorkingMinutes) * 100.0, 2));
         $rwkRatePct = $actualOutput > 0 ? ($reworkQty / $actualOutput) * 100.0 : ($reworkQty > 0 ? 100.0 : 0.0);
         $rwk = $actualOutput === 0 ? 0.0 : max(0.0, round(100.0 - ($rwkRatePct * 8.0), 2));
-        $sop = round(($sopCompliantRecords / $totalRecords) * 100.0, 2);
-        $flx = min(100.0, round(($distinctProductiveOps / 2.0) * 100.0, 2));
 
-        return round(
-            ($tgt * 0.30) + ($prd * 0.25) + ($utl * 0.10) + ($cmp * 0.10)
-            + ($rwk * 0.10) + ($sop * 0.10) + ($flx * 0.05),
-            2
-        );
+        return round(($tgt * 0.45) + ($prd * 0.35) + ($rwk * 0.20), 2);
     }
 
     /**
-     * Pure independent mathematical computation for QC (20% of Final).
+     * Pure independent mathematical computation for Simplified Evidence-Based QC (20% of Final).
+     * Indicators: QC-DEF (50%), QC-FPY (30%), QC-RWK (20%). Pure actual inspection totals, zero blame filter.
      */
     private function manualQcScore(
         int $inspectedQty,
-        int $operatorDefectQty,
-        float $weightedOperatorDefectQty,
-        int $operatorReworkQty,
-        int $repeatedOperatorEvents,
-        int $compliantInspections,
-        int $totalInspections,
-        int $selfDetectedQty,
+        int $actualDefectQty,
+        int $actualReworkQty,
         float $defPenaltyMult = 12.0,
     ): float {
-        $def = max(0.0, round(100.0 - (($weightedOperatorDefectQty / $inspectedQty) * 100.0 * $defPenaltyMult), 2));
-        $rwk = max(0.0, round(100.0 - (($operatorReworkQty / $inspectedQty) * 100.0 * 10.0), 2));
-        $rpt = max(0.0, round(100.0 - ($repeatedOperatorEvents * 15.0), 2));
-        $fpy = round((($inspectedQty - $operatorDefectQty) / $inspectedQty) * 100.0, 2);
-        $cmp = round(($compliantInspections / $totalInspections) * 100.0, 2);
-        $slfDenom = $selfDetectedQty + $operatorDefectQty;
-        $slf = $slfDenom > 0 ? round(($selfDetectedQty / $slfDenom) * 100.0, 2) : 100.0;
+        $def = max(0.0, 100.0 - (($actualDefectQty / $inspectedQty) * 100.0 * $defPenaltyMult));
+        $fpy = round((($inspectedQty - $actualDefectQty) / $inspectedQty) * 100.0, 2);
+        $rwk = max(0.0, 100.0 - (($actualReworkQty / $inspectedQty) * 100.0 * 10.0));
 
-        return round(
-            ($def * 0.35) + ($rwk * 0.20) + ($rpt * 0.15)
-            + ($fpy * 0.15) + ($cmp * 0.10) + ($slf * 0.05),
-            2
-        );
+        return round(($def * 0.50) + ($fpy * 0.30) + ($rwk * 0.20), 2);
     }
 
     /**
-     * Pure independent mathematical computation for IE (15% of Final).
+     * Pure independent mathematical computation for Simplified Evidence-Based IE (15% of Final).
+     * Indicators: IE-SKL (40%), IE-MCH (30%), IE-OPR (30%). Periodic verified competency only.
      *
      * @param  list<float>  $allSkillScores
      * @param  list<float>  $machineSkillScores
@@ -163,68 +139,46 @@ class ManualVsSystemScoringTest extends TestCase
         array $allSkillScores,
         array $machineSkillScores,
         array $operationSkillScores,
-        float $earnedMinutes,
-        float $availableMinutes,
-        int $multiSkillCountAtLeastL2,
-        int $netLevelDelta,
     ): float {
         $skl = round(array_sum($allSkillScores) / count($allSkillScores), 2);
         $mch = $machineSkillScores !== [] ? round(array_sum($machineSkillScores) / count($machineSkillScores), 2) : $skl;
         $opr = $operationSkillScores !== [] ? round(array_sum($operationSkillScores) / count($operationSkillScores), 2) : $skl;
-        $eff = min(100.0, round(($earnedMinutes / $availableMinutes) * 100.0, 2));
-        $msk = min(100.0, round(($multiSkillCountAtLeastL2 / 3.0) * 100.0, 2));
-        if ($netLevelDelta > 0) {
-            $imp = min(100.0, 75.0 + ($netLevelDelta * 12.5));
-        } elseif ($netLevelDelta < 0) {
-            $imp = max(0.0, 75.0 + ($netLevelDelta * 25.0));
-        } else {
-            $imp = $skl >= 95.0 ? 100.0 : 75.0;
-        }
 
-        return round(
-            ($skl * 0.25) + ($eff * 0.25) + ($msk * 0.15)
-            + ($mch * 0.15) + ($opr * 0.10) + ($imp * 0.10),
-            2
-        );
+        return round(($skl * 0.40) + ($mch * 0.30) + ($opr * 0.30), 2);
     }
 
     /**
-     * Pure independent mathematical computation for HSE (10% of Final).
+     * Pure independent mathematical computation for Simplified Evidence-Based HSE (10% of Final).
+     * Indicators: HSE-PPE (30%), HSE-SOP (25%), HSE-CHK (25%), HSE-VIO (20%). Zero hazard reporting / training duplication.
+     *
+     * @param  list<float>  $sixItemChecklistScores
      */
     private function manualHseScore(
         int $ppePass,
         int $sopPass,
         int $totalInspections,
+        array $sixItemChecklistScores,
         float $verifiedViolationPenaltySum,
-        int $completedTrainingsAtPeriodEnd,
-        int $assignedTrainings,
-        int $hazardReported,
-        int $unreportedHazards,
     ): float {
         $ppe = round(($ppePass / $totalInspections) * 100.0, 2);
         $sop = round(($sopPass / $totalInspections) * 100.0, 2);
+        $chk = round(array_sum($sixItemChecklistScores) / count($sixItemChecklistScores), 2);
         $vio = max(0.0, round(100.0 - $verifiedViolationPenaltySum, 2));
-        $trn = $assignedTrainings > 0 ? round(($completedTrainingsAtPeriodEnd / $assignedTrainings) * 100.0, 2) : 100.0;
-        $hzd = max(0.0, min(100.0, 80.0 + (10.0 * $hazardReported) - (25.0 * $unreportedHazards)));
 
-        return round(
-            ($ppe * 0.30) + ($sop * 0.25) + ($vio * 0.20)
-            + ($trn * 0.15) + ($hzd * 0.10),
-            2
-        );
+        return round(($ppe * 0.30) + ($sop * 0.25) + ($chk * 0.25) + ($vio * 0.20), 2);
     }
 
     /**
-     * Pure independent mathematical computation for 5S (10% of Final).
+     * Pure independent mathematical computation for 5R (ex-5S, 10% of Final).
      */
-    private function manualFiveSScore(
-        float $seiri,
-        float $seiton,
-        float $seiso,
-        float $seiketsu,
-        float $shitsuke,
+    private function manualFiveRScore(
+        float $ringkas,
+        float $rapi,
+        float $resik,
+        float $rawat,
+        float $rajin,
     ): float {
-        return round(($seiri + $seiton + $seiso + $seiketsu + $shitsuke) * 0.20, 2);
+        return round(($ringkas + $rapi + $resik + $rawat + $rajin) * 0.20, 2);
     }
 
     public function test_independent_manual_calculation_matches_emps_within_0_01_across_all_modules_and_final_score(): void
@@ -318,12 +272,17 @@ class ManualVsSystemScoringTest extends TestCase
         $chk5s['shitsuke']['daily_habit'] = false;
         app(FiveSService::class)->recordAudit(['employee_id' => $emp->id, 'audit_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], $chk5s, [], null, $this->admin->id);
 
-        // --- INDEPENDENT MANUAL EXPECTED SCORES ---
-        $manualProd = $this->manualProductionScore(500.0, 540.0, 30.0, 1, 2, 390, 5, 2, 2);
-        $manualQc = $this->manualQcScore(300, 8, 9.0, 6, 1, 1, 1, 3, 12.0);
-        $manualIe = $this->manualIeScore([75.0, 100.0, 75.0], [75.0, 100.0], [75.0], 500.0, 540.0, 3, 1);
-        $manualHse = $this->manualHseScore(1, 2, 2, 10.0, 1, 2, 1, 0);
-        $manualFiveS = $this->manualFiveSScore(100.0, 75.0, 50.0, 100.0, 75.0);
+        // --- INDEPENDENT MANUAL EXPECTED SCORES (Simplified Evidence-Based Formulas) ---
+        // Production: 500m earned / 600m actual working minutes, 5 rework / 390 output => 84.61
+        $manualProd = $this->manualProductionScore(500.0, 600.0, 390, 5);
+        // QC: 13 actual defects (8+5) & 11 actual rework (6+5) out of 300 inspected => 65.37
+        $manualQc = $this->manualQcScore(300, 13, 11, 12.0);
+        // IE: 3 verified skills at period end (75, 100, 75), machine (75, 100), operation (75) => 82.08
+        $manualIe = $this->manualIeScore([75.0, 100.0, 75.0], [75.0, 100.0], [75.0]);
+        // HSE: PPE 1/2 (50%), SOP 2/2 (100%), 6-item checklists [100.00, 83.33] (91.67%), VIO 90% => 80.92
+        $manualHse = $this->manualHseScore(1, 2, 2, [100.00, 83.33], 10.0);
+        // 5R: Ringkas 100, Rapi 75, Resik 50, Rawat 100, Rajin 75 => 80.00
+        $manualFiveR = $this->manualFiveRScore(100.0, 75.0, 50.0, 100.0, 75.0);
 
         // --- EMPS SYSTEM EVALUATION ---
         $engine = app(AutomatedScoringEngine::class);
@@ -339,7 +298,7 @@ class ManualVsSystemScoringTest extends TestCase
         $sysQc = (float) app(QcScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30')['total_score'];
         $sysIe = (float) app(IeScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30')['total_score'];
         $sysHse = (float) app(HseScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30')['total_score'];
-        $sysFiveS = (float) app(FiveSScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30')['total_score'];
+        $sysFiveR = (float) app(FiveSScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30')['total_score'];
 
         $result = $engine->calculateEmployeeForPeriod($emp, $period, null, $this->admin->id);
         $this->assertEquals(CompletenessStatus::COMPLETE, $result->completeness_status);
@@ -351,7 +310,7 @@ class ManualVsSystemScoringTest extends TestCase
             + ($manualQc * 0.20)
             + ($manualIe * 0.15)
             + ($manualHse * 0.10)
-            + ($manualFiveS * 0.10),
+            + ($manualFiveR * 0.10),
             2
         );
         $sysFinal = round((float) $result->final_score, 2);
@@ -361,20 +320,20 @@ class ManualVsSystemScoringTest extends TestCase
         $this->assertLessThanOrEqual(self::TOLERANCE, abs($manualQc - $sysQc), "QC diff: manual={$manualQc}, sys={$sysQc}");
         $this->assertLessThanOrEqual(self::TOLERANCE, abs($manualIe - $sysIe), "IE diff: manual={$manualIe}, sys={$sysIe}");
         $this->assertLessThanOrEqual(self::TOLERANCE, abs($manualHse - $sysHse), "HSE diff: manual={$manualHse}, sys={$sysHse}");
-        $this->assertLessThanOrEqual(self::TOLERANCE, abs($manualFiveS - $sysFiveS), "5S diff: manual={$manualFiveS}, sys={$sysFiveS}");
+        $this->assertLessThanOrEqual(self::TOLERANCE, abs($manualFiveR - $sysFiveR), "5R diff: manual={$manualFiveR}, sys={$sysFiveR}");
         $this->assertLessThanOrEqual(self::TOLERANCE, abs($manualFinal - $sysFinal), "Final diff: manual={$manualFinal}, sys={$sysFinal}");
 
         // Exact expected values assertion (proves deterministic zero-drift BCMath!)
-        $this->assertEquals(89.34, $manualProd);
-        $this->assertEquals(89.34, $sysProd);
-        $this->assertEquals(77.11, $manualQc);
-        $this->assertEquals(77.11, $sysQc);
-        $this->assertEquals(88.36, $manualIe);
-        $this->assertEquals(88.36, $sysIe);
-        $this->assertEquals(74.50, $manualHse);
-        $this->assertEquals(74.50, $sysHse);
-        $this->assertEquals(80.00, $manualFiveS);
-        $this->assertEquals(80.00, $sysFiveS);
+        $this->assertEquals(84.61, $manualProd);
+        $this->assertEquals(84.61, $sysProd);
+        $this->assertEquals(65.37, $manualQc);
+        $this->assertEquals(65.37, $sysQc);
+        $this->assertEquals(82.08, $manualIe);
+        $this->assertEquals(82.08, $sysIe);
+        $this->assertEquals(80.92, $manualHse);
+        $this->assertEquals(80.92, $sysHse);
+        $this->assertEquals(80.00, $manualFiveR);
+        $this->assertEquals(80.00, $sysFiveR);
         $this->assertEquals($manualFinal, $sysFinal);
     }
 }

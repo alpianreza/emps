@@ -12,13 +12,19 @@ use Carbon\CarbonInterface;
 
 /**
  * Single source of truth connecting KPI Profile configuration (weights, versioned formulas,
- * effective dates, and validated parameters) to the 5 non-HRD scoring services and snapshots.
+ * effective dates, and validated parameters) to the 5 simplified evidence-based non-HRD scoring
+ * services (Production, QC, IE, HSE, and 5R) and immutable snapshots.
  */
 class KpiRuntimeConfigResolver
 {
     /**
-     * Canonical executable indicator registry per non-HRD assessment source.
-     * Eliminates duplicated weights/parameters between seeders and scoring services.
+     * Canonical simplified evidence-based indicator registry per non-HRD assessment source.
+     *
+     * - Production (25%): PROD-TGT (45%), PROD-PRD (35%), PROD-RWK (20%) — zero downtime/flexibility/manual flags.
+     * - QC (20%):         QC-DEF (50%), QC-FPY (30%), QC-RWK (20%) — actual inspection totals, zero blame attribution.
+     * - IE (15%):         IE-SKL (40%), IE-MCH (30%), IE-OPR (30%) — periodic L0–L4 competency, zero baseline delta.
+     * - HSE (10%):        HSE-PPE (30%), HSE-SOP (25%), HSE-CHK (25%), HSE-VIO (20%) — zero hazard reporting.
+     * - 5R (10%):         5R-RINGKAS (20%), 5R-RAPI (20%), 5R-RESIK (20%), 5R-RAWAT (20%), 5R-RAJIN (20%) — 20-item checklist.
      *
      * @var array<string, array<string, array{
      *   name: string,
@@ -32,230 +38,175 @@ class KpiRuntimeConfigResolver
     private const CANONICAL_REGISTRY = [
         'production' => [
             'PROD-TGT' => [
-                'name' => 'Target Achievement',
-                'weight' => '30.00',
+                'name' => 'Pencapaian Target Produksi',
+                'weight' => '45.00',
                 'formula_type' => FormulaType::TARGET_ACHIEVEMENT->value,
                 'formula_expression' => 'min(cap_max, (earned_standard_minutes / target_standard_minutes) * 100)',
                 'parameters' => ['cap_max' => 100],
             ],
             'PROD-PRD' => [
-                'name' => 'Productivity (SMV Efficiency)',
-                'weight' => '25.00',
+                'name' => 'Produktivitas Kerja Aktual (SMV)',
+                'weight' => '35.00',
                 'formula_type' => FormulaType::PRODUCTIVITY->value,
-                'formula_expression' => 'min(cap_max, (earned_standard_minutes / available_working_minutes) * 100)',
+                'formula_expression' => 'min(cap_max, (earned_standard_minutes / actual_working_minutes) * 100)',
                 'parameters' => ['cap_max' => 100],
             ],
-            'PROD-UTL' => [
-                'name' => 'Working Time Utilization',
-                'weight' => '10.00',
-                'formula_type' => FormulaType::PERCENTAGE->value,
-                'formula_expression' => 'min(100, (active_production_minutes / available_working_minutes) * 100)',
-                'parameters' => [],
-            ],
-            'PROD-CMP' => [
-                'name' => 'Job Completion',
-                'weight' => '10.00',
-                'formula_type' => FormulaType::PERCENTAGE->value,
-                'formula_expression' => '(on_time_records / total_records) * 100',
-                'parameters' => [],
-            ],
             'PROD-RWK' => [
-                'name' => 'Rework Rate',
-                'weight' => '10.00',
+                'name' => 'Kualitas Output / Rework Produksi',
+                'weight' => '20.00',
                 'formula_type' => FormulaType::DEFECT_RATE->value,
                 'formula_expression' => 'max(0, 100 - ((rework_qty / actual_output) * 100 * penalty_multiplier))',
                 'parameters' => ['penalty_multiplier' => 8],
             ],
-            'PROD-SOP' => [
-                'name' => 'SOP Compliance',
-                'weight' => '10.00',
-                'formula_type' => FormulaType::PERCENTAGE->value,
-                'formula_expression' => '(sop_compliant_records / total_records) * 100',
-                'parameters' => [],
-            ],
-            'PROD-FLX' => [
-                'name' => 'Work Flexibility',
-                'weight' => '5.00',
-                'formula_type' => FormulaType::PERCENTAGE->value,
-                'formula_expression' => 'min(100, (distinct_productive_operations / target_ops) * 100)',
-                'parameters' => ['target_ops' => 2],
-            ],
         ],
         'qc' => [
             'QC-DEF' => [
-                'name' => 'Defect Rate (Operator)',
-                'weight' => '35.00',
+                'name' => 'Persentase Defect Aktual',
+                'weight' => '50.00',
                 'formula_type' => FormulaType::DEFECT_RATE->value,
-                'formula_expression' => 'max(0, 100 - ((weighted_operator_defect_qty / total_inspected_qty) * 100 * penalty_multiplier))',
-                'parameters' => ['penalty_multiplier' => 12, 'operator_only' => true],
-            ],
-            'QC-RWK' => [
-                'name' => 'Rework Rate (Operator)',
-                'weight' => '20.00',
-                'formula_type' => FormulaType::DEFECT_RATE->value,
-                'formula_expression' => 'max(0, 100 - ((operator_rework_qty / total_inspected_qty) * 100 * penalty_multiplier))',
-                'parameters' => ['penalty_multiplier' => 10, 'operator_only' => true],
-            ],
-            'QC-RPT' => [
-                'name' => 'Repeated Defect',
-                'weight' => '15.00',
-                'formula_type' => FormulaType::THRESHOLD->value,
-                'formula_expression' => 'max(0, 100 - (repeated_operator_events * penalty_per_event))',
-                'parameters' => ['penalty_per_event' => 15],
+                'formula_expression' => 'max(0, 100 - ((actual_defect_qty / total_inspected_qty) * 100 * penalty_multiplier))',
+                'parameters' => ['penalty_multiplier' => 12],
             ],
             'QC-FPY' => [
-                'name' => 'First Pass Yield',
-                'weight' => '15.00',
+                'name' => 'First Pass Yield Aktual',
+                'weight' => '30.00',
                 'formula_type' => FormulaType::PERCENTAGE->value,
-                'formula_expression' => '((total_inspected_qty - operator_defect_qty) / total_inspected_qty) * 100',
+                'formula_expression' => '((total_inspected_qty - actual_defect_qty) / total_inspected_qty) * 100',
                 'parameters' => [],
             ],
-            'QC-CMP' => [
-                'name' => 'Quality Compliance',
-                'weight' => '10.00',
-                'formula_type' => FormulaType::PERCENTAGE->value,
-                'formula_expression' => '(compliant_inspections / total_inspections) * 100',
-                'parameters' => [],
-            ],
-            'QC-SLF' => [
-                'name' => 'Self Detection',
-                'weight' => '5.00',
-                'formula_type' => FormulaType::PERCENTAGE->value,
-                'formula_expression' => '(self_detected_qty / (self_detected_qty + operator_defect_qty)) * 100',
-                'parameters' => [],
+            'QC-RWK' => [
+                'name' => 'Persentase Rework Aktual',
+                'weight' => '20.00',
+                'formula_type' => FormulaType::DEFECT_RATE->value,
+                'formula_expression' => 'max(0, 100 - ((actual_rework_qty / total_inspected_qty) * 100 * penalty_multiplier))',
+                'parameters' => ['penalty_multiplier' => 10],
             ],
         ],
         'ie' => [
             'IE-SKL' => [
-                'name' => 'Skill Matrix',
-                'weight' => '25.00',
+                'name' => 'Standar Kompetensi (Skill Matrix L0–L4)',
+                'weight' => '40.00',
                 'formula_type' => FormulaType::SKILL_BASED->value,
                 'formula_expression' => 'avg(verified_skill_scores_L0_to_L4)',
                 'parameters' => ['scale' => [0, 25, 50, 75, 100]],
             ],
-            'IE-EFF' => [
-                'name' => 'Efficiency (SMV)',
-                'weight' => '25.00',
-                'formula_type' => FormulaType::PRODUCTIVITY->value,
-                'formula_expression' => 'min(cap_max, (earned_minutes / available_minutes) * 100)',
-                'parameters' => ['cap_max' => 100],
-            ],
-            'IE-MSK' => [
-                'name' => 'Multi Skill (≥ L3)',
-                'weight' => '15.00',
-                'formula_type' => FormulaType::PERCENTAGE->value,
-                'formula_expression' => 'min(100, (independent_or_above_skills / target_count) * 100)',
-                'parameters' => ['target_count' => 3],
-            ],
             'IE-MCH' => [
-                'name' => 'Machine Competency',
-                'weight' => '15.00',
+                'name' => 'Penguasaan Mesin',
+                'weight' => '30.00',
                 'formula_type' => FormulaType::SKILL_BASED->value,
                 'formula_expression' => 'avg(verified_machine_skill_scores)',
                 'parameters' => [],
             ],
             'IE-OPR' => [
-                'name' => 'Operation Competency',
-                'weight' => '10.00',
+                'name' => 'Penguasaan Operasi / Pekerjaan',
+                'weight' => '30.00',
                 'formula_type' => FormulaType::SKILL_BASED->value,
                 'formula_expression' => 'avg(verified_operation_skill_scores)',
                 'parameters' => [],
             ],
-            'IE-IMP' => [
-                'name' => 'Skill Improvement',
-                'weight' => '10.00',
-                'formula_type' => FormulaType::THRESHOLD->value,
-                'formula_expression' => 'clamp(base_score + net_level_delta * step, 0, 100)',
-                'parameters' => [
-                    'base_score' => 75,
-                    'upgrade_step' => 12.5,
-                    'downgrade_step' => 25,
-                    'ceiling_threshold' => 95,
-                ],
-            ],
         ],
         'hse' => [
             'HSE-PPE' => [
-                'name' => 'PPE Compliance (APD)',
+                'name' => 'Penggunaan APD (PPE)',
                 'weight' => '30.00',
                 'formula_type' => FormulaType::PERCENTAGE->value,
                 'formula_expression' => '(ppe_compliant_checks / total_individual_checks) * 100',
                 'parameters' => [],
             ],
             'HSE-SOP' => [
-                'name' => 'Safety SOP Compliance',
+                'name' => 'Kepatuhan SOP Keselamatan',
                 'weight' => '25.00',
                 'formula_type' => FormulaType::PERCENTAGE->value,
                 'formula_expression' => '(safety_sop_compliant_checks / total_individual_checks) * 100',
                 'parameters' => [],
             ],
+            'HSE-CHK' => [
+                'name' => 'Checklist Keselamatan Kerja (6 Item)',
+                'weight' => '25.00',
+                'formula_type' => FormulaType::PERCENTAGE->value,
+                'formula_expression' => 'avg(six_item_checklist_compliance_score)',
+                'parameters' => [],
+            ],
             'HSE-VIO' => [
-                'name' => 'Safety Violation Record',
+                'name' => 'Pelanggaran K3 Terverifikasi',
                 'weight' => '20.00',
                 'formula_type' => FormulaType::THRESHOLD->value,
                 'formula_expression' => 'max(0, 100 - sum(verified_safety_violation_penalties))',
                 'parameters' => ['minor' => 10, 'major' => 25, 'critical' => 50],
             ],
-            'HSE-TRN' => [
-                'name' => 'Safety Training',
-                'weight' => '15.00',
-                'formula_type' => FormulaType::PERCENTAGE->value,
-                'formula_expression' => '(completed_hse_trainings_as_of_period_end / assigned_hse_trainings) * 100',
-                'parameters' => [],
-            ],
-            'HSE-HZD' => [
-                'name' => 'Hazard Reporting',
-                'weight' => '10.00',
-                'formula_type' => FormulaType::THRESHOLD->value,
-                'formula_expression' => 'clamp(base_score + (bonus_per_report * hazard_reported) - (penalty_per_unreported * unreported_hazards), 0, 100)',
-                'parameters' => [
-                    'base_score' => 80,
-                    'bonus_per_report' => 10,
-                    'penalty_per_unreported' => 25,
-                ],
-            ],
         ],
         'five_s' => [
-            '5S-SEIRI' => [
-                'name' => 'Seiri (Ringkas)',
+            '5R-RINGKAS' => [
+                'name' => 'Ringkas (Seiri)',
                 'column' => 'seiri_score',
                 'weight' => '20.00',
                 'formula_type' => FormulaType::PERCENTAGE->value,
                 'formula_expression' => 'avg(seiri_score)',
                 'parameters' => [],
             ],
-            '5S-SEITON' => [
-                'name' => 'Seiton (Rapi)',
+            '5R-RAPI' => [
+                'name' => 'Rapi (Seiton)',
                 'column' => 'seiton_score',
                 'weight' => '20.00',
                 'formula_type' => FormulaType::PERCENTAGE->value,
                 'formula_expression' => 'avg(seiton_score)',
                 'parameters' => [],
             ],
-            '5S-SEISO' => [
-                'name' => 'Seiso (Resik)',
+            '5R-RESIK' => [
+                'name' => 'Resik (Seiso)',
                 'column' => 'seiso_score',
                 'weight' => '20.00',
                 'formula_type' => FormulaType::PERCENTAGE->value,
                 'formula_expression' => 'avg(seiso_score)',
                 'parameters' => [],
             ],
-            '5S-SEIKETSU' => [
-                'name' => 'Seiketsu (Rawat)',
+            '5R-RAWAT' => [
+                'name' => 'Rawat (Seiketsu)',
                 'column' => 'seiketsu_score',
                 'weight' => '20.00',
                 'formula_type' => FormulaType::PERCENTAGE->value,
                 'formula_expression' => 'avg(seiketsu_score)',
                 'parameters' => [],
             ],
-            '5S-SHITSUKE' => [
-                'name' => 'Shitsuke (Rajin)',
+            '5R-RAJIN' => [
+                'name' => 'Rajin (Shitsuke)',
                 'column' => 'shitsuke_score',
                 'weight' => '20.00',
                 'formula_type' => FormulaType::PERCENTAGE->value,
                 'formula_expression' => 'avg(shitsuke_score)',
                 'parameters' => [],
             ],
+        ],
+    ];
+
+    /**
+     * Retired/legacy indicator codes removed from scoring under evidence-based simplification.
+     * If a legacy DB profile still contains retired codes (pre-migration), the resolver safely
+     * ignores the legacy weight layout and runs the simplified canonical registry while still
+     * respecting versioned v2+ formula parameter overrides.
+     *
+     * @var array<string, list<string>>
+     */
+    private const RETIRED_CODES = [
+        'production' => ['PROD-UTL', 'PROD-CMP', 'PROD-SOP', 'PROD-FLX'],
+        'qc' => ['QC-RPT', 'QC-CMP', 'QC-SLF'],
+        'ie' => ['IE-EFF', 'IE-MSK', 'IE-IMP'],
+        'hse' => ['HSE-TRN', 'HSE-HZD', 'HSE-HZR'],
+        'five_s' => [],
+    ];
+
+    /**
+     * Direct backward-compatible 1:1 code aliases (e.g., legacy 5S-* codes mapped cleanly to 5R-*).
+     *
+     * @var array<string, array<string, string>>
+     */
+    private const DIRECT_CODE_ALIASES = [
+        'five_s' => [
+            '5R-RINGKAS' => '5S-SEIRI',
+            '5R-RAPI' => '5S-SEITON',
+            '5R-RESIK' => '5S-SEISO',
+            '5R-RAWAT' => '5S-SEIKETSU',
+            '5R-RAJIN' => '5S-SHITSUKE',
         ],
     ];
 
@@ -269,21 +220,26 @@ class KpiRuntimeConfigResolver
         'production' => [
             'PROD-TGT' => ['SEW-TGT', 'CUT-OUT', 'PCK-PRD', 'EMB-PRD', 'PRT-PRD', 'LND-PRD'],
             'PROD-PRD' => ['SEW-EFF', 'FIN-PRD'],
-            'PROD-SOP' => ['SEW-SOP', 'CUT-SOP', 'FIN-SOP', 'PCK-SOP'],
+            'PROD-RWK' => ['SEW-PRW'],
         ],
         'qc' => [
             'QC-DEF' => ['SEW-DEF', 'CUT-DEF', 'FIN-DEF', 'EMB-DEF', 'PRT-DEF'],
             'QC-RWK' => ['SEW-RWK', 'FIN-RWK', 'LND-RWK'],
-            'QC-FPY' => ['FIN-QLT', 'EMB-QLT', 'PRT-QLT'],
+            'QC-FPY' => ['SEW-FPY', 'FIN-QLT', 'EMB-QLT', 'PRT-QLT'],
         ],
         'ie' => [
             'IE-SKL' => ['SEW-SKL', 'MTC-TEC'],
-            'IE-MCH' => ['EMB-MCH'],
+            'IE-MCH' => ['SEW-MCH', 'EMB-MCH'],
+            'IE-OPR' => ['SEW-OPR'],
         ],
-        'hse' => [
-            'HSE-HZD' => ['HSE-HZR'],
+        'hse' => [],
+        'five_s' => [
+            '5R-RINGKAS' => ['5S-SEIRI'],
+            '5R-RAPI' => ['5S-SEITON'],
+            '5R-RESIK' => ['5S-SEISO'],
+            '5R-RAWAT' => ['5S-SEIKETSU'],
+            '5R-RAJIN' => ['5S-SHITSUKE'],
         ],
-        'five_s' => [],
     ];
 
     /**
@@ -294,6 +250,16 @@ class KpiRuntimeConfigResolver
     public static function canonicalRegistryFor(AssessmentSource $source): array
     {
         return self::CANONICAL_REGISTRY[$source->value] ?? [];
+    }
+
+    /**
+     * Return retired indicator codes removed from scoring for audit verification.
+     *
+     * @return list<string>
+     */
+    public static function retiredCodesFor(AssessmentSource $source): array
+    {
+        return self::RETIRED_CODES[$source->value] ?? [];
     }
 
     /**
@@ -358,15 +324,28 @@ class KpiRuntimeConfigResolver
                 ->keyBy('code');
         }
 
+        // Detect whether the DB profile still carries retired pre-simplification indicators
+        $retiredList = self::RETIRED_CODES[$source->value] ?? [];
+        $hasRetiredIndicators = false;
+        foreach ($retiredList as $retiredCode) {
+            if ($profileIndicators->has($retiredCode)) {
+                $hasRetiredIndicators = true;
+                break;
+            }
+        }
+
+        $directAliases = self::DIRECT_CODE_ALIASES[$source->value] ?? [];
         $matchedCanonical = [];
         foreach (array_keys($canonical) as $code) {
             if ($profileIndicators->has($code)) {
                 $matchedCanonical[$code] = $profileIndicators->get($code);
+            } elseif (isset($directAliases[$code]) && $profileIndicators->has($directAliases[$code])) {
+                $matchedCanonical[$code] = $profileIndicators->get($directAliases[$code]);
             }
         }
 
-        // Case 1: Profile defines canonical indicators for this module -> Profile is AUTHORITATIVE!
-        if ($matchedCanonical !== []) {
+        // Case 1: Profile defines current canonical indicators (without retired legacy layout) -> Profile is AUTHORITATIVE!
+        if ($matchedCanonical !== [] && ! $hasRetiredIndicators) {
             $weightSum = '0.00';
             foreach ($matchedCanonical as $ind) {
                 $weightSum = bcadd($weightSum, number_format((float) $ind->weight_pct, 2, '.', ''), 2);
@@ -401,7 +380,7 @@ class KpiRuntimeConfigResolver
 
                     $resolved[$code] = [
                         'code' => $code,
-                        'name' => $ind->name,
+                        'name' => $source === AssessmentSource::FIVE_S ? $defaults['name'] : $ind->name,
                         'column' => $defaults['column'] ?? null,
                         'weight_pct' => number_format((float) $ind->weight_pct, 2, '.', ''),
                         'min_score' => number_format((float) $ind->min_score, 2, '.', ''),
@@ -415,7 +394,6 @@ class KpiRuntimeConfigResolver
                         'config_source' => 'profile',
                     ];
                 } else {
-                    // Canonical indicator not present while active canonical indicators sum to 100.00% -> 0.00% weight
                     $resolved[$code] = [
                         'code' => $code,
                         'name' => $defaults['name'],
@@ -445,8 +423,8 @@ class KpiRuntimeConfigResolver
             ];
         }
 
-        // Case 2: Profile uses legacy domain-descriptive codes (e.g. SEW-DEF) or no profile ->
-        // Use canonical 100% standard weights, AND honor any explicitly published v2+ formula parameters
+        // Case 2: Profile uses domain-descriptive codes (e.g. SEW-DEF), retired legacy layout, or no profile ->
+        // Use simplified canonical 100% standard weights, AND honor any explicitly published v2+ formula parameters
         // on whitelisted alias indicators effective at $targetDate!
         $aliases = self::LEGACY_PARAMETER_ALIASES[$source->value] ?? [];
         $resolved = [];
@@ -463,7 +441,8 @@ class KpiRuntimeConfigResolver
             $minScore = '0.00';
             $maxScore = '100.00';
 
-            foreach ($aliases[$code] ?? [] as $aliasCode) {
+            $candidateCodes = array_merge([$code], $aliases[$code] ?? []);
+            foreach ($candidateCodes as $aliasCode) {
                 if (! $profileIndicators->has($aliasCode)) {
                     continue;
                 }
@@ -471,7 +450,6 @@ class KpiRuntimeConfigResolver
                 $aliasInd = $profileIndicators->get($aliasCode);
                 $formula = $aliasInd->resolveFormulaAt($targetDate);
 
-                // Honor explicitly versioned (v2+) formula overrides on legacy alias indicators
                 if ($formula !== null && $formula->version >= 2) {
                     $params = array_merge($params, is_array($formula->parameters_json) ? $formula->parameters_json : []);
                     $formulaVersion = (int) $formula->version;

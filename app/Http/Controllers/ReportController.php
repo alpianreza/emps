@@ -78,7 +78,7 @@ class ReportController extends Controller
 
         abort_unless($format === 'xlsx', 404);
 
-        $headings = ['NIK', 'Nama Karyawan', 'Departemen', 'Bagian', 'Jabatan', 'Profil KPI', 'HRD', 'Produksi', 'QC', 'IE', 'HSE', '5S', 'Final Score', 'Kategori', 'Status', 'Sumber Kurang', 'Snapshot SHA-256'];
+        $headings = ['NIK', 'Nama Karyawan', 'Departemen', 'Bagian', 'Jabatan', 'Profil KPI', 'HRD', 'Produksi', 'QC', 'IE', 'HSE', '5R', 'Final Score', 'Kategori', 'Status', 'Sumber Kurang', 'Snapshot SHA-256'];
         $rows = array_map(static fn (array $r): array => array_values($r), $data['rows']);
 
         return Excel::download(
@@ -245,7 +245,7 @@ class ReportController extends Controller
     }
 
     /**
-     * Report 9: IE Skill Matrix (L0–L4) & HSE/5S Compliance Report (Excel).
+     * Report 9: IE Skill Matrix (L0–L4) & HSE/5R Compliance Report (Excel).
      */
     public function ieSkillHseFiveSExcel(Request $request): BinaryFileResponse
     {
@@ -253,11 +253,11 @@ class ReportController extends Controller
         $departmentId = $request->integer('department_id') ?: null;
         $data = $this->reportDataService->buildIeSkillHseFiveSReport($period, $departmentId);
 
-        $this->logExport('RPT-09-IE-HSE-5S', 'xlsx', $period, ['department_id' => $departmentId]);
+        $this->logExport('RPT-09-IE-HSE-5R', 'xlsx', $period, ['department_id' => $departmentId]);
 
         return Excel::download(
-            new EpmsStyledExcelExport('IE Skill HSE 5S', $data['metadata'], $data['headings'], $data['rows']),
-            sprintf('YHS-EPMS-IE-HSE-5S-%s.xlsx', $period->code)
+            new EpmsStyledExcelExport('IE Skill HSE 5R', $data['metadata'], $data['headings'], $data['rows']),
+            sprintf('YHS-EPMS-IE-HSE-5R-%s.xlsx', $period->code)
         );
     }
 

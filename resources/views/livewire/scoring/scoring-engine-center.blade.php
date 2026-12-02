@@ -4,7 +4,7 @@
         <div>
             <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Mesin Skor Otomatis &amp; Snapshot SHA-256</h1>
             <p class="mt-1 text-sm text-slate-500">
-                Agregasi otomatis seluruh 6 sumber data operasional (HRD, Produksi, QC, IE, HSE, 5S) berbasis bobot KPI — <strong>tanpa edit manual Final Score</strong>.
+                Agregasi otomatis seluruh 6 sumber data operasional (HRD, Produksi, QC, IE, HSE, 5R) berbasis bobot KPI — <strong>tanpa edit manual Final Score</strong>.
             </p>
         </div>
 
@@ -127,7 +127,7 @@
                         <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">QC</th>
                         <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">IE</th>
                         <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">HSE</th>
-                        <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">5S</th>
+                        <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">5R</th>
                         <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-700">Final Score</th>
                         <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Snapshot</th>
                     </tr>
@@ -389,7 +389,7 @@
                 </div>
                 <form wire:submit="runPeriodCalculation" class="p-6 space-y-4">
                     <div class="rounded-lg bg-blue-50 border border-blue-200 p-3 text-xs text-blue-800">
-                        Sistem akan menghitung ulang seluruh karyawan aktif berdasarkan transaksi aktual HRD, Produksi, QC, IE, HSE, &amp; 5S, lalu menambahkan <strong>Snapshot SHA-256 versi baru</strong> tanpa menghapus histori lama.
+                        Sistem akan menghitung ulang seluruh karyawan aktif berdasarkan transaksi aktual HRD, Produksi, QC, IE, HSE, &amp; 5R, lalu menambahkan <strong>Snapshot SHA-256 versi baru</strong> tanpa menghapus histori lama.
                     </div>
                     <div>
                         <label class="block text-xs font-medium text-slate-700 mb-1">Alasan Kalkulasi / Rekalkulasi (Wajib Audit) *</label>

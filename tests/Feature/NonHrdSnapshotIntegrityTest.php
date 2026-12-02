@@ -161,7 +161,7 @@ class NonHrdSnapshotIntegrityTest extends TestCase
         $this->assertArrayHasKey('QC-DEF', $snapV1->formula_versions_json);
         $this->assertArrayHasKey('IE-SKL', $snapV1->formula_versions_json);
         $this->assertArrayHasKey('HSE-PPE', $snapV1->formula_versions_json);
-        $this->assertArrayHasKey('5S-SEIRI', $snapV1->formula_versions_json);
+        $this->assertArrayHasKey('5R-RINGKAS', $snapV1->formula_versions_json);
 
         $this->assertArrayHasKey('production', $snapV1->weights_snapshot_json);
         $this->assertEquals('25.00', $snapV1->weights_snapshot_json['production']['weight_pct']);

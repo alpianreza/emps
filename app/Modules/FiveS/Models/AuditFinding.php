@@ -39,7 +39,7 @@ class AuditFinding extends Model
     protected static function booted(): void
     {
         static::deleting(static function (): void {
-            throw new LogicException('Temuan audit 5S (audit_findings) bersifat immutable; ubah status menjadi Selesai atau Dibatalkan.');
+            throw new LogicException('Temuan audit 5R (audit_findings) bersifat immutable; ubah status menjadi Selesai atau Dibatalkan.');
         });
     }
 

@@ -19,7 +19,7 @@ enum AssessmentSource: string
             self::QC => 'Quality Control (QC)',
             self::IE => 'Industrial Engineering & Skill Matrix',
             self::HSE => 'Keselamatan & Kesehatan Kerja (HSE)',
-            self::FIVE_S => 'Audit 5S (Seiri–Shitsuke)',
+            self::FIVE_S => 'Audit 5R (Ringkas–Rajin)',
         };
     }
 
@@ -31,7 +31,7 @@ enum AssessmentSource: string
             self::QC => 'Kualitas / QC',
             self::IE => 'IE & Skill',
             self::HSE => 'K3 / HSE',
-            self::FIVE_S => 'Audit 5S',
+            self::FIVE_S => 'Audit 5R',
         };
     }
 
@@ -39,11 +39,11 @@ enum AssessmentSource: string
     {
         return match ($this) {
             self::HRD => 'Kehadiran fingerprint, ketepatan waktu, disiplin SP, pelatihan, dan berkas.',
-            self::PRODUCTION => 'Pencapaian target harian, efisiensi kerja, atau penyelesaian tugas/SLA.',
-            self::QC => 'Kualitas hasil kerja, bebas cacat/revisi, dan akurasi dokumen/inspeksi.',
-            self::IE => 'Kompetensi keahlian (Level L0–L4), multi-skill, dan efisiensi SMV.',
-            self::HSE => 'Kepatuhan APD, SOP keselamatan kerja, pelatihan K3, dan zero pelanggaran.',
-            self::FIVE_S => 'Kerapihan dan kebersihan area kerja individu (Ringkas–Rajin).',
+            self::PRODUCTION => 'Target produksi, produktivitas kerja aktual (SMV), dan rework produksi (tanpa downtime/fleksibilitas).',
+            self::QC => 'Persentase defect aktual, First Pass Yield, dan rework berdasarkan hasil inspeksi QC aktual.',
+            self::IE => 'Evaluasi kompetensi berkala (Level L0–L4): standar kompetensi, penguasaan mesin, dan operasi.',
+            self::HSE => 'Penggunaan APD, kepatuhan SOP, checklist keselamatan 6-item, dan pelanggaran K3 terverifikasi.',
+            self::FIVE_S => 'Kerapihan dan kebersihan area kerja individu berdasarkan 5 pilar 5R (Ringkas, Rapi, Resik, Rawat, Rajin).',
         };
     }
 

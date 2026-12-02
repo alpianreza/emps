@@ -34,7 +34,7 @@
                 <th class="text-right">QC</th>
                 <th class="text-right">IE</th>
                 <th class="text-right">HSE</th>
-                <th class="text-right">5S</th>
+                <th class="text-right">5R</th>
                 <th class="text-right">Final</th>
                 <th>Status &amp; Kategori</th>
                 <th>SHA-256</th>

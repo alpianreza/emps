@@ -206,10 +206,11 @@ class HseScoringTest extends TestCase
         $this->assertTrue($eval['is_complete']);
         $this->assertEquals('100.00', $eval['indicators']['HSE-PPE']['score']);
         $this->assertEquals('100.00', $eval['indicators']['HSE-SOP']['score']);
+        $this->assertEquals('100.00', $eval['indicators']['HSE-CHK']['score']);
         $this->assertEquals('90.00', $eval['indicators']['HSE-VIO']['score']);
-        $this->assertEquals('0.00', $eval['indicators']['HSE-TRN']['score']);
-        $this->assertEquals('100.00', $eval['indicators']['HSE-HZD']['score']);
-        // 30 + 25 + 18 + 0 + 10 = 83.00
-        $this->assertEquals('83.00', $eval['total_score']);
+        $this->assertArrayNotHasKey('HSE-TRN', $eval['indicators']);
+        $this->assertArrayNotHasKey('HSE-HZD', $eval['indicators']);
+        // 30 + 25 + 25 + 18 = 98.00 (hazard reporting & training excluded from HSE score)
+        $this->assertEquals('98.00', $eval['total_score']);
     }
 }

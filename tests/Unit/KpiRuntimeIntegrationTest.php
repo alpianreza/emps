@@ -179,21 +179,21 @@ class KpiRuntimeIntegrationTest extends TestCase
         $defaultEval = $scorer->evaluate($emp, '2026-11-01', '2026-11-30', $profile);
         $this->assertEquals('80.00', $defaultEval['total_score']);
 
-        // Update KPI profile weights: Seiri=50%, others=12.50% (sum=100.00%) -> expected score = 50.00!
+        // Update KPI profile weights: Ringkas=50%, others=12.50% (sum=100.00%) -> expected score = 50.00!
         $kpi = app(KpiConfigurationService::class);
-        $seiri = AssessmentIndicator::query()->where('assessment_profile_id', $profile->id)->where('code', '5S-SEIRI')->firstOrFail();
-        $kpi->updateIndicatorMetadata($seiri, ['weight_pct' => '50.00'], 'Bobot Seiri dinaikkan 50%', $this->admin->id);
-        foreach (['5S-SEITON', '5S-SEISO', '5S-SEIKETSU', '5S-SHITSUKE'] as $code) {
+        $ringkas = AssessmentIndicator::query()->where('assessment_profile_id', $profile->id)->where('code', '5R-RINGKAS')->firstOrFail();
+        $kpi->updateIndicatorMetadata($ringkas, ['weight_pct' => '50.00'], 'Bobot Ringkas dinaikkan 50%', $this->admin->id);
+        foreach (['5R-RAPI', '5R-RESIK', '5R-RAWAT', '5R-RAJIN'] as $code) {
             $ind = AssessmentIndicator::query()->where('assessment_profile_id', $profile->id)->where('code', $code)->firstOrFail();
-            $kpi->updateIndicatorMetadata($ind, ['weight_pct' => '12.50'], 'Penyesuaian bobot 5S', $this->admin->id);
+            $kpi->updateIndicatorMetadata($ind, ['weight_pct' => '12.50'], 'Penyesuaian bobot 5R', $this->admin->id);
         }
 
         $updatedEval = $scorer->evaluate($emp, '2026-11-01', '2026-11-30', $profile->fresh());
         $this->assertTrue($updatedEval['is_complete']);
-        $this->assertEquals('50.00', $updatedEval['indicators']['5S-SEIRI']['weight_pct']);
+        $this->assertEquals('50.00', $updatedEval['indicators']['5R-RINGKAS']['weight_pct']);
         $this->assertEquals('50.00', $updatedEval['total_score']);
-        $this->assertEquals('profile', $updatedEval['executed_formulas']['5S-SEIRI']['config_source']);
-        $this->assertEquals('50.00', $updatedEval['executed_formulas']['5S-SEIRI']['weight_pct']);
+        $this->assertEquals('profile', $updatedEval['executed_formulas']['5R-RINGKAS']['config_source']);
+        $this->assertEquals('50.00', $updatedEval['executed_formulas']['5R-RINGKAS']['weight_pct']);
     }
 
     public function test_formula_version_effective_date_controls_qc_penalty_multiplier_at_period_end(): void

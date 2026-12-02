@@ -2,9 +2,9 @@
     <!-- Header -->
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-            <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Audit 5S (Seiri, Seiton, Seiso, Seiketsu, Shitsuke)</h1>
+            <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Audit 5R (Ringkas, Rapi, Resik, Rawat, Rajin)</h1>
             <p class="mt-1 text-sm text-slate-500">
-                Skor 5 pilar dihitung otomatis dari checklist objektif 20 poin — audit area (<strong>Area Saja</strong>) tidak pernah memotong skor individu.
+                Skor 5 pilar 5R dihitung otomatis dari checklist objektif 20 poin — audit area (<strong>Area Saja</strong>) &amp; temuan tindak lanjut tidak pernah memotong skor individu.
             </p>
         </div>
 
@@ -17,23 +17,23 @@
     <!-- Summary KPI Cards -->
     <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div class="bg-white rounded-xl border border-slate-200 p-4">
-            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Rata-rata Skor 5S ({{ $selectedMonth }})</p>
+            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Rata-rata Skor 5R ({{ $selectedMonth }})</p>
             <p class="mt-2 text-3xl font-semibold text-slate-900 tabular-nums">{{ $avgFiveSScore !== null ? $avgFiveSScore : '—' }}</p>
-            <p class="mt-1 text-xs text-slate-500">Otomatis dari checklist 5 pilar (20% per pilar)</p>
+            <p class="mt-1 text-xs text-slate-500">Otomatis dari checklist 5 pilar 5R (20% per pilar)</p>
         </div>
 
         <div class="bg-white rounded-xl border border-slate-200 p-4">
             <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Kelengkapan Audit Individu</p>
             <p class="mt-2 text-3xl font-semibold text-slate-900 tabular-nums">{{ $completeCount }} <span class="text-base font-normal text-slate-400">/ {{ $completeCount + $pendingCount }}</span></p>
             <p class="mt-1 text-xs {{ $pendingCount > 0 ? 'text-amber-700' : 'text-emerald-700' }}">
-                {{ $pendingCount > 0 ? "{$pendingCount} operator berstatus PENDING ASSESSMENT" : '100% operator teraudit 5S' }}
+                {{ $pendingCount > 0 ? "{$pendingCount} operator berstatus PENDING ASSESSMENT" : '100% operator teraudit 5R' }}
             </p>
         </div>
 
         <div class="bg-white rounded-xl border border-slate-200 p-4">
-            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Temuan 5S Terbuka</p>
+            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Temuan 5R Terbuka</p>
             <p class="mt-2 text-3xl font-semibold {{ $openFindingsCount > 0 ? 'text-amber-700' : 'text-emerald-700' }} tabular-nums">{{ $openFindingsCount }}</p>
-            <p class="mt-1 text-xs text-slate-500">Menunggu penyelesaian tindak lanjut perbaikan</p>
+            <p class="mt-1 text-xs text-slate-500">Data tindak lanjut operasional · 0 penalti skor individu</p>
         </div>
 
         <div class="bg-white rounded-xl border border-slate-200 p-4">
@@ -48,8 +48,8 @@
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-1.5">
                 @foreach ([
-                    'scores' => 'Skor Otomatis 5S',
-                    'audits' => 'Log Audit 5S (Individu & Area)',
+                    'scores' => 'Skor Otomatis 5R',
+                    'audits' => 'Log Audit 5R (Individu & Area)',
                     'findings' => 'Temuan & Tindak Lanjut',
                 ] as $key => $label)
                     <button
@@ -64,7 +64,7 @@
 
             @can('five-s.manage')
                 <button type="button" wire:click="openAuditModal" class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap">
-                    <x-lucide-plus class="w-3.5 h-3.5" /> Catat Audit 5S
+                    <x-lucide-plus class="w-3.5 h-3.5" /> Catat Audit 5R
                 </button>
             @endcan
         </div>
@@ -100,11 +100,11 @@
         </div>
     </div>
 
-    <!-- TAB 1: Automated 5-Pillar 5S Scores -->
+    <!-- TAB 1: Automated 5-Pillar 5R Scores -->
     @if ($activeTab === 'scores')
         <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
             <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between text-xs text-slate-500">
-                <span>Bobot 5S: Seiri 20% · Seiton 20% · Seiso 20% · Seiketsu 20% · Shitsuke 20%</span>
+                <span>Bobot 5R: Ringkas 20% · Rapi 20% · Resik 20% · Rawat 20% · Rajin 20%</span>
                 <span class="font-mono font-medium text-slate-700">{{ $selectedMonth }}</span>
             </div>
             <div class="overflow-x-auto">
@@ -112,12 +112,12 @@
                     <thead class="bg-slate-50">
                         <tr>
                             <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Karyawan / Departemen</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Seiri</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Seiton</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Seiso</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Seiketsu</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Shitsuke</th>
-                            <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-700">Skor 5S</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Ringkas</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Rapi</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Resik</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Rawat</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Rajin</th>
+                            <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-700">Skor 5R</th>
                             <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Rincian</th>
                         </tr>
                     </thead>
@@ -141,9 +141,9 @@
                                     </p>
                                 </td>
 
-                                @foreach (['5S-SEIRI', '5S-SEITON', '5S-SEISO', '5S-SEIKETSU', '5S-SHITSUKE'] as $code)
+                                @foreach (['5R-RINGKAS', '5R-RAPI', '5R-RESIK', '5R-RAWAT', '5R-RAJIN'] as $code)
                                     <td class="px-2 py-2.5 text-right font-mono tabular-nums text-slate-700">
-                                        {{ $ind[$code]['score'] !== null ? number_format((float) $ind[$code]['score'], 1) : '—' }}
+                                        {{ isset($ind[$code]) && $ind[$code]['score'] !== null ? number_format((float) $ind[$code]['score'], 1) : '—' }}
                                     </td>
                                 @endforeach
 
@@ -189,7 +189,7 @@
                         <tr>
                             <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Tanggal</th>
                             <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Cakupan &amp; Target</th>
-                            <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Skor 5 Pilar (S1–S5)</th>
+                            <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Skor 5 Pilar (R1–R5)</th>
                             <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Ringkasan Audit</th>
                             <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Total</th>
                         </tr>
@@ -216,7 +216,7 @@
                                     <p class="text-slate-700 line-clamp-2">{{ $aud->findings_summary ?? '—' }}</p>
                                     @if ($aud->evidence_path)
                                         <a href="{{ route('five-s.audits.evidence', $aud) }}" class="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:underline">
-                                            <x-lucide-paperclip class="w-3 h-3" /> Bukti Audit 5S
+                                            <x-lucide-paperclip class="w-3 h-3" /> Bukti Audit 5R
                                         </a>
                                     @endif
                                 </td>
@@ -224,7 +224,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="5" class="px-4 py-10 text-center text-sm text-slate-500">Belum ada audit 5S pada periode {{ $selectedMonth }}.</td>
+                                <td colspan="5" class="px-4 py-10 text-center text-sm text-slate-500">Belum ada audit 5R pada periode {{ $selectedMonth }}.</td>
                             </tr>
                         @endforelse
                     </tbody>
@@ -284,7 +284,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="5" class="px-4 py-10 text-center text-sm text-slate-500">Tidak ada temuan audit 5S.</td>
+                                <td colspan="5" class="px-4 py-10 text-center text-sm text-slate-500">Tidak ada temuan audit 5R.</td>
                             </tr>
                         @endforelse
                     </tbody>
@@ -296,7 +296,7 @@
         </div>
     @endif
 
-    <!-- DRAWER: 5S Breakdown -->
+    <!-- DRAWER: 5R Breakdown -->
     @if ($detailRow)
         @php
             $dEmp = $detailRow['employee'];
@@ -306,7 +306,7 @@
             <div class="w-full max-w-xl bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col overflow-hidden">
                 <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
                     <div>
-                        <h3 class="text-base font-semibold text-slate-900">Rincian Kalkulasi Otomatis Audit 5S</h3>
+                        <h3 class="text-base font-semibold text-slate-900">Rincian Kalkulasi Otomatis Audit 5R</h3>
                         <p class="text-xs text-slate-500">{{ $dEmp->full_name }} ({{ $dEmp->employee_code }}) · Periode {{ $selectedMonth }}</p>
                     </div>
                     <button type="button" wire:click="closeDetail" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"><x-lucide-x class="w-4 h-4" /></button>
@@ -315,14 +315,14 @@
                 <div class="flex-1 overflow-y-auto p-6 space-y-5 text-xs">
                     <div class="rounded-xl border {{ $dEv['is_complete'] ? 'border-emerald-200 bg-emerald-50/40' : 'border-amber-200 bg-amber-50/50' }} p-4 flex items-center justify-between">
                         <div>
-                            <p class="text-slate-600 font-medium">Status Audit 5S ({{ $dEv['profile_code'] ?? 'Default' }})</p>
+                            <p class="text-slate-600 font-medium">Status Audit 5R ({{ $dEv['profile_code'] ?? 'Default' }})</p>
                             <p class="mt-0.5 font-semibold {{ $dEv['is_complete'] ? 'text-emerald-800' : 'text-amber-800' }}">{{ $dEv['status'] }}</p>
                         </div>
                         <p class="text-3xl font-bold font-mono tabular-nums text-slate-900">{{ $dEv['total_score'] ?? '—' }}</p>
                     </div>
 
                     <div class="space-y-2.5">
-                        <h4 class="font-semibold uppercase tracking-wider text-slate-500">Breakdown 5 Pilar 5S (bcmath)</h4>
+                        <h4 class="font-semibold uppercase tracking-wider text-slate-500">Breakdown 5 Pilar 5R (bcmath)</h4>
                         @foreach ($dEv['indicators'] as $ind)
                             <div class="rounded-lg border border-slate-200 p-3 space-y-1">
                                 <div class="flex items-center justify-between">
@@ -340,12 +340,12 @@
         </div>
     @endif
 
-    <!-- MODAL: Record 5S Audit with 20-Item Objective Checklist -->
+    <!-- MODAL: Record 5R Audit with 20-Item Objective Checklist -->
     @if ($showAuditModal)
         <div class="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 flex items-center justify-center p-4" wire:click.self="$set('showAuditModal', false)">
             <div class="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-3xl overflow-hidden my-8">
                 <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-                    <h3 class="text-base font-semibold text-slate-900">Catat Audit 5S (Checklist Objektif 5 Pilar)</h3>
+                    <h3 class="text-base font-semibold text-slate-900">Catat Audit 5R (Checklist Objektif 5 Pilar)</h3>
                     <button type="button" wire:click="$set('showAuditModal', false)" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"><x-lucide-x class="w-4 h-4" /></button>
                 </div>
                 <form wire:submit="saveAudit" class="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
@@ -444,13 +444,13 @@
                     </div>
 
                     <div>
-                        <label class="block text-xs font-medium text-slate-700 mb-1">Lampiran Foto Bukti 5S (Opsional)</label>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Lampiran Foto Bukti 5R (Opsional)</label>
                         <input type="file" wire:model="aud_evidence_file" accept=".pdf,image/*" class="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-xs file:font-medium">
                     </div>
 
                     <div class="pt-4 border-t border-slate-200 flex justify-end gap-2">
                         <button type="button" wire:click="$set('showAuditModal', false)" class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 cursor-pointer">Batal</button>
-                        <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 cursor-pointer">Simpan Audit 5S</button>
+                        <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 cursor-pointer">Simpan Audit 5R</button>
                     </div>
                 </form>
             </div>
@@ -463,7 +463,7 @@
             <div class="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden">
                 <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
                     <div>
-                        <h3 class="text-base font-semibold text-slate-900">Perbarui Status Temuan 5S</h3>
+                        <h3 class="text-base font-semibold text-slate-900">Perbarui Status Temuan 5R</h3>
                         <p class="text-xs text-slate-500 mt-0.5">{{ $updatingFindingSummary }}</p>
                     </div>
                     <button type="button" wire:click="$set('showFindingModal', false)" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"><x-lucide-x class="w-4 h-4" /></button>

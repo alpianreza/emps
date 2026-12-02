@@ -22,10 +22,13 @@ class FiveSScoringService
     ) {}
 
     /**
-     * Automatically compute all 5 pillars of 5S Assessment using active KPI profile weights & bcmath.
+     * Evidence-Based 5R Assessment Scoring (5 pillars × 20% = 100%):
+     * - 5R-RINGKAS (Seiri), 5R-RAPI (Seiton), 5R-RESIK (Seiso), 5R-RAWAT (Seiketsu), 5R-RAJIN (Shitsuke)
+     *
      * STRICT RULES:
-     * - Area-only 5S audits (attribution_scope = 'area_only') NEVER affect individual employees.
+     * - Area-only 5R audits (attribution_scope = 'area_only') NEVER affect individual employees.
      * - Audits with incomplete/invalid 20-item checklist_json are NEVER scored as valid audits.
+     * - Audit findings (open/in_progress/overdue) are stored strictly as follow-up tracking (0% score penalty).
      *
      * @return array{
      *   is_complete: bool,
@@ -56,7 +59,7 @@ class FiveSScoringService
                 'is_complete' => false,
                 'status' => 'INVALID KPI CONFIGURATION',
                 'total_score' => null,
-                'missing_reasons' => [$runtimeConfig['error'] ?? 'Konfigurasi indikator 5S tidak valid.'],
+                'missing_reasons' => [$runtimeConfig['error'] ?? 'Konfigurasi indikator 5R tidak valid.'],
                 'indicators' => [],
                 'metrics' => ['individual_audits_count' => 0],
                 'profile_code' => $profile?->code,
@@ -68,7 +71,7 @@ class FiveSScoringService
         $indicatorDefs = $runtimeConfig['indicators'];
         $executedFormulas = $resolver->toExecutedFormulaSnapshot($indicatorDefs);
 
-        // STRICTLY individual-attributed 5S audits only!
+        // STRICTLY individual-attributed 5R audits only!
         $allAudits = FiveSAudit::query()
             ->where('employee_id', $employee->id)
             ->where('attribution_scope', AttributionScope::INDIVIDUAL->value)
@@ -92,8 +95,8 @@ class FiveSScoringService
         if ($validAudits->isEmpty()) {
             $emptyIndicators = [];
             $reason = $incompleteAuditCount > 0
-                ? "Terdapat {$incompleteAuditCount} audit 5S individu dengan checklist tidak lengkap (<20 item boolean valid); tidak dapat dinilai sebagai audit lengkap."
-                : 'Catatan audit 5S individu (five_s_audits) pada periode ini belum tersedia.';
+                ? "Terdapat {$incompleteAuditCount} audit 5R individu dengan checklist tidak lengkap (<20 item boolean valid); tidak dapat dinilai sebagai audit lengkap."
+                : 'Catatan audit 5R individu (five_s_audits) pada periode ini belum tersedia.';
 
             foreach ($indicatorDefs as $code => $meta) {
                 $emptyIndicators[$code] = [
@@ -125,6 +128,7 @@ class FiveSScoringService
         $auditCount = $validAudits->count();
         $auditIds = $validAudits->pluck('id')->all();
 
+        // Audit findings are tracked strictly for operational follow-up — ZERO penalty on individual score!
         $findings = AuditFinding::query()
             ->whereIn('five_s_audit_id', $auditIds)
             ->where('employee_id', $employee->id)
@@ -154,7 +158,7 @@ class FiveSScoringService
                 'weight_pct' => $wPct,
                 'score' => $this->round2($avg),
                 'weighted_score' => $this->round2($contribution),
-                'detail' => "Rata-rata checklist {$meta['name']} dari {$auditCount} audit 5S individu tervalidasi",
+                'detail' => "Rata-rata checklist {$meta['name']} dari {$auditCount} audit 5R individu tervalidasi",
             ];
         }
 
@@ -169,6 +173,7 @@ class FiveSScoringService
                 'incomplete_audits_excluded' => $incompleteAuditCount,
                 'open_findings_count' => $openFindingsCount,
                 'closed_findings_count' => $closedFindingsCount,
+                'findings_penalty_excluded_from_score' => true,
             ],
             'profile_code' => $profile?->code,
             'profile_version' => $profile?->version,

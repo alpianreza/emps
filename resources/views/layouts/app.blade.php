@@ -198,7 +198,7 @@
                                     class="flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition {{ request()->routeIs('five-s.*') ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900' }}"
                                 >
                                     <x-lucide-sparkles class="w-4 h-4 shrink-0" />
-                                    <span>Audit 5S</span>
+                                    <span>Audit 5R</span>
                                 </a>
                             @endcan
                         </div>

@@ -170,18 +170,22 @@ class ProductionScoringTest extends TestCase
         $evalA = $scorer->evaluate($empA, '2026-11-01', '2026-11-30', $profile);
         $evalB = $scorer->evaluate($empB, '2026-11-01', '2026-11-30', $profile);
 
-        $this->assertEquals(540, $evalA['metrics']['available_working_minutes']);
+        // Actual working minutes = 480 + 120 = 600m (downtime stored as operational log only, NOT subtracted from score)
+        // Earned = 240*1.0 + 120*2.5 = 540m => 540/600 = 90.00% on TGT (45%) & PRD (35%), RWK (20%) = 100.00% => 92.00
+        $this->assertEquals(600, $evalA['metrics']['available_working_minutes']);
         $this->assertEquals('540.00', $evalA['metrics']['earned_standard_minutes']);
-        $this->assertEquals('100.00', $evalA['indicators']['PROD-TGT']['score']);
-        $this->assertEquals('100.00', $evalA['indicators']['PROD-PRD']['score']);
-        $this->assertEquals('100.00', $evalA['indicators']['PROD-UTL']['score']);
-        $this->assertEquals('100.00', $evalA['indicators']['PROD-FLX']['score']);
-        $this->assertEquals('100.00', $evalA['total_score']);
+        $this->assertEquals('90.00', $evalA['indicators']['PROD-TGT']['score']);
+        $this->assertEquals('90.00', $evalA['indicators']['PROD-PRD']['score']);
+        $this->assertEquals('100.00', $evalA['indicators']['PROD-RWK']['score']);
+        $this->assertArrayNotHasKey('PROD-UTL', $evalA['indicators']);
+        $this->assertArrayNotHasKey('PROD-FLX', $evalA['indicators']);
+        $this->assertEquals('92.00', $evalA['total_score']);
+        $this->assertTrue($evalA['metrics']['downtime_excluded_from_score']);
 
-        // Section isolation verified
-        $this->assertEquals(0, $evalB['metrics']['non_operator_downtime_minutes']);
+        // empB executes 480m in 480m actual working minutes = 100.00%
         $this->assertEquals(480, $evalB['metrics']['available_working_minutes']);
         $this->assertEquals('100.00', $evalB['indicators']['PROD-TGT']['score']);
+        $this->assertEquals('100.00', $evalB['total_score']);
     }
 
     public function test_missing_working_hours_coverage_returns_pending_assessment_never_fabricates_480(): void
@@ -232,7 +236,8 @@ class ProductionScoringTest extends TestCase
 
         $eval = app(ProductionScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30');
         $this->assertEquals('0.00', $eval['indicators']['PROD-RWK']['score']);
-        $this->assertEquals('0.00', $eval['indicators']['PROD-FLX']['score']);
+        $this->assertEquals('0.00', $eval['total_score']);
+        $this->assertArrayNotHasKey('PROD-FLX', $eval['indicators']);
 
         // Reject negative output, negative overtime, excessive overtime (>720m), and mismatched downtime section
         foreach ([

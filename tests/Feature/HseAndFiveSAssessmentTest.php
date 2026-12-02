@@ -253,18 +253,20 @@ class HseAndFiveSAssessmentTest extends TestCase
         $before = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
         $this->assertEquals('50.00', $before['indicators']['HSE-PPE']['score']);
         $this->assertEquals('100.00', $before['indicators']['HSE-SOP']['score']);
+        // 2 inspections: Insp1 = 6/6 (100.00%), Insp2 = 5/6 (83.33%) -> avg HSE-CHK = 91.67
+        $this->assertEquals('91.67', $before['indicators']['HSE-CHK']['score']);
         $this->assertEquals('75.00', $before['indicators']['HSE-VIO']['score']);
-        $this->assertEquals('50.00', $before['indicators']['HSE-TRN']['score']);
-        $this->assertEquals('90.00', $before['indicators']['HSE-HZD']['score']);
-        // 15.00 + 25.00 + 15.00 + 7.50 + 9.00 = 71.50
-        $this->assertEquals('71.50', $before['total_score']);
+        $this->assertArrayNotHasKey('HSE-TRN', $before['indicators']);
+        $this->assertArrayNotHasKey('HSE-HZD', $before['indicators']);
+        // 15.00 + 25.00 + 22.9175 + 15.00 = 77.92
+        $this->assertEquals('77.92', $before['total_score']);
 
-        // Dismiss verified violation -> score automatically recovers by +5.00 to 76.50
+        // Dismiss verified violation -> score automatically recovers by +5.00 to 82.92
         $hseService->reviewViolation($verifiedVio, ViolationStatus::DISMISSED, 'Ternyata pelindung jarum sedang dilepas mekanik saat perbaikan.', $this->hseOfficer->id);
 
         $after = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
         $this->assertEquals('100.00', $after['indicators']['HSE-VIO']['score']);
-        $this->assertEquals('76.50', $after['total_score']);
+        $this->assertEquals('82.92', $after['total_score']);
         $this->assertDatabaseHas('audit_logs', ['action' => 'hse_violation_dismissed']);
     }
 
@@ -302,13 +304,14 @@ class HseAndFiveSAssessmentTest extends TestCase
 
         $eval = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
         $this->assertTrue($eval['is_complete']);
-        $this->assertEquals('100.00', $eval['indicators']['5S-SEIRI']['score']);
-        $this->assertEquals('75.00', $eval['indicators']['5S-SEITON']['score']);
-        $this->assertEquals('50.00', $eval['indicators']['5S-SEISO']['score']);
-        $this->assertEquals('100.00', $eval['indicators']['5S-SEIKETSU']['score']);
-        $this->assertEquals('75.00', $eval['indicators']['5S-SHITSUKE']['score']);
+        $this->assertEquals('100.00', $eval['indicators']['5R-RINGKAS']['score']);
+        $this->assertEquals('75.00', $eval['indicators']['5R-RAPI']['score']);
+        $this->assertEquals('50.00', $eval['indicators']['5R-RESIK']['score']);
+        $this->assertEquals('100.00', $eval['indicators']['5R-RAWAT']['score']);
+        $this->assertEquals('75.00', $eval['indicators']['5R-RAJIN']['score']);
         $this->assertEquals('80.00', $eval['total_score']);
         $this->assertEquals(1, $eval['metrics']['open_findings_count']);
+        $this->assertTrue($eval['metrics']['findings_penalty_excluded_from_score']);
 
         $finding = $audit->findings->firstOrFail();
         $fiveSService->updateFindingStatus($finding, FindingStatus::CLOSED, 'Sudah dibersihkan dan diverifikasi auditor.', $this->fiveSAuditor->id);

@@ -3,12 +3,8 @@
 namespace App\Modules\Hse\Services;
 
 use App\Modules\Employee\Models\Employee;
-use App\Modules\Hrd\Enums\TrainingCategory;
-use App\Modules\Hrd\Enums\TrainingCompletionStatus;
-use App\Modules\Hrd\Models\TrainingRecord;
 use App\Modules\Hse\Enums\AttributionScope;
 use App\Modules\Hse\Enums\ViolationStatus;
-use App\Modules\Hse\Enums\ViolationType;
 use App\Modules\Hse\Models\SafetyInspection;
 use App\Modules\Hse\Models\SafetyViolation;
 use App\Modules\Kpi\Enums\AssessmentSource;
@@ -25,11 +21,15 @@ class HseScoringService
     ) {}
 
     /**
-     * Automatically compute all 5 HSE Assessment indicators using active KPI profile config & bcmath.
-     * STRICT RULES:
-     * - Area-only safety inspections (attribution_scope = 'area_only') NEVER affect individual employees.
-     * - Only individual inspections with complete, valid 6-item checklists enter scoring.
-     * - Only VERIFIED violations incur penalty; HSE trainings respect point-in-time completed_date <= $end.
+     * Evidence-Based Simplified HSE Scoring (4 verified indicators = 100%):
+     * - HSE-PPE (30%): Penggunaan APD (ppe_worn)
+     * - HSE-SOP (25%): Kepatuhan SOP Keselamatan (safety_sop)
+     * - HSE-CHK (25%): Checklist Keselamatan Kerja 6-Item (average 6-item compliance_score)
+     * - HSE-VIO (20%): Pelanggaran K3 Terverifikasi (max(0, 100 - Σ verified penalty points))
+     *
+     * REMOVED FROM SCORING: Hazard Reporting (HSE-HZD: hazard_reported_count / unreported_hazards)
+     * and duplicate Safety Training (HSE-TRN, already assessed in HRD module).
+     * Area-only inspections NEVER affect individual employees.
      *
      * @return array{
      *   is_complete: bool,
@@ -127,16 +127,23 @@ class HseScoringService
         }
 
         $inspCount = $inspections->count();
-        // Read strictly from stored checklist_results (guaranteed consistent with boolean columns)
+        // Read strictly from stored 6-item checklist_results
         $ppeCompliantCount = $inspections->filter(static fn (SafetyInspection $i): bool => ($i->checklist_results['ppe_worn'] ?? false) === true && (bool) $i->ppe_compliant)->count();
         $sopCompliantCount = $inspections->filter(static fn (SafetyInspection $i): bool => ($i->checklist_results['safety_sop'] ?? false) === true && (bool) $i->safety_sop_compliant)->count();
-        $hazardReportedTotal = (int) $inspections->sum('hazard_reported_count');
 
         $checklistComplianceSum = '0.0000';
         foreach ($inspections as $insp) {
-            $checklistComplianceSum = bcadd($checklistComplianceSum, (string) $insp->compliance_score, 4);
+            $passedItems = 0;
+            foreach (array_keys(HseService::STANDARD_CHECKLIST) as $chkKey) {
+                if (($insp->checklist_results[$chkKey] ?? false) === true) {
+                    $passedItems++;
+                }
+            }
+            $inspChecklistScore = bcdiv(bcmul((string) $passedItems, '100', 6), (string) count(HseService::STANDARD_CHECKLIST), 4);
+            $checklistComplianceSum = bcadd($checklistComplianceSum, $inspChecklistScore, 4);
         }
-        $checklistComplianceAvg = $this->round2(bcdiv($checklistComplianceSum, (string) $inspCount, 4));
+        $checklistScoreRaw = bcdiv($checklistComplianceSum, (string) $inspCount, 4);
+        $checklistComplianceAvg = $this->round2($checklistScoreRaw);
 
         // Verified safety violations only (dismissed or unverified reported violations incur 0 penalty)
         $verifiedViolations = SafetyViolation::query()
@@ -147,61 +154,28 @@ class HseScoringService
             ->get();
 
         $totalViolationPenalty = '0.0000';
-        $unreportedHazardCount = 0;
         foreach ($verifiedViolations as $vio) {
             $totalViolationPenalty = bcadd($totalViolationPenalty, (string) $vio->penalty_points, 4);
-            if ($vio->violation_type === ViolationType::HAZARD_UNREPORTED) {
-                $unreportedHazardCount++;
-            }
         }
 
-        // Mandatory HSE Trainings with point-in-time completed_date <= $end guard
-        $hseTrainings = TrainingRecord::query()
-            ->where('employee_id', $employee->id)
-            ->where('category', TrainingCategory::HSE->value)
-            ->where('is_mandatory', true)
-            ->whereDate('scheduled_date', '<=', $end->toDateString())
-            ->get();
-
-        $assignedHseTrainings = $hseTrainings->where('completion_status', '!=', TrainingCompletionStatus::EXCUSED)->count();
-        $completedHseTrainings = $hseTrainings->filter(static function (TrainingRecord $t) use ($end): bool {
-            if ($t->completion_status !== TrainingCompletionStatus::COMPLETED) {
-                return false;
-            }
-
-            return $t->completed_date === null || $t->completed_date->copy()->startOfDay()->lte($end);
-        })->count();
-
-        // 1. PPE Compliance
+        // 1. Penggunaan APD (30%)
         $ppeScore = $this->percentage((string) $ppeCompliantCount, (string) $inspCount);
 
-        // 2. Safety SOP Compliance
+        // 2. Kepatuhan SOP Keselamatan (25%)
         $sopScore = $this->percentage((string) $sopCompliantCount, (string) $inspCount);
 
-        // 3. Safety Violation: max(0, 100 - Σ verified penalty points)
+        // 3. Checklist Keselamatan Kerja 6-Item (25%)
+        $checklistScore = $this->clampScore(
+            $checklistScoreRaw,
+            $indicatorDefs['HSE-CHK']['min_score'],
+            $indicatorDefs['HSE-CHK']['max_score']
+        );
+
+        // 4. Pelanggaran K3 Terverifikasi (20%): max(0, 100 - Σ verified penalty points)
         $violationScore = $this->clampScore(
             bcsub('100.0000', $totalViolationPenalty, 4),
             $indicatorDefs['HSE-VIO']['min_score'],
             $indicatorDefs['HSE-VIO']['max_score']
-        );
-
-        // 4. Safety Training
-        $trainingScore = $assignedHseTrainings > 0
-            ? $this->percentage((string) $completedHseTrainings, (string) $assignedHseTrainings)
-            : '100.00';
-
-        // 5. Hazard Reporting (parameters driven by active KPI profile version; default base 80 + 10*r - 25*u)
-        $hzdParams = $indicatorDefs['HSE-HZD']['parameters'];
-        $hzdBase = $resolver->numericParam($hzdParams, 'base_score', '80.0000', '0', '100');
-        $hzdBonusRate = $resolver->numericParam($hzdParams, 'bonus_per_report', '10.0000', '0', '100');
-        $hzdPenaltyRate = $resolver->numericParam($hzdParams, 'penalty_per_unreported', '25.0000', '0', '100');
-
-        $hazardBonus = bcmul((string) $hazardReportedTotal, $hzdBonusRate, 4);
-        $hazardPenalty = bcmul((string) $unreportedHazardCount, $hzdPenaltyRate, 4);
-        $hazardScore = $this->clampScore(
-            bcsub(bcadd($hzdBase, $hazardBonus, 4), $hazardPenalty, 4),
-            $indicatorDefs['HSE-HZD']['min_score'],
-            $indicatorDefs['HSE-HZD']['max_score']
         );
 
         $scoresMap = [
@@ -211,23 +185,17 @@ class HseScoringService
             ],
             'HSE-SOP' => [
                 'score' => $this->clampScore($sopScore, $indicatorDefs['HSE-SOP']['min_score'], $indicatorDefs['HSE-SOP']['max_score']),
-                'detail' => "{$sopCompliantCount} / {$inspCount} inspeksi individu patuh Safety SOP",
+                'detail' => "{$sopCompliantCount} / {$inspCount} inspeksi individu patuh SOP Keselamatan",
+            ],
+            'HSE-CHK' => [
+                'score' => $checklistScore,
+                'detail' => "Rata-rata kepatuhan 6 item checklist keselamatan kerja ({$checklistComplianceAvg}%) dari {$inspCount} inspeksi",
             ],
             'HSE-VIO' => [
                 'score' => $violationScore,
                 'detail' => $verifiedViolations->isEmpty()
                     ? 'Nihil pelanggaran K3 terverifikasi pada periode berjalan'
                     : "{$verifiedViolations->count()} pelanggaran K3 terverifikasi (Total penalti -{$this->round2($totalViolationPenalty)})",
-            ],
-            'HSE-TRN' => [
-                'score' => $this->clampScore($trainingScore, $indicatorDefs['HSE-TRN']['min_score'], $indicatorDefs['HSE-TRN']['max_score']),
-                'detail' => $assignedHseTrainings > 0
-                    ? "{$completedHseTrainings} / {$assignedHseTrainings} pelatihan wajib K3/HSE selesai hingga akhir periode"
-                    : 'Tidak ada jadwal pelatihan wajib HSE tertunda (100.00%)',
-            ],
-            'HSE-HZD' => [
-                'score' => $hazardScore,
-                'detail' => "{$hazardReportedTotal} laporan bahaya proaktif · {$unreportedHazardCount} kasus bahaya tidak dilaporkan",
             ],
         ];
 
@@ -264,9 +232,7 @@ class HseScoringService
                 'checklist_compliance_avg' => $checklistComplianceAvg,
                 'verified_violations_count' => $verifiedViolations->count(),
                 'total_violation_penalty' => $this->round2($totalViolationPenalty),
-                'hazard_reported_count' => $hazardReportedTotal,
-                'hse_trainings_assigned' => $assignedHseTrainings,
-                'hse_trainings_completed' => $completedHseTrainings,
+                'hazard_reporting_excluded_from_score' => true,
             ],
             'profile_code' => $profile?->code,
             'profile_version' => $profile?->version,

@@ -2,9 +2,9 @@
     <!-- Header -->
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-            <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Penilaian QC &amp; Klasifikasi Root Cause Defect</h1>
+            <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Penilaian Quality Control (QC) Berbasis Inspeksi Aktual</h1>
             <p class="mt-1 text-sm text-slate-500">
-                Kalkulasi otomatis 6 indikator kualitas — hanya defect ber-root cause <strong>Operator</strong> yang memengaruhi skor operator; defect Mesin/Material/Proses Sebelumnya dikecualikan.
+                Kalkulasi otomatis 3 indikator kualitas aktual (Defect 50%, First Pass Yield 30%, Rework 20%) — histori defect &amp; root cause disimpan untuk laporan analisis kualitas tanpa atribusi dugaan penyebab pada skor individu.
             </p>
         </div>
 
@@ -19,7 +19,7 @@
         <div class="bg-white rounded-xl border border-slate-200 p-4">
             <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Rata-rata Skor QC ({{ $selectedMonth }})</p>
             <p class="mt-2 text-3xl font-semibold text-slate-900 tabular-nums">{{ $avgQcScore !== null ? $avgQcScore : '—' }}</p>
-            <p class="mt-1 text-xs text-slate-500">Otomatis dari 6 indikator · Berbasis atribusi adil</p>
+            <p class="mt-1 text-xs text-slate-500">Otomatis dari 3 indikator inspeksi aktual</p>
         </div>
 
         <div class="bg-white rounded-xl border border-slate-200 p-4">
@@ -31,19 +31,18 @@
         </div>
 
         <div class="bg-white rounded-xl border border-slate-200 p-4">
-            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Atribusi Defect (Op vs Non-Op)</p>
+            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Total Defect Aktual (Periode)</p>
             <p class="mt-2 text-3xl font-semibold text-slate-900 tabular-nums">
-                <span class="text-red-700">{{ $totalOpDefects }}</span>
-                <span class="text-base font-normal text-slate-400">vs</span>
-                <span class="text-blue-700">{{ $totalNonOpDefects }}</span>
+                <span class="text-slate-900">{{ $totalActualDefects }}</span>
+                <span class="text-sm font-normal text-slate-400">pcs</span>
             </p>
-            <p class="mt-1 text-xs text-slate-500">{{ $totalNonOpDefects }} pcs defect Non-Operator dikecualikan</p>
+            <p class="mt-1 text-xs text-slate-500">Skor menggunakan defect aktual; root cause untuk laporan kualitas</p>
         </div>
 
         <div class="bg-white rounded-xl border border-slate-200 p-4">
-            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Kasus Investigasi Terbuka</p>
+            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Catatan Investigasi Kualitas</p>
             <p class="mt-2 text-3xl font-semibold {{ $openInvestigations > 0 ? 'text-amber-700' : 'text-slate-900' }} tabular-nums">{{ $openInvestigations }}</p>
-            <p class="mt-1 text-xs text-slate-500">Menunggu verifikasi / re-atribusi root cause</p>
+            <p class="mt-1 text-xs text-slate-500">Untuk laporan akar masalah kualitas &amp; koreksi salah catat</p>
         </div>
     </div>
 
@@ -106,11 +105,11 @@
         @endif
     </div>
 
-    <!-- TAB 1: Automated 6-Indicator QC Scores -->
+    <!-- TAB 1: Automated 3-Indicator Evidence-Based QC Scores -->
     @if ($activeTab === 'scores')
         <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
             <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between text-xs text-slate-500">
-                <span>Bobot QC: Defect Rate 35% · Rework Rate 20% · Repeated Defect 15% · First Pass Yield 15% · Quality Compliance 10% · Self Detection 5%</span>
+                <span>Bobot QC: Persentase Defect Aktual 50% · First Pass Yield Aktual 30% · Persentase Rework Aktual 20%</span>
                 <span class="font-mono font-medium text-slate-700">{{ $selectedMonth }}</span>
             </div>
             <div class="overflow-x-auto">
@@ -118,12 +117,9 @@
                     <thead class="bg-slate-50">
                         <tr>
                             <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Operator / Departemen</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Defect Rate 35%">DEF</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Rework Rate 20%">RWK</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Repeated Defect 15%">RPT</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="First Pass Yield 15%">FPY</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Quality Compliance 10%">CMP</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Self Detection 5%">SLF</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Persentase Defect Aktual 50%">DEF (50%)</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="First Pass Yield Aktual 30%">FPY (30%)</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Persentase Rework Aktual 20%">RWK (20%)</th>
                             <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-700">Skor QC</th>
                             <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Rincian</th>
                         </tr>
@@ -142,15 +138,12 @@
                                     </a>
                                     <p class="text-[11px] text-slate-500 font-mono">
                                         {{ $emp->employee_code }} · {{ $emp->department?->name ?? 'Produksi' }}
-                                        @if (($ev['metrics']['under_investigation_count'] ?? 0) > 0)
-                                            <span class="text-amber-700 font-sans font-medium">· Investigasi</span>
-                                        @endif
                                     </p>
                                 </td>
 
-                                @foreach (['QC-DEF', 'QC-RWK', 'QC-RPT', 'QC-FPY', 'QC-CMP', 'QC-SLF'] as $code)
+                                @foreach (['QC-DEF', 'QC-FPY', 'QC-RWK'] as $code)
                                     <td class="px-2 py-2.5 text-right font-mono tabular-nums text-slate-700">
-                                        {{ $ind[$code]['score'] !== null ? number_format((float) $ind[$code]['score'], 1) : '—' }}
+                                        {{ isset($ind[$code]) && $ind[$code]['score'] !== null ? number_format((float) $ind[$code]['score'], 1) : '—' }}
                                     </td>
                                 @endforeach
 
@@ -175,7 +168,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="9" class="px-4 py-10 text-center text-sm text-slate-500">Tidak ada operator cocok.</td>
+                                <td colspan="6" class="px-4 py-10 text-center text-sm text-slate-500">Tidak ada operator cocok.</td>
                             </tr>
                         @endforelse
                     </tbody>
@@ -581,12 +574,12 @@
 
                     @if ((int) $def_qty > 0)
                         <div class="pt-4 border-t border-slate-100 space-y-3 rounded-lg bg-slate-50 p-4">
-                            <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-700">Klasifikasi Defect &amp; Atribusi Root Cause (Wajib)</h4>
+                            <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-700">Detail Defect untuk Laporan Kualitas (Opsional — Skor Memakai Defect Aktual)</h4>
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div>
-                                    <label class="block text-xs font-medium text-slate-700 mb-1">Kategori Defect *</label>
+                                    <label class="block text-xs font-medium text-slate-700 mb-1">Kategori Defect (Opsional untuk Laporan)</label>
                                     <select wire:model="def_category_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                                        <option value="">-- Pilih Kategori --</option>
+                                        <option value="">-- Pilih Kategori (Opsional) --</option>
                                         @foreach ($defectCategories as $cat)
                                             <option value="{{ $cat->id }}">{{ $cat->name }} ({{ $cat->severity->label() }})</option>
                                         @endforeach
@@ -594,11 +587,11 @@
                                     @error('def_category_id') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
                                 </div>
                                 <div>
-                                    <label class="block text-xs font-medium text-slate-700 mb-1">Root Cause (6 Kelompok Wajib) *</label>
+                                    <label class="block text-xs font-medium text-slate-700 mb-1">Root Cause Laporan Kualitas (Opsional)</label>
                                     <select wire:model="def_root_cause_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                                        <option value="">-- Pilih Root Cause --</option>
+                                        <option value="">-- Tanpa Klasifikasi Root Cause --</option>
                                         @foreach ($rootCauses as $rc)
-                                            <option value="{{ $rc->id }}">{{ $rc->name }} — {{ $rc->affects_operator_score ? '[Pengaruhi Skor]' : '[Non-Operator]' }}</option>
+                                            <option value="{{ $rc->id }}">{{ $rc->name }}</option>
                                         @endforeach
                                     </select>
                                     @error('def_root_cause_id') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
@@ -608,7 +601,7 @@
                                     <input type="number" wire:model="def_rework_qty" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono bg-white">
                                 </div>
                                 <div>
-                                    <label class="block text-xs font-medium text-slate-700 mb-1">Status Verifikasi</label>
+                                    <label class="block text-xs font-medium text-slate-700 mb-1">Status Catatan Inspeksi</label>
                                     <select wire:model="def_investigation_status" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
                                         @foreach ($investigationStatuses as $is)
                                             <option value="{{ $is->value }}">{{ $is->label() }}</option>
@@ -618,7 +611,7 @@
                             </div>
                             <label class="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                                 <input type="checkbox" wire:model="def_is_repeated" class="rounded border-slate-300">
-                                <span>Tandai sebagai Repeated Defect (kesalahan berulang pada periode)</span>
+                                <span>Tandai sebagai Repeated Defect (catatan laporan kualitas — tidak memberi penalti tambahan pada skor)</span>
                             </label>
                         </div>
                     @endif
@@ -650,13 +643,13 @@
                 </div>
                 <form wire:submit="submitInvestigation" class="p-6 space-y-4">
                     <div class="rounded-lg bg-blue-50 border border-blue-200 p-3 text-xs text-blue-800">
-                        Jika hasil investigasi membuktikan penyebab berasal dari Mesin, Material, Metode, Proses Sebelumnya, atau Lingkungan, skor operator akan otomatis dipulihkan tanpa edit nilai manual.
+                        Klasifikasi root cause disimpan untuk laporan analisis kualitas dan tidak mengubah skor individu berbasis dugaan penyebab. Hanya status <strong>Dibatalkan (Dismissed / Salah Catat)</strong> yang mengeluarkan catatan defect dari perhitungan skor QC aktual.
                     </div>
                     <div>
-                        <label class="block text-xs font-medium text-slate-700 mb-1">Root Cause Terverifikasi *</label>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Root Cause untuk Laporan Kualitas *</label>
                         <select wire:model="inv_root_cause_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
                             @foreach ($rootCauses as $rc)
-                                <option value="{{ $rc->id }}">{{ $rc->name }} — {{ $rc->affects_operator_score ? '[Pengaruhi Skor Operator]' : '[Non-Operator / 0 Penalti]' }}</option>
+                                <option value="{{ $rc->id }}">{{ $rc->name }}</option>
                             @endforeach
                         </select>
                     </div>

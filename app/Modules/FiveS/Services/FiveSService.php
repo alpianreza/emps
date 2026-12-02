@@ -50,7 +50,7 @@ class FiveSService
         if ($scope === AttributionScope::INDIVIDUAL) {
             if (empty($data['employee_id'])) {
                 throw ValidationException::withMessages([
-                    'employee_id' => 'Karyawan wajib dipilih untuk audit 5S dengan atribusi individu.',
+                    'employee_id' => 'Karyawan wajib dipilih untuk audit 5R dengan atribusi individu.',
                 ]);
             }
             $employee = Employee::query()->find((int) $data['employee_id']);
@@ -61,12 +61,12 @@ class FiveSService
             }
             if (! empty($data['department_id']) && (int) $data['department_id'] !== (int) $employee->department_id) {
                 throw ValidationException::withMessages([
-                    'department_id' => 'Departemen audit 5S tidak sesuai dengan departemen karyawan.',
+                    'department_id' => 'Departemen audit 5R tidak sesuai dengan departemen karyawan.',
                 ]);
             }
             if (! empty($data['section_id']) && $employee->section_id !== null && (int) $data['section_id'] !== (int) $employee->section_id) {
                 throw ValidationException::withMessages([
-                    'section_id' => 'Section audit 5S tidak sesuai dengan section karyawan.',
+                    'section_id' => 'Section audit 5R tidak sesuai dengan section karyawan.',
                 ]);
             }
             if (FiveSAudit::query()
@@ -75,12 +75,12 @@ class FiveSService
                 ->whereDate('audit_date', $date)
                 ->exists()) {
                 throw ValidationException::withMessages([
-                    'audit_date' => 'Audit 5S individu untuk karyawan ini pada tanggal yang sama sudah tercatat (duplikasi ditolak).',
+                    'audit_date' => 'Audit 5R individu untuk karyawan ini pada tanggal yang sama sudah tercatat (duplikasi ditolak).',
                 ]);
             }
         } elseif (! empty($data['employee_id'])) {
             throw ValidationException::withMessages([
-                'employee_id' => 'Audit 5S dengan atribusi area_only tidak boleh mengikat employee_id individu.',
+                'employee_id' => 'Audit 5R dengan atribusi area_only tidak boleh mengikat employee_id individu.',
             ]);
         }
 

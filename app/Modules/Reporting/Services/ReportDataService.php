@@ -132,7 +132,7 @@ class ReportDataService
             'metadata' => $this->buildMetadata(
                 'RPT-01-DOSSIER',
                 'Dossier Kinerja & Rekomendasi Karyawan — '.$employee->full_name,
-                'Master Karyawan, Histori Mutasi, Kontrak, HRD, Produksi SMV, QC, IE Skill Matrix, HSE, Audit 5S, Snapshot Skor, Histori Multi-Tahun, Rekomendasi PKWTT',
+                'Master Karyawan, Histori Mutasi, Kontrak, HRD, Produksi SMV, QC, IE Skill Matrix, HSE, Audit 5R, Snapshot Skor, Histori Multi-Tahun, Rekomendasi PKWTT',
                 $dossier['period'],
                 $snapshotRef,
                 $formulaVersions
@@ -200,7 +200,7 @@ class ReportDataService
             'metadata' => $this->buildMetadata(
                 'RPT-02-SCORING',
                 'Ringkasan Skor Penilaian Periode ('.$period->code.')',
-                'assessment_results, assessment_snapshots (SHA-256), assessment_profiles, 6 sumber operasional (HRD, Produksi SMV, QC, IE, HSE, 5S)',
+                'assessment_results, assessment_snapshots (SHA-256), assessment_profiles, 6 sumber operasional (HRD, Produksi SMV, QC, IE, HSE, 5R)',
                 $period
             ),
             'summary' => [
@@ -532,8 +532,8 @@ class ReportDataService
         return [
             'metadata' => $this->buildMetadata(
                 'RPT-07-PRODUCTION',
-                'Laporan Produktivitas SMV, Target & Downtime Produksi ('.$period->code.')',
-                'production_records (SMV terkalibrasi), production_targets, downtime_records (downtime mesin/material dikecualikan dari penalti)',
+                'Laporan Produktivitas SMV, Target & Log Downtime Operasional ('.$period->code.')',
+                'production_records (SMV terkalibrasi), production_targets, downtime_records (disimpan sebagai data operasional pabrik; tidak memengaruhi skor operator)',
                 $period
             ),
             'headings' => ['NIK', 'Nama Karyawan', 'Departemen', 'Bagian', 'Hari Produksi', 'Output Aktual (pcs)', 'Target Terkalibrasi', 'Capaian Target (%)', 'Earned SMV (Menit)', 'Qty Rework', 'Rasio Rework (%)', 'Downtime Non-Operator (Mnt)', 'Downtime Operator (Mnt)'],
@@ -598,8 +598,8 @@ class ReportDataService
         return [
             'metadata' => $this->buildMetadata(
                 'RPT-08-QC',
-                'Laporan Atribusi Cacat & Akar Masalah QC ('.$period->code.')',
-                'qc_inspections, defect_records, defect_root_causes (hanya cacat akar masalah Operator yang memengaruhi skor; eksternal = 0 penalti)',
+                'Laporan Hasil Inspeksi & Histori Analisis Defect QC ('.$period->code.')',
+                'qc_inspections, defect_records, defect_root_causes (penilaian individu berbasis hasil inspeksi aktual; histori root cause disimpan untuk analisis kualitas)',
                 $period
             ),
             'headings' => ['NIK', 'Nama Karyawan', 'Departemen', 'Bagian', 'Jml Inspeksi', 'Qty Diperiksa', 'Lolos FPY', 'FPY (%)', 'Defect Operator (pcs)', 'Rasio Defect Operator (%)', 'Defect Eksternal / 0 Penalti', 'Kasus Repeated Defect', 'Self-Detected Qty'],
@@ -685,12 +685,12 @@ class ReportDataService
 
         return [
             'metadata' => $this->buildMetadata(
-                'RPT-09-IE-HSE-5S',
-                'Laporan Matriks Keahlian IE (L0–L4) & Kepatuhan K3 (HSE) / Audit 5S ('.$period->code.')',
-                'employee_skills, skill_assessments (terverifikasi IE), safety_inspections (individu), safety_violations (terverifikasi), five_s_audits (individu 5 pilar)',
+                'RPT-09-IE-HSE-5R',
+                'Laporan Matriks Keahlian IE (L0–L4) & Kepatuhan K3 (HSE) / Audit 5R ('.$period->code.')',
+                'employee_skills, skill_assessments (terverifikasi IE), safety_inspections (individu), safety_violations (terverifikasi), five_s_audits (individu 5 pilar 5R)',
                 $period
             ),
-            'headings' => ['NIK', 'Nama Karyawan', 'Departemen', 'Bagian', 'Jml Skill', 'Level Tertinggi', 'Ringkasan Kompetensi (L0–L4)', 'Inspeksi HSE Individu', 'Patuh APD', 'Pelanggaran K3 Terverifikasi', 'Audit 5S Individu', 'Rata-Rata Skor 5S'],
+            'headings' => ['NIK', 'Nama Karyawan', 'Departemen', 'Bagian', 'Jml Skill', 'Level Tertinggi', 'Ringkasan Kompetensi (L0–L4)', 'Inspeksi HSE Individu', 'Patuh APD', 'Pelanggaran K3 Terverifikasi', 'Audit 5R Individu', 'Rata-Rata Skor 5R'],
             'rows' => $rows,
         ];
     }

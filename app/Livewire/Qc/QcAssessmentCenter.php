@@ -311,8 +311,8 @@ class QcAssessmentCenter extends Component
         ];
 
         if ((int) $this->def_qty > 0) {
-            $rules['def_category_id'] = ['required', 'exists:defect_categories,id'];
-            $rules['def_root_cause_id'] = ['required', 'exists:defect_root_causes,id'];
+            $rules['def_category_id'] = ['nullable', 'exists:defect_categories,id'];
+            $rules['def_root_cause_id'] = ['nullable', 'exists:defect_root_causes,id'];
             $rules['def_investigation_status'] = ['required', Rule::enum(InvestigationStatus::class)];
         }
 
@@ -320,18 +320,16 @@ class QcAssessmentCenter extends Component
             'insp_employee_id.required' => 'Operator / karyawan wajib dipilih (ketik NIK atau nama lalu klik pilih).',
             'insp_order_id.required' => 'Style / Production Order wajib dipilih atau ditambahkan.',
             'insp_operation_id.required' => 'Operasi wajib dipilih.',
-            'def_category_id.required' => 'Kategori defect wajib dipilih apabila jumlah defect > 0.',
-            'def_root_cause_id.required' => 'Root cause defect wajib dipilih agar atribusi akurat.',
             'def_qty.lte' => 'Jumlah defect tidak boleh melebihi kuantitas inspeksi.',
         ]);
 
         $employee = Employee::query()->findOrFail((int) $validated['insp_employee_id']);
 
         $defects = [];
-        if ((int) $validated['def_qty'] > 0) {
+        if ((int) $validated['def_qty'] > 0 && ! empty($validated['def_category_id'])) {
             $defects[] = [
                 'defect_category_id' => (int) $validated['def_category_id'],
-                'root_cause_id' => (int) $validated['def_root_cause_id'],
+                'root_cause_id' => ! empty($validated['def_root_cause_id']) ? (int) $validated['def_root_cause_id'] : null,
                 'defect_qty' => (int) $validated['def_qty'],
                 'rework_qty' => (int) $validated['def_rework_qty'],
                 'is_repeated_defect' => $this->def_is_repeated,
@@ -345,6 +343,7 @@ class QcAssessmentCenter extends Component
             'operation_id' => (int) $validated['insp_operation_id'],
             'inspection_date' => $validated['insp_date'],
             'inspection_qty' => (int) $validated['insp_qty'],
+            'defect_qty' => (int) $validated['def_qty'],
             'self_detected_qty' => (int) $validated['insp_self_detected'],
             'quality_compliance_flag' => $this->insp_quality_compliant,
             'notes' => $validated['insp_notes'] ?: null,
@@ -446,8 +445,7 @@ class QcAssessmentCenter extends Component
 
         $completeCount = 0;
         $scoreSum = '0.00';
-        $totalOpDefects = 0;
-        $totalNonOpDefects = 0;
+        $totalActualDefects = 0;
         $evalCache = [];
 
         if (! empty($idsWithQc)) {
@@ -463,8 +461,7 @@ class QcAssessmentCenter extends Component
                 if ($ev['is_complete'] && $ev['total_score'] !== null) {
                     $completeCount++;
                     $scoreSum = bcadd($scoreSum, $ev['total_score'], 4);
-                    $totalOpDefects += (int) $ev['metrics']['operator_defect_qty'];
-                    $totalNonOpDefects += (int) $ev['metrics']['non_operator_defect_qty'];
+                    $totalActualDefects += (int) ($ev['metrics']['actual_defect_qty'] ?? 0);
                 }
             }
         }
@@ -557,8 +554,7 @@ class QcAssessmentCenter extends Component
             'completeCount' => $completeCount,
             'pendingCount' => $pendingCount,
             'avgQcScore' => $avgQcScore,
-            'totalOpDefects' => $totalOpDefects,
-            'totalNonOpDefects' => $totalNonOpDefects,
+            'totalActualDefects' => $totalActualDefects,
             'openInvestigations' => $openInvestigations,
             'detailRow' => $detailRow,
             'inspections' => $inspections,
@@ -573,7 +569,7 @@ class QcAssessmentCenter extends Component
             'causeGroups' => RootCauseGroup::cases(),
             'investigationStatuses' => InvestigationStatus::cases(),
         ])->layout('layouts.app', [
-            'title' => 'Penilaian QC & Atribusi Defect',
+            'title' => 'Penilaian QC Berbasis Inspeksi Aktual',
             'breadcrumbs' => [
                 ['label' => 'Penilaian Operasional'],
                 ['label' => 'Penilaian QC'],

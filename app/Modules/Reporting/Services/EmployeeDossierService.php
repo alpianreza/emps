@@ -191,12 +191,12 @@ class EmployeeDossierService
                 return bcadd(bcdiv($sum, $cnt, 4), '0.005', 2);
             };
             $fiveSPillars = [
-                'Seiri (Ringkas)' => $avgPillar('seiri_score'),
-                'Seiton (Rapi)' => $avgPillar('seiton_score'),
-                'Seiso (Resik)' => $avgPillar('seiso_score'),
-                'Seiketsu (Rawat)' => $avgPillar('seiketsu_score'),
-                'Shitsuke (Rajin)' => $avgPillar('shitsuke_score'),
-                'Total 5S' => $avgPillar('total_score'),
+                'Ringkas (Seiri)' => $avgPillar('seiri_score'),
+                'Rapi (Seiton)' => $avgPillar('seiton_score'),
+                'Resik (Seiso)' => $avgPillar('seiso_score'),
+                'Rawat (Seiketsu)' => $avgPillar('seiketsu_score'),
+                'Rajin (Shitsuke)' => $avgPillar('shitsuke_score'),
+                'Total 5R' => $avgPillar('total_score'),
             ];
         }
 
@@ -294,11 +294,11 @@ class EmployeeDossierService
     ): array {
         $meta = [
             'hrd' => ['label' => 'HRD (Absensi, Ketepatan Waktu, SP, Pelatihan)', 'col' => 'hrd_score'],
-            'production' => ['label' => 'Production / SPV (Target SMV, Produktivitas, Rework)', 'col' => 'production_score'],
-            'qc' => ['label' => 'QC Inspection (Defect Atribusi Operator, FPY, Repeated)', 'col' => 'qc_score'],
-            'ie' => ['label' => 'IE & Skill Matrix (Level L0–L4, Multi-Skill, Efisiensi SMV)', 'col' => 'ie_score'],
-            'hse' => ['label' => 'K3 / HSE (APD, Safety SOP, Pelanggaran Terverifikasi)', 'col' => 'hse_score'],
-            'five_s' => ['label' => 'Audit 5S (Checklist 5 Pilar Seiri–Shitsuke)', 'col' => 'five_s_score'],
+            'production' => ['label' => 'Production / SPV (Target SMV, Produktivitas Aktual, Rework)', 'col' => 'production_score'],
+            'qc' => ['label' => 'QC Inspection (Defect Aktual, First Pass Yield, Rework Aktual)', 'col' => 'qc_score'],
+            'ie' => ['label' => 'IE & Skill Matrix (Kompetensi L0–L4, Mesin, Operasi)', 'col' => 'ie_score'],
+            'hse' => ['label' => 'K3 / HSE (APD, SOP, Checklist 6-Item, Pelanggaran Terverifikasi)', 'col' => 'hse_score'],
+            'five_s' => ['label' => 'Audit 5R (Checklist 5 Pilar Ringkas–Rajin)', 'col' => 'five_s_score'],
         ];
 
         $weightLookup = [];

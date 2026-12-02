@@ -13,7 +13,6 @@ use App\Modules\Ie\Models\EmployeeSkill;
 use App\Modules\Ie\Models\SkillAssessment;
 use App\Modules\Ie\Models\SkillCategory;
 use App\Modules\Ie\Models\SmvStandard;
-use App\Modules\Production\Models\DowntimeRecord;
 use App\Modules\Production\Models\ProductionOperation;
 use App\Modules\Production\Models\ProductionRecord;
 use App\Modules\Production\Models\WorkingHour;
@@ -439,20 +438,6 @@ class IeService
                 ->get()
                 ->keyBy(static fn (WorkingHour $wh): string => $wh->work_date->toDateString());
 
-            $nonOpDowntime = (int) DowntimeRecord::query()
-                ->where('attributable_to_operator', false)
-                ->whereIn('record_date', $recordDates)
-                ->where(function ($q) use ($employee): void {
-                    $q->where('employee_id', $employee->id);
-                    if ($employee->section_id !== null) {
-                        $q->orWhere(function ($secQ) use ($employee): void {
-                            $secQ->whereNull('employee_id')
-                                ->where('section_id', $employee->section_id);
-                        });
-                    }
-                })
-                ->sum('downtime_minutes');
-
             $effectiveMinutes = 0;
             foreach ($recordDates as $dateKey) {
                 /** @var WorkingHour|null $wh */
@@ -460,14 +445,14 @@ class IeService
                 $effectiveMinutes += $wh ? ($wh->effective_working_minutes + $wh->overtime_minutes) : 480;
             }
 
-            $availableMinutes = max(1, $effectiveMinutes - $nonOpDowntime);
+            $availableMinutes = max(1, $effectiveMinutes);
 
             $this->recordEfficiency($employee, [
                 'period_date' => $end,
                 'earned_minutes' => $earnedTotal,
                 'available_minutes' => (string) $availableMinutes,
                 'source_reference' => 'production_smv_sync',
-                'notes' => "Sinkronisasi otomatis SMV Produksi periode {$start} s/d {$end} (non-operator downtime {$nonOpDowntime} mnt dikecualikan).",
+                'notes' => "Sinkronisasi operasional SMV Produksi periode {$start} s/d {$end} (jam kerja aktual tanpa pengurangan downtime).",
             ], $actorId);
 
             $syncedCount++;

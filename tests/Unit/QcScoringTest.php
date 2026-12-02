@@ -120,9 +120,11 @@ class QcScoringTest extends TestCase
         $qc = app(QcService::class);
         $scorer = app(QcScoringService::class);
 
-        // Verify each of the 5 non-operator root causes individually causes ZERO penalty
-        $externalRcas = ['RCA-MCH', 'RCA-MAT', 'RCA-MTH', 'RCA-PRV', 'RCA-ENV'];
-        foreach ($externalRcas as $idx => $rcaCode) {
+        // Simplified evidence-based QC: ALL 6 root causes yield IDENTICAL actual inspection scores
+        // (10 actual defects / 200 inspected = 5.00% -> QC-DEF=40.00, QC-FPY=95.00, QC-RWK=50.00 -> total=58.50)
+        // Root cause metadata is stored purely for quality reports, never distorting individual scores!
+        $allRcas = ['RCA-OP', 'RCA-MCH', 'RCA-MAT', 'RCA-MTH', 'RCA-PRV', 'RCA-ENV'];
+        foreach ($allRcas as $idx => $rcaCode) {
             $emp = $this->makeEmp('UQCEXT'.($idx + 1), '321504820000001'.$idx);
             $qc->recordInspection($emp, [
                 'production_order_id' => $this->order->id,
@@ -138,12 +140,16 @@ class QcScoringTest extends TestCase
             ]], $this->admin->id);
 
             $eval = $scorer->evaluate($emp, '2026-11-01', '2026-11-30');
-            $this->assertEquals('100.00', $eval['total_score'], "External root cause {$rcaCode} must NOT penalize operator");
-            $this->assertEquals(0, $eval['metrics']['operator_defect_qty']);
-            $this->assertEquals(10, $eval['metrics']['non_operator_defect_qty']);
+            $this->assertEquals('40.00', $eval['indicators']['QC-DEF']['score'], "Root cause {$rcaCode} must score strictly on actual defects");
+            $this->assertEquals('95.00', $eval['indicators']['QC-FPY']['score']);
+            $this->assertEquals('50.00', $eval['indicators']['QC-RWK']['score']);
+            $this->assertEquals('58.50', $eval['total_score']);
+            $this->assertEquals(10, $eval['metrics']['actual_defect_qty']);
+            $this->assertEquals(10, $eval['metrics']['actual_rework_qty']);
+            $this->assertTrue($eval['metrics']['attribution_excluded_from_score']);
         }
 
-        // Verify RCA-OP DOES penalize operator accurately (10/300 -> 100 - 40 = 60.00 on QC-DEF)
+        // Verify 10/300 actual defects (no rework): QC-DEF = 60.00, QC-FPY = 96.67, QC-RWK = 100.00 => 79.00
         $empOp = $this->makeEmp('UQCOP1', '3215048200000099');
         $qc->recordInspection($empOp, [
             'production_order_id' => $this->order->id,
@@ -151,7 +157,7 @@ class QcScoringTest extends TestCase
             'inspection_date' => '2026-11-10',
             'inspection_qty' => 300,
         ], [[
-            'defect_category_id' => $this->cats['DEF-BRK']->id, // Major 1.0x
+            'defect_category_id' => $this->cats['DEF-BRK']->id,
             'root_cause_id' => $this->rcas['RCA-OP']->id,
             'defect_qty' => 10,
             'rework_qty' => 0,
@@ -160,6 +166,8 @@ class QcScoringTest extends TestCase
         $evalOp = $scorer->evaluate($empOp, '2026-11-01', '2026-11-30');
         $this->assertEquals('60.00', $evalOp['indicators']['QC-DEF']['score']);
         $this->assertEquals('96.67', $evalOp['indicators']['QC-FPY']['score']);
+        $this->assertEquals('100.00', $evalOp['indicators']['QC-RWK']['score']);
+        $this->assertEquals('79.00', $evalOp['total_score']);
     }
 
     public function test_qc_rejects_zero_negative_qty_missing_root_cause_duplicate_defect_and_overflow(): void
@@ -167,23 +175,40 @@ class QcScoringTest extends TestCase
         $qc = app(QcService::class);
         $emp = $this->makeEmp('UQCVAL', '3215048200000050');
 
+        // Direct actual defect_qty without speculative root cause IS now allowed and scored accurately
+        $directInsp = $qc->recordInspection($emp, [
+            'production_order_id' => $this->order->id,
+            'operation_id' => $this->op->id,
+            'inspection_date' => '2026-11-09',
+            'inspection_qty' => 100,
+            'defect_qty' => 2,
+        ], [], $this->admin->id);
+        $this->assertEquals(2, $directInsp->defect_qty);
+
+        // Defect row without explicit root_cause_id ALSO succeeds without forcing operator blame
+        $noRcaInsp = $qc->recordInspection($emp, [
+            'production_order_id' => $this->order->id,
+            'operation_id' => $this->op->id,
+            'inspection_date' => '2026-11-10',
+            'inspection_qty' => 100,
+        ], [['defect_category_id' => $this->cats['DEF-BRK']->id, 'root_cause_id' => null, 'defect_qty' => 2]], $this->admin->id);
+        $this->assertEquals(2, $noRcaInsp->defect_qty);
+
         $invalidAttempts = [
             // 1. Zero inspection_qty
             fn () => $qc->recordInspection($emp, ['production_order_id' => $this->order->id, 'operation_id' => $this->op->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 0], [], $this->admin->id),
             // 2. Negative inspection_qty
             fn () => $qc->recordInspection($emp, ['production_order_id' => $this->order->id, 'operation_id' => $this->op->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => -50], [], $this->admin->id),
-            // 3. Defect without root cause
-            fn () => $qc->recordInspection($emp, ['production_order_id' => $this->order->id, 'operation_id' => $this->op->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 100], [['defect_category_id' => $this->cats['DEF-BRK']->id, 'root_cause_id' => null, 'defect_qty' => 2]], $this->admin->id),
-            // 4. Unclassified defect_qty without DefectRecord
-            fn () => $qc->recordInspection($emp, ['production_order_id' => $this->order->id, 'operation_id' => $this->op->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 100, 'defect_qty' => 3], [], $this->admin->id),
-            // 5. Defect > inspection_qty
+            // 3. Direct defect_qty > inspection_qty
+            fn () => $qc->recordInspection($emp, ['production_order_id' => $this->order->id, 'operation_id' => $this->op->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 10, 'defect_qty' => 15], [], $this->admin->id),
+            // 4. Defect > inspection_qty
             fn () => $qc->recordInspection($emp, ['production_order_id' => $this->order->id, 'operation_id' => $this->op->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 10], [['defect_category_id' => $this->cats['DEF-BRK']->id, 'root_cause_id' => $this->rcas['RCA-OP']->id, 'defect_qty' => 15]], $this->admin->id),
-            // 6. Duplicate defect row in same inspection
+            // 5. Duplicate defect row in same inspection
             fn () => $qc->recordInspection($emp, ['production_order_id' => $this->order->id, 'operation_id' => $this->op->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 100], [
                 ['defect_category_id' => $this->cats['DEF-BRK']->id, 'root_cause_id' => $this->rcas['RCA-OP']->id, 'defect_qty' => 2],
                 ['defect_category_id' => $this->cats['DEF-BRK']->id, 'root_cause_id' => $this->rcas['RCA-OP']->id, 'defect_qty' => 3],
             ], $this->admin->id),
-            // 7. Negative self_detected_qty
+            // 6. Negative self_detected_qty
             fn () => $qc->recordInspection($emp, ['production_order_id' => $this->order->id, 'operation_id' => $this->op->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 100, 'self_detected_qty' => -1], [], $this->admin->id),
         ];
 
