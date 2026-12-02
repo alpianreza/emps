@@ -53,6 +53,32 @@ class SafetyInspection extends Model
 
     protected static function booted(): void
     {
+        static::updating(static function (self $inspection): void {
+            if ($inspection->getOriginal('is_locked') === true) {
+                throw new LogicException('Catatan inspeksi HSE pada periode terkunci tidak dapat diubah langsung; gunakan Correction Request.');
+            }
+
+            if ($inspection->getOriginal('evidence_path') !== null && ($inspection->isDirty('evidence_path') || $inspection->isDirty('evidence_original_name'))) {
+                throw new LogicException('Bukti inspeksi HSE (evidence) bersifat immutable dan tidak dapat dihapus atau diganti.');
+            }
+
+            $immutableCols = [
+                'employee_id',
+                'attribution_scope',
+                'inspection_date',
+                'ppe_compliant',
+                'safety_sop_compliant',
+                'checklist_results',
+                'compliance_score',
+            ];
+
+            foreach ($immutableCols as $col) {
+                if ($inspection->isDirty($col)) {
+                    throw new LogicException("Kolom histori '{$col}' pada safety_inspections bersifat immutable dan tidak dapat diubah.");
+                }
+            }
+        });
+
         static::deleting(static function (): void {
             throw new LogicException('Catatan inspeksi HSE (safety_inspections) bersifat immutable dan tidak dapat dihapus.');
         });

@@ -72,4 +72,67 @@ enum FiveSPillar: string
             ],
         };
     }
+
+    /**
+     * Build a complete, explicit 5-pillar × 4-item (20-item) boolean checklist.
+     *
+     * @return array<string, array<string, bool>>
+     */
+    public static function allPassedChecklist(bool $defaultValue = true): array
+    {
+        $map = [];
+        foreach (self::cases() as $pillar) {
+            foreach (array_keys($pillar->checklistItems()) as $itemKey) {
+                $map[$pillar->value][$itemKey] = $defaultValue;
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * Verify that a checklist payload contains all 5 pillars and all 20 explicit boolean items
+     * (never treating omitted/null items as passed).
+     *
+     * @return list<string> List of missing/invalid item descriptors (empty when 100% valid).
+     */
+    public static function validateChecklistCompleteness(mixed $checklist): array
+    {
+        if (! is_array($checklist) || $checklist === []) {
+            return ['Seluruh 20 item checklist 5S (5 pilar) wajib diisi secara eksplisit.'];
+        }
+
+        $errors = [];
+        $allowedPillars = array_map(static fn (self $p): string => $p->value, self::cases());
+        foreach (array_keys($checklist) as $pKey) {
+            if (! in_array((string) $pKey, $allowedPillars, true)) {
+                $errors[] = "Pilar checklist 5S tidak dikenal: '{$pKey}'.";
+            }
+        }
+
+        foreach (self::cases() as $pillar) {
+            if (! array_key_exists($pillar->value, $checklist) || ! is_array($checklist[$pillar->value])) {
+                $errors[] = "Pilar {$pillar->label()} belum diisi.";
+
+                continue;
+            }
+
+            $expectedKeys = array_keys($pillar->checklistItems());
+            foreach (array_keys($checklist[$pillar->value]) as $givenKey) {
+                if (! in_array((string) $givenKey, $expectedKeys, true)) {
+                    $errors[] = "Item checklist tidak dikenal pada pilar {$pillar->value}: '{$givenKey}'.";
+                }
+            }
+
+            foreach ($expectedKeys as $itemKey) {
+                if (! array_key_exists($itemKey, $checklist[$pillar->value])) {
+                    $errors[] = "Item checklist {$pillar->value}.{$itemKey} belum dinilai.";
+                } elseif (! is_bool($checklist[$pillar->value][$itemKey])) {
+                    $errors[] = "Item checklist {$pillar->value}.{$itemKey} harus bernilai boolean (true/false), bukan kosong/null.";
+                }
+            }
+        }
+
+        return $errors;
+    }
 }

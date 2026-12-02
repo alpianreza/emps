@@ -8,6 +8,7 @@ use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Enums\EmploymentType;
 use App\Modules\Employee\Models\Employee;
 use App\Modules\Employee\Services\EmployeeService;
+use App\Modules\FiveS\Enums\FiveSPillar;
 use App\Modules\FiveS\Services\FiveSService;
 use App\Modules\Governance\Enums\RoleName;
 use App\Modules\Hrd\Enums\AttendanceStatus;
@@ -205,7 +206,7 @@ class AutomatedScoringEngineTest extends TestCase
             'ppe_compliant' => true,
             'safety_sop_compliant' => true,
             'hazard_reported_count' => 2,
-        ], [], null, $this->hrdManager->id);
+        ], HseService::defaultChecklist(true, true), null, $this->hrdManager->id);
 
         // 6. 5S (optional for missing-source test)
         if ($includeFiveS) {
@@ -213,7 +214,7 @@ class AutomatedScoringEngineTest extends TestCase
                 'employee_id' => $op->id,
                 'audit_date' => '2026-11-10',
                 'attribution_scope' => AttributionScope::INDIVIDUAL,
-            ], [], [], null, $this->hrdManager->id);
+            ], FiveSPillar::allPassedChecklist(), [], null, $this->hrdManager->id);
         }
     }
 

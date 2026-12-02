@@ -168,13 +168,13 @@ class HseAndFiveSAssessmentTest extends TestCase
             'ppe_compliant' => true,
             'safety_sop_compliant' => true,
             'hazard_reported_count' => 2,
-        ], [], null, $this->hseOfficer->id);
+        ], HseService::defaultChecklist(true, true), null, $this->hseOfficer->id);
 
         $fiveSService->recordAudit([
             'employee_id' => $op->id,
             'audit_date' => '2026-11-10',
             'attribution_scope' => AttributionScope::INDIVIDUAL,
-        ], [], [], null, $this->fiveSAuditor->id);
+        ], FiveSPillar::allPassedChecklist(), [], null, $this->fiveSAuditor->id);
 
         $hseComplete = app(HseScoringService::class)->evaluate($op, '2026-11-01', '2026-11-30');
         $fiveSComplete = app(FiveSScoringService::class)->evaluate($op, '2026-11-01', '2026-11-30');
@@ -200,7 +200,7 @@ class HseAndFiveSAssessmentTest extends TestCase
             'ppe_compliant' => true,
             'safety_sop_compliant' => true,
             'hazard_reported_count' => 1,
-        ], [], null, $this->hseOfficer->id);
+        ], HseService::defaultChecklist(true, true), null, $this->hseOfficer->id);
 
         $hseService->recordInspection([
             'employee_id' => $op->id,
@@ -209,7 +209,7 @@ class HseAndFiveSAssessmentTest extends TestCase
             'ppe_compliant' => false,
             'safety_sop_compliant' => true,
             'hazard_reported_count' => 0,
-        ], [], null, $this->hseOfficer->id);
+        ], HseService::defaultChecklist(false, true), null, $this->hseOfficer->id);
 
         // 1 completed + 1 assigned mandatory HSE training = 50.00%
         TrainingRecord::query()->create([
@@ -327,7 +327,7 @@ class HseAndFiveSAssessmentTest extends TestCase
             'employee_id' => $op->id,
             'inspection_date' => '2026-11-08',
             'attribution_scope' => AttributionScope::INDIVIDUAL,
-        ], [], null, $this->hseOfficer->id);
+        ], HseService::defaultChecklist(), null, $this->hseOfficer->id);
 
         $vio = app(HseService::class)->recordViolation($op, [
             'violation_date' => '2026-11-08',
@@ -340,7 +340,7 @@ class HseAndFiveSAssessmentTest extends TestCase
             'employee_id' => $op->id,
             'audit_date' => '2026-11-08',
             'attribution_scope' => AttributionScope::INDIVIDUAL,
-        ], [], [[
+        ], FiveSPillar::allPassedChecklist(), [[
             'pillar' => FiveSPillar::SEIRI,
             'finding_description' => 'Tes immutability temuan.',
             'corrective_action' => 'Rapikan segera.',

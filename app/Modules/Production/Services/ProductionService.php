@@ -4,6 +4,7 @@ namespace App\Modules\Production\Services;
 
 use App\Modules\Employee\Models\Employee;
 use App\Modules\Governance\Services\AuditLogService;
+use App\Modules\Organization\Models\Section;
 use App\Modules\Production\Enums\DowntimeCategory;
 use App\Modules\Production\Enums\OperationDifficulty;
 use App\Modules\Production\Enums\ProductionOrderStatus;
@@ -13,6 +14,7 @@ use App\Modules\Production\Models\ProductionOrder;
 use App\Modules\Production\Models\ProductionRecord;
 use App\Modules\Production\Models\ProductionTarget;
 use App\Modules\Production\Models\WorkingHour;
+use App\Modules\Scoring\Services\PeriodLockGuard;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -22,6 +24,7 @@ class ProductionService
 {
     public function __construct(
         private readonly AuditLogService $auditLogService,
+        private readonly ?PeriodLockGuard $periodLockGuard = null,
     ) {}
 
     /**
@@ -87,7 +90,7 @@ class ProductionService
                 ? number_format((float) $data['difficulty_multiplier'], 4, '.', '')
                 : $diffLevel->defaultMultiplier();
 
-            $model = $operation ?? new ProductionOperation();
+            $model = $operation ?? new ProductionOperation;
             $model->fill([
                 'department_id' => (int) $data['department_id'],
                 'section_id' => ! empty($data['section_id']) ? (int) $data['section_id'] : null,
@@ -122,8 +125,39 @@ class ProductionService
     public function recordDowntime(array $data, ?int $actorId = null): DowntimeRecord
     {
         $actorId ??= Auth::id();
+        $date = Carbon::parse($data['record_date'])->toDateString();
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($date, 'record_date');
 
-        return DB::transaction(function () use ($data, $actorId): DowntimeRecord {
+        $minutes = (int) $data['downtime_minutes'];
+        if ($minutes <= 0 || $minutes > 1440) {
+            throw ValidationException::withMessages([
+                'downtime_minutes' => 'Durasi downtime harus berada di antara 1 hingga 1440 menit.',
+            ]);
+        }
+
+        $employeeId = ! empty($data['employee_id']) ? (int) $data['employee_id'] : null;
+        $sectionId = ! empty($data['section_id']) ? (int) $data['section_id'] : null;
+
+        if ($employeeId !== null) {
+            $employee = Employee::query()->find($employeeId);
+            if (! $employee) {
+                throw ValidationException::withMessages([
+                    'employee_id' => 'Karyawan tidak ditemukan untuk pencatatan downtime.',
+                ]);
+            }
+            if ($sectionId !== null && $employee->section_id !== null && $sectionId !== (int) $employee->section_id) {
+                throw ValidationException::withMessages([
+                    'section_id' => 'Section downtime tidak sesuai dengan section karyawan yang dipilih.',
+                ]);
+            }
+            $sectionId ??= $employee->section_id;
+        } elseif ($sectionId !== null && ! Section::query()->whereKey($sectionId)->exists()) {
+            throw ValidationException::withMessages([
+                'section_id' => 'Section downtime tidak ditemukan.',
+            ]);
+        }
+
+        return DB::transaction(function () use ($data, $date, $minutes, $employeeId, $sectionId, $actorId): DowntimeRecord {
             $category = $data['category'] instanceof DowntimeCategory
                 ? $data['category']
                 : DowntimeCategory::from((string) $data['category']);
@@ -133,11 +167,11 @@ class ProductionService
                 : $category->isAttributableToOperator();
 
             $record = DowntimeRecord::query()->create([
-                'employee_id' => ! empty($data['employee_id']) ? (int) $data['employee_id'] : null,
-                'section_id' => ! empty($data['section_id']) ? (int) $data['section_id'] : null,
+                'employee_id' => $employeeId,
+                'section_id' => $sectionId,
                 'production_order_id' => ! empty($data['production_order_id']) ? (int) $data['production_order_id'] : null,
-                'record_date' => Carbon::parse($data['record_date'])->toDateString(),
-                'downtime_minutes' => (int) $data['downtime_minutes'],
+                'record_date' => $date,
+                'downtime_minutes' => $minutes,
                 'category' => $category,
                 'attributable_to_operator' => $attributable,
                 'reason' => trim((string) $data['reason']),
@@ -162,17 +196,38 @@ class ProductionService
     public function recordWorkingHour(Employee $employee, array $data, ?int $actorId = null): WorkingHour
     {
         $actorId ??= Auth::id();
+        $date = Carbon::parse($data['work_date'])->toDateString();
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($date, 'work_date');
 
-        return DB::transaction(function () use ($employee, $data, $actorId): WorkingHour {
-            $date = Carbon::parse($data['work_date'])->toDateString();
+        $scheduledMinutes = (int) ($data['scheduled_minutes'] ?? 480);
+        $effectiveMinutes = (int) ($data['effective_working_minutes'] ?? 480);
+        $overtimeMinutes = (int) ($data['overtime_minutes'] ?? 0);
+        $idleNonOpMinutes = (int) ($data['idle_non_operator_minutes'] ?? 0);
 
+        if ($scheduledMinutes <= 0 || $effectiveMinutes <= 0 || $effectiveMinutes > 1440) {
+            throw ValidationException::withMessages([
+                'effective_working_minutes' => 'Jam kerja efektif harus berada di antara 1 hingga 1440 menit.',
+            ]);
+        }
+        if ($overtimeMinutes < 0 || $overtimeMinutes > 720) {
+            throw ValidationException::withMessages([
+                'overtime_minutes' => 'Durasi lembur harus berada di antara 0 hingga 720 menit.',
+            ]);
+        }
+        if ($idleNonOpMinutes < 0 || $idleNonOpMinutes > 1440) {
+            throw ValidationException::withMessages([
+                'idle_non_operator_minutes' => 'Durasi idle non-operator tidak valid.',
+            ]);
+        }
+
+        return DB::transaction(function () use ($employee, $date, $data, $scheduledMinutes, $effectiveMinutes, $overtimeMinutes, $idleNonOpMinutes, $actorId): WorkingHour {
             $wh = WorkingHour::query()->updateOrCreate(
                 ['employee_id' => $employee->id, 'work_date' => $date],
                 [
-                    'scheduled_minutes' => (int) ($data['scheduled_minutes'] ?? 480),
-                    'effective_working_minutes' => (int) ($data['effective_working_minutes'] ?? 480),
-                    'overtime_minutes' => (int) ($data['overtime_minutes'] ?? 0),
-                    'idle_non_operator_minutes' => (int) ($data['idle_non_operator_minutes'] ?? 0),
+                    'scheduled_minutes' => $scheduledMinutes,
+                    'effective_working_minutes' => $effectiveMinutes,
+                    'overtime_minutes' => $overtimeMinutes,
+                    'idle_non_operator_minutes' => $idleNonOpMinutes,
                     'notes' => $data['notes'] ?? null,
                     'recorded_by' => $actorId,
                 ]
@@ -202,11 +257,18 @@ class ProductionService
 
         return DB::transaction(function () use ($employee, $data, $actorId): ProductionRecord {
             $date = Carbon::parse($data['record_date'])->toDateString();
+            ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($date, 'record_date');
             $order = ProductionOrder::query()->findOrFail((int) $data['production_order_id']);
             $operation = ProductionOperation::query()->findOrFail((int) $data['operation_id']);
 
             $actualOutput = (int) $data['actual_output'];
             $reworkQty = (int) ($data['rework_qty'] ?? 0);
+
+            if ($actualOutput < 0 || $reworkQty < 0) {
+                throw ValidationException::withMessages([
+                    'actual_output' => 'Output aktual dan jumlah rework tidak boleh bernilai negatif.',
+                ]);
+            }
 
             if ($reworkQty > $actualOutput && $actualOutput > 0) {
                 throw ValidationException::withMessages([
@@ -225,8 +287,13 @@ class ProductionService
                 ]);
             }
 
-            // Ensure working_hours row exists for the day
+            // Ensure working_hours row exists for the day with valid bounds
             $workingMinutes = (int) ($data['effective_working_minutes'] ?? 480);
+            if ($workingMinutes <= 0 || $workingMinutes > 1440) {
+                throw ValidationException::withMessages([
+                    'effective_working_minutes' => 'Jam kerja efektif harus berada di antara 1 hingga 1440 menit.',
+                ]);
+            }
             $wh = WorkingHour::query()->firstOrCreate(
                 ['employee_id' => $employee->id, 'work_date' => $date],
                 [

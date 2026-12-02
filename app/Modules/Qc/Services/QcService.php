@@ -10,6 +10,7 @@ use App\Modules\Qc\Models\DefectRecord;
 use App\Modules\Qc\Models\DefectRootCause;
 use App\Modules\Qc\Models\QcInspection;
 use App\Modules\Qc\Models\ReworkRecord;
+use App\Modules\Scoring\Services\PeriodLockGuard;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -19,6 +20,7 @@ class QcService
 {
     public function __construct(
         private readonly AuditLogService $auditLogService,
+        private readonly ?PeriodLockGuard $periodLockGuard = null,
     ) {}
 
     /**
@@ -35,6 +37,8 @@ class QcService
         ?int $actorId = null,
     ): QcInspection {
         $actorId ??= Auth::id();
+        $date = Carbon::parse($inspectionData['inspection_date'])->toDateString();
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($date, 'inspection_date');
 
         $inspectionQty = (int) $inspectionData['inspection_qty'];
         if ($inspectionQty <= 0) {
@@ -43,7 +47,15 @@ class QcService
             ]);
         }
 
+        $selfDetectedQty = (int) ($inspectionData['self_detected_qty'] ?? 0);
+        if ($selfDetectedQty < 0) {
+            throw ValidationException::withMessages([
+                'self_detected_qty' => 'Kuantitas self-detected tidak boleh bernilai negatif.',
+            ]);
+        }
+
         $totalDefectQty = 0;
+        $seenDefectKeys = [];
         foreach ($defects as $d) {
             $qty = (int) ($d['defect_qty'] ?? 0);
             $rwk = (int) ($d['rework_qty'] ?? 0);
@@ -51,6 +63,25 @@ class QcService
                 throw ValidationException::withMessages([
                     'defect_qty' => 'Kuantitas defect dan rework tidak boleh bernilai negatif.',
                 ]);
+            }
+            if ($rwk > $inspectionQty) {
+                throw ValidationException::withMessages([
+                    'rework_qty' => 'Kuantitas rework tidak boleh melebihi kuantitas inspeksi.',
+                ]);
+            }
+            if ($qty > 0) {
+                if (empty($d['defect_category_id']) || empty($d['root_cause_id'])) {
+                    throw ValidationException::withMessages([
+                        'root_cause_id' => 'Setiap temuan defect wajib memiliki kategori defect dan root cause yang valid.',
+                    ]);
+                }
+                $dupKey = ((int) $d['defect_category_id']).':'.((int) $d['root_cause_id']).':'.((bool) ($d['is_repeated_defect'] ?? false) ? '1' : '0');
+                if (isset($seenDefectKeys[$dupKey])) {
+                    throw ValidationException::withMessages([
+                        'defect_qty' => 'Duplikasi baris defect dengan kategori dan root cause yang sama dalam satu inspeksi tidak diizinkan.',
+                    ]);
+                }
+                $seenDefectKeys[$dupKey] = true;
             }
             $totalDefectQty += $qty;
         }
@@ -70,9 +101,7 @@ class QcService
             ? max(0, (int) $inspectionData['passed_first_pass_qty'])
             : max(0, $inspectionQty - $totalDefectQty);
 
-        return DB::transaction(function () use ($employee, $inspectionData, $defects, $inspectionQty, $totalDefectQty, $passedFirstPass, $actorId): QcInspection {
-            $date = Carbon::parse($inspectionData['inspection_date'])->toDateString();
-
+        return DB::transaction(function () use ($employee, $date, $inspectionData, $defects, $inspectionQty, $selfDetectedQty, $totalDefectQty, $passedFirstPass, $actorId): QcInspection {
             $inspection = QcInspection::query()->create([
                 'employee_id' => $employee->id,
                 'production_order_id' => (int) $inspectionData['production_order_id'],
@@ -81,7 +110,7 @@ class QcService
                 'inspection_qty' => $inspectionQty,
                 'passed_first_pass_qty' => $passedFirstPass,
                 'defect_qty' => $totalDefectQty,
-                'self_detected_qty' => max(0, (int) ($inspectionData['self_detected_qty'] ?? 0)),
+                'self_detected_qty' => $selfDetectedQty,
                 'quality_compliance_flag' => (bool) ($inspectionData['quality_compliance_flag'] ?? true),
                 'inspector_id' => $actorId,
                 'is_locked' => false,
@@ -94,8 +123,18 @@ class QcService
                     continue;
                 }
 
-                $category = DefectCategory::query()->findOrFail((int) $def['defect_category_id']);
-                $rootCause = DefectRootCause::query()->findOrFail((int) $def['root_cause_id']);
+                $category = DefectCategory::query()->where('is_active', true)->find((int) $def['defect_category_id']);
+                if (! $category) {
+                    throw ValidationException::withMessages([
+                        'defect_category_id' => 'Kategori defect tidak ditemukan atau sudah tidak aktif.',
+                    ]);
+                }
+                $rootCause = DefectRootCause::query()->where('is_active', true)->find((int) $def['root_cause_id']);
+                if (! $rootCause) {
+                    throw ValidationException::withMessages([
+                        'root_cause_id' => 'Root cause defect tidak ditemukan atau sudah tidak aktif.',
+                    ]);
+                }
                 $invStatus = isset($def['investigation_status'])
                     ? ($def['investigation_status'] instanceof InvestigationStatus
                         ? $def['investigation_status']
@@ -169,10 +208,13 @@ class QcService
 
         return DB::transaction(function () use ($defect, $newRootCauseId, $newStatus, $investigationNotes, $actorId): DefectRecord {
             $inspection = $defect->inspection;
-            if ($inspection && $inspection->is_locked) {
-                throw ValidationException::withMessages([
-                    'investigation_notes' => 'Inspeksi QC pada periode terkunci tidak dapat diubah langsung; gunakan Correction Request.',
-                ]);
+            if ($inspection) {
+                if ($inspection->is_locked) {
+                    throw ValidationException::withMessages([
+                        'investigation_notes' => 'Inspeksi QC pada periode terkunci tidak dapat diubah langsung; gunakan Correction Request.',
+                    ]);
+                }
+                ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($inspection->inspection_date, 'investigation_notes');
             }
 
             $newRootCause = DefectRootCause::query()->findOrFail($newRootCauseId);

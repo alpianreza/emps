@@ -381,11 +381,11 @@ class KpiTemplateSeeder extends Seeder
         ];
 
         $sharedHseIndicators = [
-            ['hse', 'HSE-PPE', 'PPE Compliance', 'Kepatuhan penggunaan APD wajib sesuai risiko area kerja', 'safety_inspections (individual)', '30.00', FormulaType::PERCENTAGE, '(ppe_compliant_checks / total_individual_checks) * 100', []],
+            ['hse', 'HSE-PPE', 'PPE Compliance (APD)', 'Kepatuhan penggunaan APD wajib sesuai risiko area kerja', 'safety_inspections (individual)', '30.00', FormulaType::PERCENTAGE, '(ppe_compliant_checks / total_individual_checks) * 100', []],
             ['hse', 'HSE-SOP', 'Safety SOP Compliance', 'Kepatuhan prosedur keselamatan kerja operasional mesin & alat', 'safety_inspections (individual)', '25.00', FormulaType::PERCENTAGE, '(safety_sop_compliant_checks / total_individual_checks) * 100', []],
-            ['hse', 'HSE-VIO', 'Safety Violation', 'Catatan pelanggaran keselamatan kerja terverifikasi pada periode', 'safety_violations', '25.00', FormulaType::THRESHOLD, 'max(0, 100 - sum(verified_safety_violation_penalties))', ['minor' => 10, 'major' => 25, 'critical' => 50]],
-            ['hse', 'HSE-TRN', 'Safety Training', 'Penyelesaian pelatihan keselamatan kerja & tanggap darurat', 'training_records (category=hse)', '10.00', FormulaType::PERCENTAGE, '(completed_hse_trainings / assigned_hse_trainings) * 100', []],
-            ['hse', 'HSE-HZR', 'Hazard Reporting Participation', 'Partisipasi pelaporan potensi bahaya & near-miss terverifikasi', 'safety_inspections', '10.00', FormulaType::PERCENTAGE, 'min(100, (verified_hazard_reports / target_reports) * 100)', ['target_reports' => 1]],
+            ['hse', 'HSE-VIO', 'Safety Violation Record', 'Catatan pelanggaran keselamatan kerja terverifikasi pada periode', 'safety_violations', '20.00', FormulaType::THRESHOLD, 'max(0, 100 - sum(verified_safety_violation_penalties))', ['minor' => 10, 'major' => 25, 'critical' => 50]],
+            ['hse', 'HSE-TRN', 'Safety Training', 'Penyelesaian pelatihan keselamatan kerja & tanggap darurat', 'training_records (category=hse)', '15.00', FormulaType::PERCENTAGE, '(completed_hse_trainings_as_of_period_end / assigned_hse_trainings) * 100', []],
+            ['hse', 'HSE-HZD', 'Hazard Reporting', 'Partisipasi pelaporan potensi bahaya & near-miss terverifikasi', 'safety_inspections + safety_violations', '10.00', FormulaType::THRESHOLD, 'clamp(base_score + (bonus_per_report * hazard_reported) - (penalty_per_unreported * unreported_hazards), 0, 100)', ['base_score' => 80, 'bonus_per_report' => 10, 'penalty_per_unreported' => 25]],
         ];
 
         $sharedFiveSIndicators = [

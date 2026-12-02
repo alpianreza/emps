@@ -17,6 +17,7 @@ use App\Modules\Production\Models\DowntimeRecord;
 use App\Modules\Production\Models\ProductionOperation;
 use App\Modules\Production\Models\ProductionRecord;
 use App\Modules\Production\Models\WorkingHour;
+use App\Modules\Scoring\Services\PeriodLockGuard;
 use Carbon\Carbon;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
@@ -27,6 +28,7 @@ class IeService
 {
     public function __construct(
         private readonly AuditLogService $auditLogService,
+        private readonly ?PeriodLockGuard $periodLockGuard = null,
     ) {}
 
     /**
@@ -162,8 +164,25 @@ class IeService
             ? $data['new_level']
             : SkillLevel::from((int) $data['new_level']);
 
-        return DB::transaction(function () use ($employee, $skillCategory, $data, $evidenceFile, $evidenceNotes, $newLevel, $autoVerify, $actorId): SkillAssessment {
-            $assessmentDate = Carbon::parse($data['assessment_date'])->toDateString();
+        $assessmentDate = Carbon::parse($data['assessment_date'])->toDateString();
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($assessmentDate, 'assessment_date');
+
+        // Anti-manipulation & duplicate guard: reject identical skill assessment on same date & target level
+        $duplicateExists = SkillAssessment::query()
+            ->where('employee_id', $employee->id)
+            ->where('skill_category_id', $skillCategory->id)
+            ->whereDate('assessment_date', $assessmentDate)
+            ->where('new_level', $newLevel->value)
+            ->whereIn('verification_status', [VerificationStatus::PENDING->value, VerificationStatus::VERIFIED->value])
+            ->exists();
+
+        if ($duplicateExists) {
+            throw ValidationException::withMessages([
+                'assessment_date' => 'Asesmen skill duplikat untuk karyawan, kompetensi, tanggal, dan level yang sama sudah tercatat.',
+            ]);
+        }
+
+        return DB::transaction(function () use ($employee, $skillCategory, $data, $assessmentDate, $evidenceFile, $evidenceNotes, $newLevel, $autoVerify, $actorId): SkillAssessment {
 
             // Determine previous verified level automatically from existing EmployeeSkill (default L0)
             $existingSkill = EmployeeSkill::query()
@@ -248,6 +267,8 @@ class IeService
             ]);
         }
 
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($assessment->assessment_date, 'verification_status');
+
         return DB::transaction(function () use ($assessment, $decision, $verificationNotes, $verifierId): SkillAssessment {
             $oldStatus = $assessment->verification_status->value;
 
@@ -310,9 +331,10 @@ class IeService
 
         $effPct = bcdiv(bcmul($earned, '100', 6), $available, 4);
         $sourceRef = trim((string) ($data['source_reference'] ?? 'ie_time_study'));
+        $periodDate = Carbon::parse($data['period_date'])->toDateString();
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($periodDate, 'period_date');
 
-        return DB::transaction(function () use ($employee, $data, $earned, $available, $effPct, $sourceRef, $actorId): EfficiencyRecord {
-            $periodDate = Carbon::parse($data['period_date'])->toDateString();
+        return DB::transaction(function () use ($employee, $data, $periodDate, $earned, $available, $effPct, $sourceRef, $actorId): EfficiencyRecord {
 
             $existing = EfficiencyRecord::query()
                 ->where('employee_id', $employee->id)

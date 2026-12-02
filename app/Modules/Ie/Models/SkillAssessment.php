@@ -51,6 +51,10 @@ class SkillAssessment extends Model
         });
 
         static::updating(static function (self $assessment): void {
+            if ($assessment->getOriginal('evidence_path') !== null && ($assessment->isDirty('evidence_path') || $assessment->isDirty('evidence_original_name'))) {
+                throw new LogicException('Bukti asesmen skill (evidence) bersifat immutable dan tidak dapat dihapus atau diganti.');
+            }
+
             $immutableCols = [
                 'employee_id',
                 'skill_category_id',

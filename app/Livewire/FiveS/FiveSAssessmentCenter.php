@@ -196,15 +196,24 @@ class FiveSAssessmentCenter extends Component
             ];
         }
 
+        $checklist = [];
+        foreach (FiveSPillar::cases() as $pillar) {
+            foreach (array_keys($pillar->checklistItems()) as $itemKey) {
+                $checklist[$pillar->value][$itemKey] = (bool) ($this->aud_checklist[$pillar->value][$itemKey] ?? false);
+            }
+        }
+
+        $isIndividual = $this->aud_scope === AttributionScope::INDIVIDUAL->value;
+
         $audit = $fiveSService->recordAudit([
             'attribution_scope' => $validated['aud_scope'],
-            'employee_id' => $this->aud_scope === AttributionScope::INDIVIDUAL->value ? (int) $validated['aud_employee_id'] : null,
-            'work_location_id' => $this->aud_location_id !== '' ? (int) $this->aud_location_id : null,
-            'department_id' => $this->aud_department_id !== '' ? (int) $this->aud_department_id : null,
-            'section_id' => $this->aud_section_id !== '' ? (int) $this->aud_section_id : null,
+            'employee_id' => $isIndividual ? (int) $validated['aud_employee_id'] : null,
+            'work_location_id' => $isIndividual ? null : ($this->aud_location_id !== '' ? (int) $this->aud_location_id : null),
+            'department_id' => $isIndividual ? null : ($this->aud_department_id !== '' ? (int) $this->aud_department_id : null),
+            'section_id' => $isIndividual ? null : ($this->aud_section_id !== '' ? (int) $this->aud_section_id : null),
             'audit_date' => $validated['aud_date'],
             'findings_summary' => $validated['aud_findings_summary'] ?: null,
-        ], $this->aud_checklist, $findings, $this->aud_evidence_file);
+        ], $checklist, $findings, $this->aud_evidence_file);
 
         $this->showAuditModal = false;
         $this->dispatch('toast', type: 'success', message: "Audit 5S berhasil dicatat otomatis (Skor checklist: {$audit->total_score}).");

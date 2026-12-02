@@ -7,31 +7,23 @@ use App\Modules\Ie\Enums\SkillType;
 use App\Modules\Ie\Enums\VerificationStatus;
 use App\Modules\Ie\Models\EfficiencyRecord;
 use App\Modules\Ie\Models\SkillAssessment;
+use App\Modules\Kpi\Enums\AssessmentSource;
 use App\Modules\Kpi\Services\KpiConfigurationService;
+use App\Modules\Kpi\Services\KpiRuntimeConfigResolver;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 
 class IeScoringService
 {
-    private const DEFAULT_WEIGHTS = [
-        'IE-SKL' => ['name' => 'Skill Matrix', 'weight' => '25.00'],
-        'IE-EFF' => ['name' => 'Efficiency (SMV)', 'weight' => '25.00'],
-        'IE-MSK' => ['name' => 'Multi Skill (≥ L3)', 'weight' => '15.00'],
-        'IE-MCH' => ['name' => 'Machine Competency', 'weight' => '15.00'],
-        'IE-OPR' => ['name' => 'Operation Competency', 'weight' => '10.00'],
-        'IE-IMP' => ['name' => 'Skill Improvement', 'weight' => '10.00'],
-    ];
-
-    private const MULTI_SKILL_TARGET_COUNT = 3;
-
     public function __construct(
         private readonly KpiConfigurationService $kpiConfigurationService,
+        private readonly ?KpiRuntimeConfigResolver $runtimeConfigResolver = null,
     ) {}
 
     /**
-     * Automatically compute all 6 IE & Skill Matrix indicators using bcmath precision.
+     * Automatically compute all 6 IE & Skill Matrix indicators using active KPI profile config & bcmath.
      * Evaluates point-in-time verified skill assessments up to $periodEnd so future upgrades
-     * never retroactively mutate historical period scores.
+     * never retroactively mutate historical period scores, and uses net per-skill delta to prevent double-counting.
      *
      * @return array{
      *   is_complete: bool,
@@ -40,7 +32,9 @@ class IeScoringService
      *   missing_reasons: list<string>,
      *   indicators: array<string, array{code: string, name: string, weight_pct: string, score: ?string, weighted_score: ?string, detail: string}>,
      *   metrics: array<string, mixed>,
-     *   profile_code: ?string
+     *   profile_code: ?string,
+     *   profile_version: ?int,
+     *   executed_formulas: array<string, array<string, mixed>>
      * }
      */
     public function evaluate(
@@ -52,7 +46,25 @@ class IeScoringService
         $end = $periodEnd instanceof CarbonInterface ? $periodEnd->copy()->startOfDay() : Carbon::parse($periodEnd)->startOfDay();
 
         $profile = $this->kpiConfigurationService->resolveProfileForEmployeeAt($employee, $end);
-        $weights = self::DEFAULT_WEIGHTS;
+        $resolver = $this->runtimeConfigResolver ?? new KpiRuntimeConfigResolver;
+        $runtimeConfig = $resolver->resolveForModule($profile, AssessmentSource::IE, $end);
+
+        if (! $runtimeConfig['is_valid']) {
+            return [
+                'is_complete' => false,
+                'status' => 'INVALID KPI CONFIGURATION',
+                'total_score' => null,
+                'missing_reasons' => [$runtimeConfig['error'] ?? 'Konfigurasi indikator IE tidak valid.'],
+                'indicators' => [],
+                'metrics' => ['assessed_skills_count' => 0, 'efficiency_records_count' => 0],
+                'profile_code' => $profile?->code,
+                'profile_version' => $profile?->version,
+                'executed_formulas' => [],
+            ];
+        }
+
+        $indicatorDefs = $runtimeConfig['indicators'];
+        $executedFormulas = $resolver->toExecutedFormulaSnapshot($indicatorDefs);
 
         // Fetch all verified skill assessments effective up to periodEnd in chronological order
         $verifiedAssessments = SkillAssessment::query()
@@ -86,11 +98,11 @@ class IeScoringService
 
         if ($missingReasons !== []) {
             $emptyIndicators = [];
-            foreach ($weights as $code => $meta) {
+            foreach ($indicatorDefs as $code => $meta) {
                 $emptyIndicators[$code] = [
                     'code' => $code,
                     'name' => $meta['name'],
-                    'weight_pct' => $meta['weight'],
+                    'weight_pct' => $meta['weight_pct'],
                     'score' => null,
                     'weighted_score' => null,
                     'detail' => $missingReasons[0],
@@ -109,12 +121,13 @@ class IeScoringService
                     'efficiency_records_count' => $efficiencyRecords->count(),
                 ],
                 'profile_code' => $profile?->code,
+                'profile_version' => $profile?->version,
+                'executed_formulas' => $executedFormulas,
             ];
         }
 
         // Latest verified skill state per skill_category_id before $start and at $end
-        // Computing net delta (endLevel - startLevel) per skill prevents double-counting if multiple
-        // pending assessments for the same skill were created before verification.
+        // Computing net delta (endLevel - startLevel) per skill prevents double-counting or oscillation manipulation.
         /** @var array<int, SkillAssessment> $skillsAtEnd */
         $skillsAtEnd = [];
         /** @var array<int, int> $levelBeforeStart */
@@ -176,10 +189,15 @@ class IeScoringService
             }
         }
 
-        // 1. Skill Matrix (25%): Average verified skill score across all assessed skills
-        $skillMatrixScore = $this->clampScore(bcdiv($skillScoreSum, (string) $totalSkills, 4));
+        // 1. Skill Matrix: Average verified skill score across all assessed skills
+        $skillMatrixScore = $this->clampScore(
+            bcdiv($skillScoreSum, (string) $totalSkills, 4),
+            $indicatorDefs['IE-SKL']['min_score'],
+            $indicatorDefs['IE-SKL']['max_score']
+        );
 
-        // 2. Efficiency (25%): Σ earned_minutes / Σ available_minutes * 100 (capped 0..100)
+        // 2. Efficiency: Σ earned_minutes / Σ available_minutes * 100 (clamped)
+        $effCapMax = $resolver->numericParam($indicatorDefs['IE-EFF']['parameters'], 'cap_max', $indicatorDefs['IE-EFF']['max_score'], '1', '200');
         $totalEarnedMin = '0.0000';
         $totalAvailableMin = '0.0000';
         foreach ($efficiencyRecords as $eff) {
@@ -189,49 +207,60 @@ class IeScoringService
         $rawEfficiencyPct = bccomp($totalAvailableMin, '0.0000', 4) > 0
             ? bcdiv(bcmul($totalEarnedMin, '100', 6), $totalAvailableMin, 4)
             : '0.0000';
-        $efficiencyScore = $this->clampScore($rawEfficiencyPct);
+        $efficiencyScore = $this->clampScore($rawEfficiencyPct, $indicatorDefs['IE-EFF']['min_score'], $effCapMax);
 
-        // 3. Multi Skill (15%): Independent-or-above (L3/L4) skills vs target count (3)
-        $multiSkillRaw = bcdiv(
-            bcmul((string) $independentOrAboveCount, '100', 6),
-            (string) self::MULTI_SKILL_TARGET_COUNT,
-            4
-        );
-        $multiSkillScore = $this->clampScore($multiSkillRaw);
+        // 3. Multi Skill: Independent-or-above (L3/L4) skills vs target count (default 3)
+        $multiTarget = $resolver->numericParam($indicatorDefs['IE-MSK']['parameters'], 'target_count', '3', '1', '20');
+        $multiSkillRaw = bcdiv(bcmul((string) $independentOrAboveCount, '100', 6), $multiTarget, 4);
+        $multiSkillScore = $this->clampScore($multiSkillRaw, $indicatorDefs['IE-MSK']['min_score'], $indicatorDefs['IE-MSK']['max_score']);
 
-        // 4. Machine Competency (15%)
+        // 4. Machine Competency
         if ($machineScores !== []) {
-            $machineScore = $this->averageScores($machineScores);
+            $machineScore = $this->averageScores($machineScores, $indicatorDefs['IE-MCH']['min_score'], $indicatorDefs['IE-MCH']['max_score']);
             $machineDetail = sprintf('Rata-rata %d kompetensi mesin terverifikasi (%s%%)', count($machineScores), $this->round2($machineScore));
         } elseif ($fallbackTechnicalScores !== []) {
-            $machineScore = $this->averageScores($fallbackTechnicalScores);
+            $machineScore = $this->averageScores($fallbackTechnicalScores, $indicatorDefs['IE-MCH']['min_score'], $indicatorDefs['IE-MCH']['max_score']);
             $machineDetail = sprintf('Rata-rata %d kompetensi teknis/alat non-mesin (%s%%)', count($fallbackTechnicalScores), $this->round2($machineScore));
         } else {
             $machineScore = $skillMatrixScore;
             $machineDetail = 'Menggunakan rata-rata Skill Matrix (belum ada skill bertipe Mesin khusus)';
         }
 
-        // 5. Operation Competency (10%)
+        // 5. Operation Competency
         if ($operationScores !== []) {
-            $operationScore = $this->averageScores($operationScores);
+            $operationScore = $this->averageScores($operationScores, $indicatorDefs['IE-OPR']['min_score'], $indicatorDefs['IE-OPR']['max_score']);
             $operationDetail = sprintf('Rata-rata %d kompetensi operasi proses terverifikasi (%s%%)', count($operationScores), $this->round2($operationScore));
         } else {
             $operationScore = $skillMatrixScore;
             $operationDetail = 'Menggunakan rata-rata Skill Matrix (belum ada skill bertipe Operasi khusus)';
         }
 
-        // 6. Skill Improvement (10%): Base 75.00, +12.50 per net level up, -25.00 per net level down; L4 ceiling >= 95 -> 100.00
+        // 6. Skill Improvement (parameters driven by active KPI profile; defaults: base 75, +12.5, -25, ceiling 95)
+        $impParams = $indicatorDefs['IE-IMP']['parameters'];
+        $impBase = $resolver->numericParam($impParams, 'base_score', '75.0000', '0', '100');
+        $impUpStep = $resolver->numericParam($impParams, 'upgrade_step', '12.5000', '0', '100');
+        $impDownStep = $resolver->numericParam($impParams, 'downgrade_step', '25.0000', '0', '100');
+        $impCeiling = $resolver->numericParam($impParams, 'ceiling_threshold', '95.0000', '0', '100');
+
         if ($periodLevelDelta > 0) {
-            $improvementScore = $this->clampScore(bcadd('75.0000', bcmul((string) $periodLevelDelta, '12.5000', 4), 4));
-            $improvementDetail = "Naik +{$periodLevelDelta} level terverifikasi pada periode ({$periodUpgradesCount} asesmen upgrade)";
+            $improvementScore = $this->clampScore(
+                bcadd($impBase, bcmul((string) $periodLevelDelta, $impUpStep, 4), 4),
+                $indicatorDefs['IE-IMP']['min_score'],
+                $indicatorDefs['IE-IMP']['max_score']
+            );
+            $improvementDetail = "Naik +{$periodLevelDelta} level terverifikasi pada periode ({$periodUpgradesCount} skill upgrade)";
         } elseif ($periodLevelDelta < 0) {
-            $improvementScore = $this->clampScore(bcadd('75.0000', bcmul((string) $periodLevelDelta, '25.0000', 4), 4));
-            $improvementDetail = "Penurunan {$periodLevelDelta} level terverifikasi pada periode ({$periodDowngradesCount} downgrade)";
-        } elseif (bccomp($skillMatrixScore, '95.0000', 4) >= 0) {
-            $improvementScore = '100.0000';
+            $improvementScore = $this->clampScore(
+                bcadd($impBase, bcmul((string) $periodLevelDelta, $impDownStep, 4), 4),
+                $indicatorDefs['IE-IMP']['min_score'],
+                $indicatorDefs['IE-IMP']['max_score']
+            );
+            $improvementDetail = "Penurunan {$periodLevelDelta} level terverifikasi pada periode ({$periodDowngradesCount} skill downgrade)";
+        } elseif (bccomp($skillMatrixScore, $impCeiling, 4) >= 0) {
+            $improvementScore = $indicatorDefs['IE-IMP']['max_score'];
             $improvementDetail = 'Mempertahankan level puncak Expert/Trainer (L4 ceiling protection)';
         } else {
-            $improvementScore = '75.0000';
+            $improvementScore = $impBase;
             $improvementDetail = 'Kompetensi stabil (tanpa penurunan level pada periode berjalan)';
         }
 
@@ -246,7 +275,7 @@ class IeScoringService
             ],
             'IE-MSK' => [
                 'score' => $multiSkillScore,
-                'detail' => "{$independentOrAboveCount} / ".self::MULTI_SKILL_TARGET_COUNT.' skill pada level Independent (L3) atau Expert (L4)',
+                'detail' => "{$independentOrAboveCount} / ".(int) $multiTarget.' skill pada level Independent (L3) atau Expert (L4)',
             ],
             'IE-MCH' => [
                 'score' => $machineScore,
@@ -265,9 +294,9 @@ class IeScoringService
         $indicatorResults = [];
         $weightedSum = '0.0000';
 
-        foreach ($weights as $code => $meta) {
+        foreach ($indicatorDefs as $code => $meta) {
             $rawScore = $scoresMap[$code]['score'];
-            $wPct = $meta['weight'];
+            $wPct = $meta['weight_pct'];
             $contribution = bcdiv(bcmul($rawScore, $wPct, 4), '100', 4);
             $weightedSum = bcadd($weightedSum, $contribution, 4);
 
@@ -300,29 +329,31 @@ class IeScoringService
                 'efficiency_records_count' => $efficiencyRecords->count(),
             ],
             'profile_code' => $profile?->code,
+            'profile_version' => $profile?->version,
+            'executed_formulas' => $executedFormulas,
         ];
     }
 
     /**
      * @param  list<string>  $scores
      */
-    private function averageScores(array $scores): string
+    private function averageScores(array $scores, string $min = '0.0000', string $max = '100.0000'): string
     {
         $sum = '0.0000';
         foreach ($scores as $s) {
             $sum = bcadd($sum, $s, 4);
         }
 
-        return $this->clampScore(bcdiv($sum, (string) count($scores), 4));
+        return $this->clampScore(bcdiv($sum, (string) count($scores), 4), $min, $max);
     }
 
-    private function clampScore(string $value): string
+    private function clampScore(string $value, string $min = '0.0000', string $max = '100.0000'): string
     {
-        if (bccomp($value, '0.0000', 4) < 0) {
-            return '0.0000';
+        if (bccomp($value, $min, 4) < 0) {
+            return $min;
         }
-        if (bccomp($value, '100.0000', 4) > 0) {
-            return '100.0000';
+        if (bccomp($value, $max, 4) > 0) {
+            return $max;
         }
 
         return $value;

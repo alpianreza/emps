@@ -5,11 +5,9 @@ namespace Tests\Feature;
 use App\Models\User;
 use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Enums\EmploymentType;
-use App\Modules\Employee\Enums\MovementType;
 use App\Modules\Employee\Models\Employee;
 use App\Modules\Employee\Services\EmployeeService;
 use App\Modules\FiveS\Enums\FiveSPillar;
-use App\Modules\FiveS\Services\FiveSScoringService;
 use App\Modules\FiveS\Services\FiveSService;
 use App\Modules\Governance\Enums\RoleName;
 use App\Modules\Hrd\Enums\AttendanceStatus;
@@ -24,6 +22,7 @@ use App\Modules\Hse\Enums\ViolationType;
 use App\Modules\Hse\Services\HseScoringService;
 use App\Modules\Hse\Services\HseService;
 use App\Modules\Ie\Enums\SkillLevel;
+use App\Modules\Ie\Enums\VerificationStatus;
 use App\Modules\Ie\Models\SkillCategory;
 use App\Modules\Ie\Services\IeScoringService;
 use App\Modules\Ie\Services\IeService;
@@ -252,8 +251,8 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
             $ie->recordSkillAssessment($e1, $this->skills[$sk], ['new_level' => SkillLevel::L4, 'assessment_date' => '2026-11-10', 'evidence_notes' => 'L4'], null, true, $this->admin->id);
         }
         $ie->recordEfficiency($e1, ['period_date' => '2026-11-10', 'earned_minutes' => '480', 'available_minutes' => '480'], $this->admin->id);
-        $hse->recordInspection(['employee_id' => $e1->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL, 'hazard_reported_count' => 2], [], null, $this->admin->id);
-        $fs->recordAudit(['employee_id' => $e1->id, 'audit_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], [], [], null, $this->admin->id);
+        $hse->recordInspection(['employee_id' => $e1->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL, 'hazard_reported_count' => 2], HseService::defaultChecklist(), null, $this->admin->id);
+        $fs->recordAudit(['employee_id' => $e1->id, 'audit_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], FiveSPillar::allPassedChecklist(), [], null, $this->admin->id);
         $r1 = $engine->calculateEmployeeForPeriod($e1, $period, null, $this->admin->id);
 
         $this->assertEquals('100.0000', (string) $r1->production_score);
@@ -283,7 +282,7 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
         $ie->recordSkillAssessment($e2, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L3, 'assessment_date' => '2026-10-01', 'evidence_notes' => 'Prior L3'], null, true, $this->admin->id);
         $ie->recordSkillAssessment($e2, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L0, 'assessment_date' => '2026-11-10', 'evidence_notes' => 'Downgrade L0'], null, true, $this->admin->id);
         $ie->recordEfficiency($e2, ['period_date' => '2026-11-10', 'earned_minutes' => '0', 'available_minutes' => '480'], $this->admin->id);
-        $hse->recordInspection(['employee_id' => $e2->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL, 'ppe_compliant' => false, 'safety_sop_compliant' => false, 'hazard_reported_count' => 0], [], null, $this->admin->id);
+        $hse->recordInspection(['employee_id' => $e2->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL, 'ppe_compliant' => false, 'safety_sop_compliant' => false, 'hazard_reported_count' => 0], HseService::defaultChecklist(false, false, false), null, $this->admin->id);
         TrainingRecord::query()->create(['employee_id' => $e2->id, 'training_code' => 'TRN-0', 'training_name' => 'HSE 0', 'category' => TrainingCategory::HSE, 'scheduled_date' => '2026-11-05', 'is_mandatory' => true, 'completion_status' => TrainingCompletionStatus::ASSIGNED]);
         for ($i = 0; $i < 4; $i++) {
             $hse->recordViolation($e2, ['violation_date' => '2026-11-10', 'violation_type' => ViolationType::HAZARD_UNREPORTED, 'severity' => ViolationSeverity::CRITICAL, 'description' => 'Critical unreported #'.$i], null, true, $this->admin->id);
@@ -317,10 +316,11 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
             $ie->recordSkillAssessment($e3, $this->skills[$sk], ['new_level' => SkillLevel::L4, 'assessment_date' => '2026-11-10', 'evidence_notes' => 'L4'], null, true, $this->admin->id);
         }
         $ie->recordEfficiency($e3, ['period_date' => '2026-11-10', 'earned_minutes' => '0', 'available_minutes' => '480'], $this->admin->id);
-        $hse->recordInspection(['employee_id' => $e3->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL, 'hazard_reported_count' => 2], [], null, $this->admin->id);
+        $hse->recordInspection(['employee_id' => $e3->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL, 'hazard_reported_count' => 2], HseService::defaultChecklist(), null, $this->admin->id);
         $hse->recordViolation($e3, ['violation_date' => '2026-11-10', 'violation_type' => ViolationType::PPE, 'severity' => ViolationSeverity::CRITICAL, 'description' => 'C1'], null, true, $this->admin->id);
         $hse->recordViolation($e3, ['violation_date' => '2026-11-11', 'violation_type' => ViolationType::PPE, 'severity' => ViolationSeverity::CRITICAL, 'description' => 'C2'], null, true, $this->admin->id);
-        $seiriZero = ['seiri' => ['no_unused_items' => false, 'reject_bin_clear' => false, 'tools_essential_only' => false, 'aisle_clear' => false]];
+        $seiriZero = FiveSPillar::allPassedChecklist();
+        $seiriZero['seiri'] = ['no_unused_items' => false, 'reject_bin_clear' => false, 'tools_essential_only' => false, 'aisle_clear' => false];
         $fs->recordAudit(['employee_id' => $e3->id, 'audit_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], $seiriZero, [], null, $this->admin->id);
         $r3 = $engine->calculateEmployeeForPeriod($e3, $period, null, $this->admin->id);
 
@@ -485,16 +485,16 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
         $ie->recordSkillAssessment($emp, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L1, 'assessment_date' => '2026-10-01', 'evidence_notes' => 'Oct baseline L1'], null, true, $this->admin->id);
         $p1 = $ie->recordSkillAssessment($emp, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L2, 'assessment_date' => '2026-11-05', 'evidence_notes' => 'Pending L2'], null, false, $this->admin->id);
         $p2 = $ie->recordSkillAssessment($emp, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L3, 'assessment_date' => '2026-11-20', 'evidence_notes' => 'Pending L3'], null, false, $this->admin->id);
-        $ie->verifySkillAssessment($p1, \App\Modules\Ie\Enums\VerificationStatus::VERIFIED, 'Approved L2', $this->admin->id);
-        $ie->verifySkillAssessment($p2, \App\Modules\Ie\Enums\VerificationStatus::VERIFIED, 'Approved L3', $this->admin->id);
+        $ie->verifySkillAssessment($p1, VerificationStatus::VERIFIED, 'Approved L2', $this->admin->id);
+        $ie->verifySkillAssessment($p2, VerificationStatus::VERIFIED, 'Approved L3', $this->admin->id);
         $ie->recordEfficiency($emp, ['period_date' => '2026-11-10', 'earned_minutes' => '480', 'available_minutes' => '480'], $this->admin->id);
         $ieEval = app(IeScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30');
         $this->assertEquals(2, $ieEval['metrics']['period_level_delta']);
         $this->assertEquals('100.00', $ieEval['indicators']['IE-IMP']['score']);
 
         // 3. HSE Training scheduled Nov 10, completed Dec 5 MUST count as NOT completed in Nov 2026 (0.00%) and COMPLETED in Dec 2026 (100.00%)
-        $hse->recordInspection(['employee_id' => $emp->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], [], null, $this->admin->id);
-        $hse->recordInspection(['employee_id' => $emp->id, 'inspection_date' => '2026-12-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], [], null, $this->admin->id);
+        $hse->recordInspection(['employee_id' => $emp->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], HseService::defaultChecklist(), null, $this->admin->id);
+        $hse->recordInspection(['employee_id' => $emp->id, 'inspection_date' => '2026-12-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], HseService::defaultChecklist(), null, $this->admin->id);
         TrainingRecord::query()->create([
             'employee_id' => $emp->id,
             'training_code' => 'TRN-PIT-01',
@@ -531,8 +531,8 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
         app(QcService::class)->recordInspection($emp, ['production_order_id' => $this->order->id, 'operation_id' => $this->op1->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 200], [], $this->admin->id);
         app(IeService::class)->recordSkillAssessment($emp, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L4, 'assessment_date' => '2026-11-10', 'evidence_notes' => 'L4'], null, true, $this->admin->id);
         app(IeService::class)->recordEfficiency($emp, ['period_date' => '2026-11-10', 'earned_minutes' => '480', 'available_minutes' => '480'], $this->admin->id);
-        app(HseService::class)->recordInspection(['employee_id' => $emp->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], [], null, $this->admin->id);
-        app(FiveSService::class)->recordAudit(['employee_id' => $emp->id, 'audit_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], [], [], null, $this->admin->id);
+        app(HseService::class)->recordInspection(['employee_id' => $emp->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], HseService::defaultChecklist(), null, $this->admin->id);
+        app(FiveSService::class)->recordAudit(['employee_id' => $emp->id, 'audit_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], FiveSPillar::allPassedChecklist(), [], null, $this->admin->id);
 
         $period = $engine->createPeriod([
             'code' => 'PER-SNAP-REG',
