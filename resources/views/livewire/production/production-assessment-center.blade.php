@@ -4,7 +4,7 @@
         <div>
             <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Penilaian Produksi Berbasis SMV &amp; Output Aktual</h1>
             <p class="mt-1 text-sm text-slate-500">
-                Kalkulasi otomatis 7 indikator produksi dengan kalibrasi SMV, tingkat kesulitan style, dan pengecualian downtime non-operator.
+                Kalkulasi otomatis 3 indikator inti berbasis data produksi aktual (Target 45%, Produktivitas SMV 35%, Rework 20%) — catatan downtime disimpan sebagai informasi operasional tanpa memengaruhi skor operator.
             </p>
         </div>
 
@@ -41,9 +41,9 @@
         </div>
 
         <div class="bg-white rounded-xl border border-slate-200 p-4">
-            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Downtime Non-Operator</p>
+            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Catatan Downtime Operasional</p>
             <p class="mt-2 text-3xl font-semibold text-blue-700 tabular-nums">{{ number_format($nonOpDowntimeTotal) }} <span class="text-sm font-normal text-slate-500">mnt</span></p>
-            <p class="mt-1 text-xs text-slate-500">Otomatis mengurangi pembagi &amp; target (tanpa penalti)</p>
+            <p class="mt-1 text-xs text-slate-500">Informasi laporan pabrik · tidak masuk perhitungan skor</p>
         </div>
     </div>
 
@@ -102,11 +102,11 @@
         </div>
     </div>
 
-    <!-- TAB 1: Automated 7-Indicator Production Scores -->
+    <!-- TAB 1: Automated 3-Indicator Evidence-Based Production Scores -->
     @if ($activeTab === 'scores')
         <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
             <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between text-xs text-slate-500">
-                <span>Bobot Produksi: Target 30% · Produktivitas SMV 25% · Utilisasi Waktu 10% · Penyelesaian 10% · Rework 10% · SOP 10% · Fleksibilitas 5%</span>
+                <span>Bobot Produksi: Pencapaian Target 45% · Produktivitas Kerja Aktual (SMV) 35% · Kualitas Rework 20%</span>
                 <span class="font-mono font-medium text-slate-700">{{ $selectedMonth }}</span>
             </div>
             <div class="overflow-x-auto">
@@ -114,13 +114,9 @@
                     <thead class="bg-slate-50">
                         <tr>
                             <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Operator / Departemen</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Target Achievement 30%">TGT</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="SMV Productivity 25%">PRD</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Working Time Utilization 10%">UTL</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Job Completion 10%">CMP</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Rework Rate 10%">RWK</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="SOP Compliance 10%">SOP</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Work Flexibility 5%">FLX</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Pencapaian Target 45%">TGT (45%)</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Produktivitas SMV Aktual 35%">PRD (35%)</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Kualitas Output / Rework 20%">RWK (20%)</th>
                             <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-700">Skor Prod</th>
                             <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Rincian</th>
                         </tr>
@@ -140,9 +136,9 @@
                                     <p class="text-[11px] text-slate-500 font-mono">{{ $emp->employee_code }} · {{ $emp->department?->name ?? $emp->section?->name ?? 'Produksi' }}</p>
                                 </td>
 
-                                @foreach (['PROD-TGT', 'PROD-PRD', 'PROD-UTL', 'PROD-CMP', 'PROD-RWK', 'PROD-SOP', 'PROD-FLX'] as $code)
+                                @foreach (['PROD-TGT', 'PROD-PRD', 'PROD-RWK'] as $code)
                                     <td class="px-2 py-2.5 text-right font-mono tabular-nums text-slate-700">
-                                        {{ $ind[$code]['score'] !== null ? number_format((float) $ind[$code]['score'], 1) : '—' }}
+                                        {{ isset($ind[$code]) && $ind[$code]['score'] !== null ? number_format((float) $ind[$code]['score'], 1) : '—' }}
                                     </td>
                                 @endforeach
 
@@ -167,7 +163,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="10" class="px-4 py-10 text-center text-sm text-slate-500">Tidak ada karyawan produksi cocok.</td>
+                                <td colspan="6" class="px-4 py-10 text-center text-sm text-slate-500">Tidak ada karyawan produksi cocok.</td>
                             </tr>
                         @endforelse
                     </tbody>

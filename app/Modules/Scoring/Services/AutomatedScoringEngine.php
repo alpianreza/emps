@@ -15,6 +15,7 @@ use App\Modules\Hse\Services\HseScoringService;
 use App\Modules\Ie\Models\EfficiencyRecord;
 use App\Modules\Ie\Services\IeScoringService;
 use App\Modules\Kpi\Enums\AssessmentSource;
+use App\Modules\Kpi\Models\AssessmentProfile;
 use App\Modules\Kpi\Services\KpiConfigurationService;
 use App\Modules\Production\Models\ProductionRecord;
 use App\Modules\Production\Services\ProductionScoringService;
@@ -202,13 +203,40 @@ class AutomatedScoringEngine
             AssessmentSource::FIVE_S->value => $this->fiveSScoringService->evaluate($employee, $startDate, $endDate),
         ];
 
-        // 4. Strict Data Completeness Gate (Section 24):
-        // If ANY required source (or source with weight > 0) is incomplete -> PENDING ASSESSMENT, final_score = NULL!
+        // 4. Strict Data Completeness & Weight Configuration Gate (P0 + P1):
+        // - Missing KPI profile -> explicit PENDING (never silently use wrong fallback config)
+        // - Total source weights MUST equal exactly 100.00% (never silently drop or renormalize)
+        // - Required source (is_required=true) MUST be complete
+        // - Optional source with 0.00% weight does NOT block completion
+        // - Optional source with >0.00% weight: if complete contributes normally; if incomplete MUST block
+        //   with explicit configuration reason (no silent weight dropping or hidden renormalization!)
         $missingSources = [];
         $weightedFinalSum = '0.0000';
         $weightsSnapshot = [];
         $sourceMetrics = [];
         $indicatorBreakdown = [];
+
+        if ($profile === null) {
+            $missingSources[] = [
+                'source' => 'kpi_profile',
+                'label' => 'Profil KPI',
+                'weight_pct' => '0.00',
+                'reasons' => ['Profil KPI aktif tidak ditemukan untuk jabatan/departemen karyawan pada tanggal akhir periode; penilaian tidak menggunakan fallback diam-diam.'],
+            ];
+        }
+
+        $totalSourceWeight = '0.00';
+        foreach (AssessmentSource::cases() as $source) {
+            $totalSourceWeight = bcadd($totalSourceWeight, $weightsMap[$source->value]['weight_pct'], 2);
+        }
+        if (bccomp($totalSourceWeight, '100.00', 2) !== 0) {
+            $missingSources[] = [
+                'source' => 'weight_configuration',
+                'label' => 'Konfigurasi Bobot Sumber',
+                'weight_pct' => $totalSourceWeight,
+                'reasons' => ["Total bobot seluruh sumber penilaian adalah {$totalSourceWeight}% (harus tepat 100.00%)."],
+            ];
+        }
 
         foreach (AssessmentSource::cases() as $source) {
             $key = $source->value;
@@ -216,23 +244,35 @@ class AutomatedScoringEngine
             $weightPct = $wInfo['weight_pct'];
             $isRequired = $wInfo['is_required'];
             $ev = $evaluations[$key];
+            $hasPositiveWeight = bccomp($weightPct, '0.00', 2) > 0;
 
             $sourceScore = $ev['is_complete'] && $ev['total_score'] !== null
                 ? number_format((float) $ev['total_score'], 4, '.', '')
                 : null;
 
             $contribution = null;
-            if ($sourceScore !== null && bccomp($weightPct, '0.00', 2) > 0) {
+            if ($sourceScore !== null && $hasPositiveWeight) {
                 $contribution = bcdiv(bcmul($sourceScore, $weightPct, 6), '100', 4);
                 $weightedFinalSum = bcadd($weightedFinalSum, $contribution, 4);
             }
 
-            if (($isRequired || bccomp($weightPct, '0.00', 2) > 0) && ! $ev['is_complete']) {
+            if ($isRequired && ! $ev['is_complete']) {
                 $missingSources[] = [
                     'source' => $key,
                     'label' => $source->label(),
                     'weight_pct' => $weightPct,
                     'reasons' => $ev['missing_reasons'],
+                ];
+            } elseif (! $isRequired && $hasPositiveWeight && ! $ev['is_complete']) {
+                // Explicit P1 policy: optional source with weight > 0 cannot be silently omitted or renormalized
+                $missingSources[] = [
+                    'source' => $key,
+                    'label' => $source->label(),
+                    'weight_pct' => $weightPct,
+                    'reasons' => array_merge(
+                        ["Konfigurasi opsional berbobot positif: sumber {$source->shortLabel()} bertanda is_required=false namun berbobot {$weightPct}% (>0%) dan data belum lengkap. Tanpa renormalisasi diam-diam, penilaian ditahan hingga data dilengkapi atau bobot opsional disetel 0%."],
+                        $ev['missing_reasons']
+                    ),
                 ];
             }
 
@@ -256,11 +296,39 @@ class AutomatedScoringEngine
             ? number_format((float) $this->round2($this->clampScore($weightedFinalSum)), 4, '.', '')
             : null;
 
-        // 5. Capture exact formula versions active on $endDate for immutable audit snapshot
-        $formulaVersions = [];
+        // 5. Capture exact EXECUTED formula versions & KPI profile metadata for immutable SHA-256 snapshot
+        $calculatedAt = now();
+        $formulaVersions = [
+            '_meta' => [
+                'profile_code' => $profile?->code,
+                'profile_version' => $profile?->version,
+                'period_code' => $period->code,
+                'period_start' => $startDate,
+                'period_end' => $endDate,
+                'calculated_at' => $calculatedAt->toIso8601String(),
+                'source_weight_sum' => $totalSourceWeight,
+            ],
+        ];
+
+        // Record actual executed formulas returned by the 5 non-HRD scoring services
+        foreach ([AssessmentSource::PRODUCTION, AssessmentSource::QC, AssessmentSource::IE, AssessmentSource::HSE, AssessmentSource::FIVE_S] as $src) {
+            $ev = $evaluations[$src->value];
+            if (! empty($ev['executed_formulas']) && is_array($ev['executed_formulas'])) {
+                foreach ($ev['executed_formulas'] as $indCode => $fMeta) {
+                    $formulaVersions[$indCode] = array_merge($fMeta, [
+                        'source_module' => $src->value,
+                    ]);
+                }
+            }
+        }
+
+        // Preserve HRD indicator formula metadata from profile (HRD engine untouched)
         if ($profile) {
             $profile->load('activeIndicators');
             foreach ($profile->activeIndicators as $indicator) {
+                if ($indicator->source_module !== AssessmentSource::HRD) {
+                    continue;
+                }
                 $formula = $indicator->resolveFormulaAt($endDate);
                 if ($formula) {
                     $formulaVersions[$indicator->code] = [
@@ -621,7 +689,7 @@ class AutomatedScoringEngine
     /**
      * @return array<string, array{weight_pct: string, is_required: bool, version: int}>
      */
-    private function resolveWeightsMap(?\App\Modules\Kpi\Models\AssessmentProfile $profile, string $targetDate): array
+    private function resolveWeightsMap(?AssessmentProfile $profile, string $targetDate): array
     {
         $map = [];
         foreach (AssessmentSource::cases() as $source) {

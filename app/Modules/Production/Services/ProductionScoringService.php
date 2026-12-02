@@ -3,8 +3,9 @@
 namespace App\Modules\Production\Services;
 
 use App\Modules\Employee\Models\Employee;
+use App\Modules\Kpi\Enums\AssessmentSource;
 use App\Modules\Kpi\Services\KpiConfigurationService;
-use App\Modules\Production\Models\DowntimeRecord;
+use App\Modules\Kpi\Services\KpiRuntimeConfigResolver;
 use App\Modules\Production\Models\ProductionRecord;
 use App\Modules\Production\Models\WorkingHour;
 use Carbon\Carbon;
@@ -12,28 +13,19 @@ use Carbon\CarbonInterface;
 
 class ProductionScoringService
 {
-    private const DEFAULT_WEIGHTS = [
-        'PROD-TGT' => ['name' => 'Target Achievement', 'weight' => '30.00'],
-        'PROD-PRD' => ['name' => 'Productivity (SMV Efficiency)', 'weight' => '25.00'],
-        'PROD-UTL' => ['name' => 'Working Time Utilization', 'weight' => '10.00'],
-        'PROD-CMP' => ['name' => 'Job Completion', 'weight' => '10.00'],
-        'PROD-RWK' => ['name' => 'Rework Rate', 'weight' => '10.00'],
-        'PROD-SOP' => ['name' => 'SOP Compliance', 'weight' => '10.00'],
-        'PROD-FLX' => ['name' => 'Work Flexibility', 'weight' => '5.00'],
-    ];
-
-    private const REWORK_PENALTY_FACTOR = '8';
-
-    private const FLEXIBILITY_TARGET_OPS = 2;
-
     public function __construct(
         private readonly KpiConfigurationService $kpiConfigurationService,
+        private readonly ?KpiRuntimeConfigResolver $runtimeConfigResolver = null,
     ) {}
 
     /**
-     * Automatically compute all 7 Production Assessment indicators using SMV-calibrated
-     * decimal precision (bcmath). Never compares raw unit counts across different operations
-     * and never penalizes non-operator downtime.
+     * Evidence-Based Simplified Production Scoring (3 pure quantitative indicators = 100%):
+     * - PROD-TGT (45%): Target Achievement (SMV earned vs SMV target)
+     * - PROD-PRD (35%): Productivity (SMV earned vs actual recorded working minutes)
+     * - PROD-RWK (20%): Production Rework Quality (actual rework vs actual output)
+     *
+     * REMOVED FROM SCORING: Machine/operator downtime (PROD-UTL), complex multi-op flexibility (PROD-FLX),
+     * and manual flags (PROD-CMP, PROD-SOP). Downtime records remain stored for operational reports only.
      *
      * @return array{
      *   is_complete: bool,
@@ -42,7 +34,9 @@ class ProductionScoringService
      *   missing_reasons: list<string>,
      *   indicators: array<string, array{code: string, name: string, weight_pct: string, score: ?string, weighted_score: ?string, detail: string}>,
      *   metrics: array<string, mixed>,
-     *   profile_code: ?string
+     *   profile_code: ?string,
+     *   profile_version: ?int,
+     *   executed_formulas: array<string, array<string, mixed>>
      * }
      */
     public function evaluate(
@@ -54,7 +48,25 @@ class ProductionScoringService
         $end = $periodEnd instanceof CarbonInterface ? $periodEnd->copy()->startOfDay() : Carbon::parse($periodEnd)->startOfDay();
 
         $profile = $this->kpiConfigurationService->resolveProfileForEmployeeAt($employee, $end);
-        $weights = self::DEFAULT_WEIGHTS;
+        $resolver = $this->runtimeConfigResolver ?? new KpiRuntimeConfigResolver;
+        $runtimeConfig = $resolver->resolveForModule($profile, AssessmentSource::PRODUCTION, $end);
+
+        if (! $runtimeConfig['is_valid']) {
+            return [
+                'is_complete' => false,
+                'status' => 'INVALID KPI CONFIGURATION',
+                'total_score' => null,
+                'missing_reasons' => [$runtimeConfig['error'] ?? 'Konfigurasi indikator Production tidak valid.'],
+                'indicators' => [],
+                'metrics' => ['records_count' => 0],
+                'profile_code' => $profile?->code,
+                'profile_version' => $profile?->version,
+                'executed_formulas' => [],
+            ];
+        }
+
+        $indicatorDefs = $runtimeConfig['indicators'];
+        $executedFormulas = $resolver->toExecutedFormulaSnapshot($indicatorDefs);
 
         $records = ProductionRecord::query()
             ->with(['order', 'operation'])
@@ -63,14 +75,14 @@ class ProductionScoringService
             ->whereDate('record_date', '<=', $end->toDateString())
             ->get();
 
-        // Data completeness check (Section 16: missing data != 0)
+        // Data completeness check (missing data != 0)
         if ($records->isEmpty()) {
             $emptyIndicators = [];
-            foreach ($weights as $code => $meta) {
+            foreach ($indicatorDefs as $code => $meta) {
                 $emptyIndicators[$code] = [
                     'code' => $code,
                     'name' => $meta['name'],
-                    'weight_pct' => $meta['weight'],
+                    'weight_pct' => $meta['weight_pct'],
                     'score' => null,
                     'weighted_score' => null,
                     'detail' => 'Belum ada catatan output produksi pada periode ini.',
@@ -83,10 +95,10 @@ class ProductionScoringService
                 'total_score' => null,
                 'missing_reasons' => ['Catatan produksi (production_records) periode ini belum tersedia.'],
                 'indicators' => $emptyIndicators,
-                'metrics' => [
-                    'records_count' => 0,
-                ],
+                'metrics' => ['records_count' => 0],
                 'profile_code' => $profile?->code,
+                'profile_version' => $profile?->version,
+                'executed_formulas' => $executedFormulas,
             ];
         }
 
@@ -98,53 +110,63 @@ class ProductionScoringService
             ->get()
             ->keyBy(static fn (WorkingHour $wh): string => $wh->work_date->toDateString());
 
-        $downtimes = DowntimeRecord::query()
-            ->whereDate('record_date', '>=', $start->toDateString())
-            ->whereDate('record_date', '<=', $end->toDateString())
-            ->where(function ($q) use ($employee): void {
-                $q->where('employee_id', $employee->id);
-                if ($employee->section_id !== null) {
-                    $q->orWhere(function ($secQ) use ($employee): void {
-                        $secQ->whereNull('employee_id')
-                            ->where('section_id', $employee->section_id);
-                    });
-                }
-            })
-            ->whereIn('record_date', $recordDates)
-            ->get();
-
-        $nonOperatorDowntimeMin = (int) $downtimes->where('attributable_to_operator', false)->sum('downtime_minutes');
-        $operatorDowntimeMin = (int) $downtimes->where('attributable_to_operator', true)->sum('downtime_minutes');
-
-        $nonOpDowntimeByDate = [];
-        foreach ($downtimes->where('attributable_to_operator', false) as $dt) {
-            $dKey = $dt->record_date->toDateString();
-            $nonOpDowntimeByDate[$dKey] = ($nonOpDowntimeByDate[$dKey] ?? 0) + (int) $dt->downtime_minutes;
-        }
-
-        // Sum effective working minutes across all active production dates and track per-date net available minutes
-        $effectiveWorkingMinutes = 0;
-        $availableMinutesByDate = [];
+        // Coverage Check: every production date MUST have a valid recorded WorkingHour (never invent 480m!)
+        $missingWorkingHourDates = [];
         foreach ($recordDates as $dateKey) {
             /** @var WorkingHour|null $wh */
             $wh = $workingHours->get($dateKey);
-            $dayEffective = $wh ? ($wh->effective_working_minutes + $wh->overtime_minutes) : 480;
-            $effectiveWorkingMinutes += $dayEffective;
-            $availableMinutesByDate[$dateKey] = max(1, $dayEffective - ($nonOpDowntimeByDate[$dateKey] ?? 0));
+            if (! $wh || ($wh->effective_working_minutes + $wh->overtime_minutes) <= 0) {
+                $missingWorkingHourDates[] = $dateKey;
+            }
         }
 
-        // Available Working Minutes excludes non-operator downtime (machine breakdown, material wait, power outage)
-        $availableWorkingMinutes = max(1, $effectiveWorkingMinutes - $nonOperatorDowntimeMin);
-        $activeProductionMinutes = max(0, $availableWorkingMinutes - $operatorDowntimeMin);
+        if ($missingWorkingHourDates !== []) {
+            $reason = 'Jam kerja efektif (working_hours) belum tersedia untuk tanggal produksi: '.implode(', ', $missingWorkingHourDates).'.';
+            $emptyIndicators = [];
+            foreach ($indicatorDefs as $code => $meta) {
+                $emptyIndicators[$code] = [
+                    'code' => $code,
+                    'name' => $meta['name'],
+                    'weight_pct' => $meta['weight_pct'],
+                    'score' => null,
+                    'weighted_score' => null,
+                    'detail' => $reason,
+                ];
+            }
 
-        // Aggregate SMV-calibrated output, adjusted target SMV, rework, SOP, on-time completion, distinct operations
+            return [
+                'is_complete' => false,
+                'status' => 'PENDING ASSESSMENT',
+                'total_score' => null,
+                'missing_reasons' => [$reason],
+                'indicators' => $emptyIndicators,
+                'metrics' => [
+                    'records_count' => $records->count(),
+                    'missing_working_hour_dates' => $missingWorkingHourDates,
+                ],
+                'profile_code' => $profile?->code,
+                'profile_version' => $profile?->version,
+                'executed_formulas' => $executedFormulas,
+            ];
+        }
+
+        // Pure recorded working minutes (effective + overtime) — ZERO downtime subtraction!
+        $actualWorkingMinutes = 0;
+        $workingMinutesByDate = [];
+        foreach ($recordDates as $dateKey) {
+            /** @var WorkingHour $wh */
+            $wh = $workingHours->get($dateKey);
+            $dayEffective = $wh->effective_working_minutes + $wh->overtime_minutes;
+            $actualWorkingMinutes += $dayEffective;
+            $workingMinutesByDate[$dateKey] = max(1, $dayEffective);
+        }
+        $actualWorkingMinutes = max(1, $actualWorkingMinutes);
+
+        // Aggregate SMV-calibrated output, target SMV, and rework strictly from actual production records
         $totalActualOutput = 0;
         $totalReworkQty = 0;
         $earnedStandardMinutes = '0.0000';
         $targetStandardMinutes = '0.0000';
-        $sopCompliantCount = 0;
-        $onTimeCount = 0;
-        $distinctOperationIds = [];
 
         $recordsByDate = $records->groupBy(static fn (ProductionRecord $r): string => $r->record_date->toDateString());
         foreach ($recordsByDate as $dateKey => $dayRecords) {
@@ -158,103 +180,68 @@ class ProductionScoringService
                 // SMV-calibrated target minutes ensure multi-style / multi-operation fairness
                 $recTargetSmv = bcmul((string) $rec->adjusted_target_snapshot, (string) $rec->smv_applied, 4);
                 $dayRawTargetSmv = bcadd($dayRawTargetSmv, $recTargetSmv, 4);
-
-                if ($rec->sop_compliance_flag) {
-                    $sopCompliantCount++;
-                }
-                if ($rec->order_completed_on_time) {
-                    $onTimeCount++;
-                }
-                if ($rec->actual_output > 0) {
-                    $distinctOperationIds[$rec->operation_id] = true;
-                }
             }
 
-            // Prevent same-day multi-operation double-counted full-day targets & protect against post-output logged non-op downtime
-            $dayAvailStr = number_format((float) ($availableMinutesByDate[$dateKey] ?? 480), 4, '.', '');
-            $hasNonOpDowntime = ($nonOpDowntimeByDate[$dateKey] ?? 0) > 0;
-            if (($dayRecords->count() > 1 || $hasNonOpDowntime) && bccomp($dayRawTargetSmv, $dayAvailStr, 4) > 0) {
-                $dayRawTargetSmv = $dayAvailStr;
+            // Prevent same-day multi-operation double-counting of full-day shift targets
+            $dayWorkStr = number_format((float) $workingMinutesByDate[$dateKey], 4, '.', '');
+            if ($dayRecords->count() > 1 && bccomp($dayRawTargetSmv, $dayWorkStr, 4) > 0) {
+                $dayRawTargetSmv = $dayWorkStr;
             }
 
             $targetStandardMinutes = bcadd($targetStandardMinutes, $dayRawTargetSmv, 4);
         }
 
-        $recordsCount = $records->count();
-        $distinctOpsCount = count($distinctOperationIds);
+        // Runtime parameters from active KPI profile
+        $tgtCapMax = $resolver->numericParam($indicatorDefs['PROD-TGT']['parameters'], 'cap_max', $indicatorDefs['PROD-TGT']['max_score'], '1', '200');
+        $prdCapMax = $resolver->numericParam($indicatorDefs['PROD-PRD']['parameters'], 'cap_max', $indicatorDefs['PROD-PRD']['max_score'], '1', '200');
+        $reworkPenaltyFactor = $resolver->numericParam($indicatorDefs['PROD-RWK']['parameters'], 'penalty_multiplier', '8', '0', '100');
 
-        // 1. Target Achievement (30%): SMV-calibrated Actual Output / Adjusted Target × 100 (capped at 100)
+        // 1. Target Achievement (45%): SMV Earned / Target SMV × 100
         $targetAchievementRaw = bccomp($targetStandardMinutes, '0.0000', 4) > 0
             ? $this->percentage($earnedStandardMinutes, $targetStandardMinutes)
             : '0.00';
-        $targetAchievementScore = $this->clampScore($targetAchievementRaw);
+        $targetAchievementScore = $this->clampScore($targetAchievementRaw, $indicatorDefs['PROD-TGT']['min_score'], $tgtCapMax);
 
-        // 2. Productivity (25%): Earned Standard Minutes / Available Working Minutes × 100 (capped at 100)
-        $productivityRaw = $this->percentage($earnedStandardMinutes, (string) $availableWorkingMinutes);
-        $productivityScore = $this->clampScore($productivityRaw);
+        // 2. Productivity (35%): Earned Standard Minutes / Actual Working Minutes × 100
+        $productivityRaw = $this->percentage($earnedStandardMinutes, (string) $actualWorkingMinutes);
+        $productivityScore = $this->clampScore($productivityRaw, $indicatorDefs['PROD-PRD']['min_score'], $prdCapMax);
 
-        // 3. Working Time Utilization (10%): Active Production Minutes / Available Working Minutes × 100
-        $utilizationScore = $this->clampScore($this->percentage((string) $activeProductionMinutes, (string) $availableWorkingMinutes));
-
-        // 4. Job Completion (10%): On-time completed assignments / total assignments × 100
-        $jobCompletionScore = $this->percentage((string) $onTimeCount, (string) $recordsCount);
-
-        // 5. Rework Rate (10%): max(0, 100 - (rework_qty / actual_output * 100 * 8))
-        // Compute rate at 6-decimal precision before multiplying by penalty factor to avoid rounding amplification.
-        // Zero output never awards a phantom 100% rework score (especially when rework_qty > 0).
+        // 3. Rework Quality (20%): max(0, 100 - (rework_qty / actual_output * 100 * penalty_multiplier))
         if ($totalActualOutput > 0) {
             $rawReworkRatePct = bcdiv(bcmul((string) $totalReworkQty, '100', 8), (string) $totalActualOutput, 6);
             $reworkRatePct = $this->round2($rawReworkRatePct);
-            $reworkPenalty = bcmul($rawReworkRatePct, self::REWORK_PENALTY_FACTOR, 6);
-            $reworkScore = $this->clampScore(bcsub('100.000000', $reworkPenalty, 6));
+            $reworkPenalty = bcmul($rawReworkRatePct, $reworkPenaltyFactor, 6);
+            $reworkScore = $this->clampScore(
+                bcsub('100.000000', $reworkPenalty, 6),
+                $indicatorDefs['PROD-RWK']['min_score'],
+                $indicatorDefs['PROD-RWK']['max_score']
+            );
         } else {
             $reworkRatePct = $totalReworkQty > 0 ? '100.00' : '0.00';
-            $reworkScore = '0.00';
+            $reworkScore = $indicatorDefs['PROD-RWK']['min_score'];
         }
-
-        // 6. SOP Compliance (10%)
-        $sopScore = $this->percentage((string) $sopCompliantCount, (string) $recordsCount);
-
-        // 7. Work Flexibility (5%): Distinct operations executed / target multi-ops (2) × 100
-        $flexibilityScore = $this->clampScore($this->percentage((string) $distinctOpsCount, (string) self::FLEXIBILITY_TARGET_OPS));
 
         $scoresMap = [
             'PROD-TGT' => [
                 'score' => $targetAchievementScore,
-                'detail' => "SMV Aktual {$this->round2($earnedStandardMinutes)} / Target Terkalibrasi {$this->round2($targetStandardMinutes)} mnt (Cap 100%; Aktual {$targetAchievementRaw}%)",
+                'detail' => "SMV Aktual {$this->round2($earnedStandardMinutes)} / Target SMV {$this->round2($targetStandardMinutes)} mnt (Cap ".rtrim(rtrim($tgtCapMax, '0'), '.')."%; Aktual {$targetAchievementRaw}%)",
             ],
             'PROD-PRD' => [
                 'score' => $productivityScore,
-                'detail' => "Earned SMV {$this->round2($earnedStandardMinutes)} mnt / Waktu Tersedia {$availableWorkingMinutes} mnt (Downtime Non-Op {$nonOperatorDowntimeMin}m dikecualikan; Efisiensi {$productivityRaw}%)",
-            ],
-            'PROD-UTL' => [
-                'score' => $utilizationScore,
-                'detail' => "Waktu Aktif {$activeProductionMinutes} / {$availableWorkingMinutes} mnt (Downtime Operator: {$operatorDowntimeMin}m)",
-            ],
-            'PROD-CMP' => [
-                'score' => $jobCompletionScore,
-                'detail' => "{$onTimeCount}/{$recordsCount} penugasan order selesai tepat waktu",
+                'detail' => "Earned SMV {$this->round2($earnedStandardMinutes)} mnt / Jam Kerja Aktual {$actualWorkingMinutes} mnt (Efisiensi {$productivityRaw}%; Downtime tidak memengaruhi skor)",
             ],
             'PROD-RWK' => [
                 'score' => $reworkScore,
-                'detail' => "Rework {$totalReworkQty} / {$totalActualOutput} pcs ({$reworkRatePct}% · Faktor penalti 8×)",
-            ],
-            'PROD-SOP' => [
-                'score' => $sopScore,
-                'detail' => "{$sopCompliantCount}/{$recordsCount} catatan operasional patuh SOP",
-            ],
-            'PROD-FLX' => [
-                'score' => $flexibilityScore,
-                'detail' => "{$distinctOpsCount} operasi berbeda dikerjakan pada periode (target multi-proses: ".self::FLEXIBILITY_TARGET_OPS.')',
+                'detail' => "Rework {$totalReworkQty} / {$totalActualOutput} pcs ({$reworkRatePct}% · Faktor penalti ".rtrim(rtrim($reworkPenaltyFactor, '0'), '.').'×)',
             ],
         ];
 
         $indicatorResults = [];
         $weightedSum = '0.0000';
 
-        foreach ($weights as $code => $meta) {
+        foreach ($indicatorDefs as $code => $meta) {
             $rawScore = $scoresMap[$code]['score'];
-            $wPct = $meta['weight'];
+            $wPct = $meta['weight_pct'];
             $contribution = bcdiv(bcmul($rawScore, $wPct, 4), '100', 4);
             $weightedSum = bcadd($weightedSum, $contribution, 4);
 
@@ -275,21 +262,20 @@ class ProductionScoringService
             'missing_reasons' => [],
             'indicators' => $indicatorResults,
             'metrics' => [
-                'records_count' => $recordsCount,
-                'production_days' => count($recordDates),
+                'records_count' => $records->count(),
+                'working_days_count' => count($recordDates),
                 'total_actual_output' => $totalActualOutput,
                 'total_rework_qty' => $totalReworkQty,
                 'rework_rate_pct' => $reworkRatePct,
                 'earned_standard_minutes' => $this->round2($earnedStandardMinutes),
                 'target_standard_minutes' => $this->round2($targetStandardMinutes),
-                'effective_working_minutes' => $effectiveWorkingMinutes,
-                'non_operator_downtime_minutes' => $nonOperatorDowntimeMin,
-                'operator_downtime_minutes' => $operatorDowntimeMin,
-                'available_working_minutes' => $availableWorkingMinutes,
-                'raw_efficiency_pct' => $productivityRaw,
-                'distinct_operations_count' => $distinctOpsCount,
+                'actual_working_minutes' => $actualWorkingMinutes,
+                'available_working_minutes' => $actualWorkingMinutes,
+                'downtime_excluded_from_score' => true,
             ],
             'profile_code' => $profile?->code,
+            'profile_version' => $profile?->version,
+            'executed_formulas' => $executedFormulas,
         ];
     }
 
@@ -302,13 +288,13 @@ class ProductionScoringService
         return $this->round2(bcdiv(bcmul($numerator, '100', 6), $denominator, 6));
     }
 
-    private function clampScore(string $value): string
+    private function clampScore(string $value, string $min = '0.000000', string $max = '100.000000'): string
     {
-        if (bccomp($value, '0.000000', 6) < 0) {
-            return '0.00';
+        if (bccomp($value, $min, 6) < 0) {
+            return $min;
         }
-        if (bccomp($value, '100.000000', 6) > 0) {
-            return '100.00';
+        if (bccomp($value, $max, 6) > 0) {
+            return $max;
         }
 
         return $value;

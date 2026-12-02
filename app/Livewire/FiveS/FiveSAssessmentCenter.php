@@ -183,7 +183,7 @@ class FiveSAssessmentCenter extends Component
         }
 
         $validated = $this->validate($rules, [
-            'aud_employee_id.required' => 'Karyawan wajib dipilih untuk audit 5S atribusi individu.',
+            'aud_employee_id.required' => 'Karyawan wajib dipilih untuk audit 5R atribusi individu.',
         ]);
 
         $findings = [];
@@ -191,23 +191,32 @@ class FiveSAssessmentCenter extends Component
             $findings[] = [
                 'pillar' => $this->aud_finding_pillar,
                 'finding_description' => $this->aud_finding_desc,
-                'corrective_action' => $this->aud_finding_action ?: 'Tindak lanjut perbaikan 5S sesuai standar.',
+                'corrective_action' => $this->aud_finding_action ?: 'Tindak lanjut perbaikan 5R sesuai standar.',
                 'due_date' => $this->aud_finding_due ?: null,
             ];
         }
 
+        $checklist = [];
+        foreach (FiveSPillar::cases() as $pillar) {
+            foreach (array_keys($pillar->checklistItems()) as $itemKey) {
+                $checklist[$pillar->value][$itemKey] = (bool) ($this->aud_checklist[$pillar->value][$itemKey] ?? false);
+            }
+        }
+
+        $isIndividual = $this->aud_scope === AttributionScope::INDIVIDUAL->value;
+
         $audit = $fiveSService->recordAudit([
             'attribution_scope' => $validated['aud_scope'],
-            'employee_id' => $this->aud_scope === AttributionScope::INDIVIDUAL->value ? (int) $validated['aud_employee_id'] : null,
-            'work_location_id' => $this->aud_location_id !== '' ? (int) $this->aud_location_id : null,
-            'department_id' => $this->aud_department_id !== '' ? (int) $this->aud_department_id : null,
-            'section_id' => $this->aud_section_id !== '' ? (int) $this->aud_section_id : null,
+            'employee_id' => $isIndividual ? (int) $validated['aud_employee_id'] : null,
+            'work_location_id' => $isIndividual ? null : ($this->aud_location_id !== '' ? (int) $this->aud_location_id : null),
+            'department_id' => $isIndividual ? null : ($this->aud_department_id !== '' ? (int) $this->aud_department_id : null),
+            'section_id' => $isIndividual ? null : ($this->aud_section_id !== '' ? (int) $this->aud_section_id : null),
             'audit_date' => $validated['aud_date'],
             'findings_summary' => $validated['aud_findings_summary'] ?: null,
-        ], $this->aud_checklist, $findings, $this->aud_evidence_file);
+        ], $checklist, $findings, $this->aud_evidence_file);
 
         $this->showAuditModal = false;
-        $this->dispatch('toast', type: 'success', message: "Audit 5S berhasil dicatat otomatis (Skor checklist: {$audit->total_score}).");
+        $this->dispatch('toast', type: 'success', message: "Audit 5R berhasil dicatat otomatis (Skor checklist: {$audit->total_score}).");
     }
 
     // --- Update Audit Finding Status ---
@@ -239,7 +248,7 @@ class FiveSAssessmentCenter extends Component
         $fiveSService->updateFindingStatus($finding, FindingStatus::from($validated['find_status']), $validated['find_notes']);
 
         $this->showFindingModal = false;
-        $this->dispatch('toast', type: 'success', message: 'Status temuan audit 5S berhasil diperbarui.');
+        $this->dispatch('toast', type: 'success', message: 'Status temuan audit 5R berhasil diperbarui.');
     }
 
     public function render(FiveSScoringService $scoringService): View
@@ -398,10 +407,10 @@ class FiveSAssessmentCenter extends Component
             'scopes' => AttributionScope::cases(),
             'findingStatuses' => FindingStatus::cases(),
         ])->layout('layouts.app', [
-            'title' => 'Audit 5S (Seiri–Shitsuke)',
+            'title' => 'Audit 5R (Ringkas–Rajin)',
             'breadcrumbs' => [
                 ['label' => 'Penilaian Operasional'],
-                ['label' => 'Audit 5S'],
+                ['label' => 'Audit 5R'],
             ],
         ]);
     }

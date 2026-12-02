@@ -58,8 +58,37 @@ class FiveSAudit extends Model
 
     protected static function booted(): void
     {
+        static::updating(static function (self $audit): void {
+            if ($audit->getOriginal('is_locked') === true) {
+                throw new LogicException('Catatan audit 5R pada periode terkunci tidak dapat diubah langsung; gunakan Correction Request.');
+            }
+
+            if ($audit->getOriginal('evidence_path') !== null && ($audit->isDirty('evidence_path') || $audit->isDirty('evidence_original_name'))) {
+                throw new LogicException('Bukti audit 5R (evidence) bersifat immutable dan tidak dapat dihapus atau diganti.');
+            }
+
+            $immutableCols = [
+                'employee_id',
+                'attribution_scope',
+                'audit_date',
+                'seiri_score',
+                'seiton_score',
+                'seiso_score',
+                'seiketsu_score',
+                'shitsuke_score',
+                'total_score',
+                'checklist_json',
+            ];
+
+            foreach ($immutableCols as $col) {
+                if ($audit->isDirty($col)) {
+                    throw new LogicException("Kolom histori '{$col}' pada five_s_audits bersifat immutable dan tidak dapat diubah.");
+                }
+            }
+        });
+
         static::deleting(static function (): void {
-            throw new LogicException('Catatan audit 5S (five_s_audits) bersifat immutable dan tidak dapat dihapus.');
+            throw new LogicException('Catatan audit 5R (five_s_audits) bersifat immutable dan tidak dapat dihapus.');
         });
     }
 

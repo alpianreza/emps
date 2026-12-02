@@ -3,7 +3,9 @@
 namespace App\Modules\Qc\Services;
 
 use App\Modules\Employee\Models\Employee;
+use App\Modules\Kpi\Enums\AssessmentSource;
 use App\Modules\Kpi\Services\KpiConfigurationService;
+use App\Modules\Kpi\Services\KpiRuntimeConfigResolver;
 use App\Modules\Qc\Enums\InvestigationStatus;
 use App\Modules\Qc\Models\DefectRecord;
 use App\Modules\Qc\Models\QcInspection;
@@ -13,29 +15,21 @@ use Carbon\CarbonInterface;
 
 class QcScoringService
 {
-    private const DEFAULT_WEIGHTS = [
-        'QC-DEF' => ['name' => 'Defect Rate (Operator)', 'weight' => '35.00'],
-        'QC-RWK' => ['name' => 'Rework Rate (Operator)', 'weight' => '20.00'],
-        'QC-RPT' => ['name' => 'Repeated Defect', 'weight' => '15.00'],
-        'QC-FPY' => ['name' => 'First Pass Yield', 'weight' => '15.00'],
-        'QC-CMP' => ['name' => 'Quality Compliance', 'weight' => '10.00'],
-        'QC-SLF' => ['name' => 'Self Detection', 'weight' => '5.00'],
-    ];
-
-    private const DEFECT_PENALTY_FACTOR = '12';
-
-    private const REWORK_PENALTY_FACTOR = '10';
-
-    private const REPEATED_DEFECT_PENALTY = '15.00';
-
     public function __construct(
         private readonly KpiConfigurationService $kpiConfigurationService,
+        private readonly ?KpiRuntimeConfigResolver $runtimeConfigResolver = null,
     ) {}
 
     /**
-     * Automatically compute all 6 QC Assessment indicators using bcmath.
-     * STRICT RULE (Section 9): ONLY defects & reworks attributed to root_cause = 'operator'
-     * (affects_operator_score = true & not dismissed) penalize the operator.
+     * Evidence-Based Simplified QC Scoring (3 pure actual-inspection indicators = 100%):
+     * - QC-DEF (50%): Actual Defect Rate (all non-dismissed actual defects / total inspected qty)
+     * - QC-FPY (30%): Actual First Pass Yield ((total inspected - actual defects) / total inspected)
+     * - QC-RWK (20%): Actual Rework Rate (all non-dismissed actual rework / total inspected qty)
+     *
+     * REMOVED FROM SCORING: Operator vs Non-Operator blame attribution (affects_operator_score),
+     * root-cause blame investigation for individual penalties, repeated defect flag (QC-RPT),
+     * manual compliance checkbox (QC-CMP), and manual self-detection count (QC-SLF).
+     * Defect categories, root causes, and investigation history remain stored for quality reports only.
      *
      * @return array{
      *   is_complete: bool,
@@ -44,7 +38,9 @@ class QcScoringService
      *   missing_reasons: list<string>,
      *   indicators: array<string, array{code: string, name: string, weight_pct: string, score: ?string, weighted_score: ?string, detail: string}>,
      *   metrics: array<string, mixed>,
-     *   profile_code: ?string
+     *   profile_code: ?string,
+     *   profile_version: ?int,
+     *   executed_formulas: array<string, array<string, mixed>>
      * }
      */
     public function evaluate(
@@ -56,7 +52,25 @@ class QcScoringService
         $end = $periodEnd instanceof CarbonInterface ? $periodEnd->copy()->startOfDay() : Carbon::parse($periodEnd)->startOfDay();
 
         $profile = $this->kpiConfigurationService->resolveProfileForEmployeeAt($employee, $end);
-        $weights = self::DEFAULT_WEIGHTS;
+        $resolver = $this->runtimeConfigResolver ?? new KpiRuntimeConfigResolver;
+        $runtimeConfig = $resolver->resolveForModule($profile, AssessmentSource::QC, $end);
+
+        if (! $runtimeConfig['is_valid']) {
+            return [
+                'is_complete' => false,
+                'status' => 'INVALID KPI CONFIGURATION',
+                'total_score' => null,
+                'missing_reasons' => [$runtimeConfig['error'] ?? 'Konfigurasi indikator QC tidak valid.'],
+                'indicators' => [],
+                'metrics' => ['inspections_count' => 0],
+                'profile_code' => $profile?->code,
+                'profile_version' => $profile?->version,
+                'executed_formulas' => [],
+            ];
+        }
+
+        $indicatorDefs = $runtimeConfig['indicators'];
+        $executedFormulas = $resolver->toExecutedFormulaSnapshot($indicatorDefs);
 
         $inspections = QcInspection::query()
             ->where('employee_id', $employee->id)
@@ -64,16 +78,22 @@ class QcScoringService
             ->whereDate('inspection_date', '<=', $end->toDateString())
             ->get();
 
-        if ($inspections->isEmpty()) {
+        $totalInspectedQty = (int) $inspections->sum('inspection_qty');
+
+        if ($inspections->isEmpty() || $totalInspectedQty <= 0) {
             $emptyIndicators = [];
-            foreach ($weights as $code => $meta) {
+            $reason = $inspections->isEmpty()
+                ? 'Catatan inspeksi QC (qc_inspections) periode ini belum tersedia.'
+                : 'Total kuantitas inspeksi QC bernilai nol/tidak valid sehingga tidak dapat dinilai.';
+
+            foreach ($indicatorDefs as $code => $meta) {
                 $emptyIndicators[$code] = [
                     'code' => $code,
                     'name' => $meta['name'],
-                    'weight_pct' => $meta['weight'],
+                    'weight_pct' => $meta['weight_pct'],
                     'score' => null,
                     'weighted_score' => null,
-                    'detail' => 'Belum ada catatan inspeksi QC pada periode ini.',
+                    'detail' => $reason,
                 ];
             }
 
@@ -81,133 +101,113 @@ class QcScoringService
                 'is_complete' => false,
                 'status' => 'PENDING ASSESSMENT',
                 'total_score' => null,
-                'missing_reasons' => ['Catatan inspeksi QC (qc_inspections) periode ini belum tersedia.'],
+                'missing_reasons' => [$reason],
                 'indicators' => $emptyIndicators,
-                'metrics' => ['inspections_count' => 0],
+                'metrics' => ['inspections_count' => $inspections->count(), 'total_inspected_qty' => $totalInspectedQty],
                 'profile_code' => $profile?->code,
+                'profile_version' => $profile?->version,
+                'executed_formulas' => $executedFormulas,
             ];
         }
 
         $inspectionIds = $inspections->pluck('id')->all();
 
-        $defects = DefectRecord::query()
-            ->with(['category', 'rootCause'])
+        $defectsByInspection = DefectRecord::query()
             ->whereIn('qc_inspection_id', $inspectionIds)
-            ->get();
+            ->get()
+            ->groupBy('qc_inspection_id');
 
         $reworks = ReworkRecord::query()
+            ->with('defectRecord')
             ->where('employee_id', $employee->id)
             ->whereDate('rework_date', '>=', $start->toDateString())
             ->whereDate('rework_date', '<=', $end->toDateString())
             ->get();
 
-        $totalInspectedQty = (int) $inspections->sum('inspection_qty');
-        $totalSelfDetected = (int) $inspections->sum('self_detected_qty');
-        $compliantInspections = $inspections->where('quality_compliance_flag', true)->count();
-        $inspectionsCount = $inspections->count();
-
-        // Separate operator-attributed vs non-operator defects strictly
-        $operatorDefectQty = 0;
-        $weightedOperatorDefectQty = '0.0000';
-        $nonOperatorDefectQty = 0;
-        $repeatedOperatorEvents = 0;
-        $underInvestigationCount = 0;
-
-        foreach ($defects as $def) {
-            if ($def->investigation_status === InvestigationStatus::UNDER_INVESTIGATION) {
-                $underInvestigationCount++;
-            }
-
-            if ($def->affects_operator_score && $def->investigation_status !== InvestigationStatus::DISMISSED) {
-                $operatorDefectQty += $def->defect_qty;
-                $mult = (string) ($def->category?->weight_multiplier ?? '1.0000');
-                $weightedOperatorDefectQty = bcadd(
-                    $weightedOperatorDefectQty,
-                    bcmul((string) $def->defect_qty, $mult, 4),
-                    4
-                );
-                if ($def->is_repeated_defect) {
-                    $repeatedOperatorEvents++;
+        // Pure actual inspection defect total — NO operator vs non-operator blame filtering!
+        // Only records explicitly DISMISSED (verified data entry error) are excluded.
+        $actualDefectQty = 0;
+        $dismissedDefectQty = 0;
+        foreach ($inspections as $insp) {
+            $inspDefects = $defectsByInspection->get($insp->id);
+            if ($inspDefects && $inspDefects->isNotEmpty()) {
+                foreach ($inspDefects as $def) {
+                    if ($def->investigation_status === InvestigationStatus::DISMISSED) {
+                        $dismissedDefectQty += (int) $def->defect_qty;
+                    } else {
+                        $actualDefectQty += (int) $def->defect_qty;
+                    }
                 }
-            } elseif ($def->investigation_status !== InvestigationStatus::DISMISSED) {
-                $nonOperatorDefectQty += $def->defect_qty;
+            } else {
+                // Direct inspection defect_qty without speculative root-cause breakdown
+                $actualDefectQty += max(0, (int) $insp->defect_qty);
             }
         }
 
-        $operatorReworkQty = (int) $reworks->where('affects_operator_score', true)->sum('rework_qty');
-        $nonOperatorReworkQty = (int) $reworks->where('affects_operator_score', false)->sum('rework_qty');
+        // Pure actual rework total — NO operator vs non-operator blame filtering!
+        $actualReworkQty = 0;
+        foreach ($reworks as $rwk) {
+            if ($rwk->defectRecord && $rwk->defectRecord->investigation_status === InvestigationStatus::DISMISSED) {
+                continue;
+            }
+            $actualReworkQty += (int) $rwk->rework_qty;
+        }
 
-        // 1. Defect Rate (35%): max(0, 100 - (WeightedOperatorDefect / TotalInspected * 100 * 12))
-        // Keep 6-decimal precision on the rate before multiplying by penalty factor to avoid rounding amplification.
-        $rawOperatorDefectRatePct = $totalInspectedQty > 0
-            ? bcdiv(bcmul($weightedOperatorDefectQty, '100', 8), (string) $totalInspectedQty, 6)
-            : '0.000000';
-        $operatorDefectRatePct = $this->round2($rawOperatorDefectRatePct);
-        $defectPenalty = bcmul($rawOperatorDefectRatePct, self::DEFECT_PENALTY_FACTOR, 6);
-        $defectScore = $this->clampScore(bcsub('100.000000', $defectPenalty, 6));
+        $inspectionsCount = $inspections->count();
 
-        // 2. Rework Rate (20%): max(0, 100 - (OperatorRework / TotalInspected * 100 * 10))
-        $rawOperatorReworkRatePct = $totalInspectedQty > 0
-            ? bcdiv(bcmul((string) $operatorReworkQty, '100', 8), (string) $totalInspectedQty, 6)
-            : '0.000000';
-        $operatorReworkRatePct = $this->round2($rawOperatorReworkRatePct);
-        $reworkPenalty = bcmul($rawOperatorReworkRatePct, self::REWORK_PENALTY_FACTOR, 6);
-        $reworkScore = $this->clampScore(bcsub('100.000000', $reworkPenalty, 6));
+        // Parameters driven by active KPI profile & formula version effective at $periodEnd
+        $defectPenaltyFactor = $resolver->numericParam($indicatorDefs['QC-DEF']['parameters'], 'penalty_multiplier', '12', '0', '100');
+        $reworkPenaltyFactor = $resolver->numericParam($indicatorDefs['QC-RWK']['parameters'], 'penalty_multiplier', '10', '0', '100');
 
-        // 3. Repeated Defect (15%): max(0, 100 - (RepeatedOperatorEvents * 15))
-        $repeatPenalty = bcmul((string) $repeatedOperatorEvents, self::REPEATED_DEFECT_PENALTY, 4);
-        $repeatedScore = $this->clampScore(bcsub('100.0000', $repeatPenalty, 4));
+        // 1. Actual Defect Rate (50%): max(0, 100 - ((actual_defect_qty / total_inspected_qty) * 100 * penalty_multiplier))
+        $rawActualDefectRatePct = bcdiv(bcmul((string) $actualDefectQty, '100', 8), (string) $totalInspectedQty, 6);
+        $actualDefectRatePct = $this->round2($rawActualDefectRatePct);
+        $defectPenalty = bcmul($rawActualDefectRatePct, $defectPenaltyFactor, 6);
+        $defectScore = $this->clampScore(
+            bcsub('100.000000', $defectPenalty, 6),
+            $indicatorDefs['QC-DEF']['min_score'],
+            $indicatorDefs['QC-DEF']['max_score']
+        );
 
-        // 4. First Pass Yield (15%): (TotalInspected - OperatorDefectQty) / TotalInspected * 100
-        $operatorCleanFirstPass = max(0, $totalInspectedQty - $operatorDefectQty);
-        $fpyScore = $this->percentage((string) $operatorCleanFirstPass, (string) $totalInspectedQty);
+        // 2. Actual First Pass Yield (30%): ((total_inspected_qty - actual_defect_qty) / total_inspected_qty) * 100
+        $actualCleanFirstPass = max(0, $totalInspectedQty - $actualDefectQty);
+        $fpyScore = $this->clampScore(
+            $this->percentage((string) $actualCleanFirstPass, (string) $totalInspectedQty),
+            $indicatorDefs['QC-FPY']['min_score'],
+            $indicatorDefs['QC-FPY']['max_score']
+        );
 
-        // 5. Quality Compliance (10%)
-        $complianceScore = $this->percentage((string) $compliantInspections, (string) $inspectionsCount);
-
-        // 6. Self Detection (5%): SelfDetected / (SelfDetected + OperatorDefectQty) * 100 (or 100 if zero defects)
-        $detectDenominator = $totalSelfDetected + $operatorDefectQty;
-        $selfDetectionScore = $detectDenominator > 0
-            ? $this->percentage((string) $totalSelfDetected, (string) $detectDenominator)
-            : '100.00';
+        // 3. Actual Rework Rate (20%): max(0, 100 - ((actual_rework_qty / total_inspected_qty) * 100 * penalty_multiplier))
+        $rawActualReworkRatePct = bcdiv(bcmul((string) $actualReworkQty, '100', 8), (string) $totalInspectedQty, 6);
+        $actualReworkRatePct = $this->round2($rawActualReworkRatePct);
+        $reworkPenalty = bcmul($rawActualReworkRatePct, $reworkPenaltyFactor, 6);
+        $reworkScore = $this->clampScore(
+            bcsub('100.000000', $reworkPenalty, 6),
+            $indicatorDefs['QC-RWK']['min_score'],
+            $indicatorDefs['QC-RWK']['max_score']
+        );
 
         $scoresMap = [
             'QC-DEF' => [
                 'score' => $defectScore,
-                'detail' => "Defect Operator {$operatorDefectQty} pcs (tertimbang {$this->round2($weightedOperatorDefectQty)}) dari {$totalInspectedQty} inspeksi ({$operatorDefectRatePct}%) · Non-Operator {$nonOperatorDefectQty} pcs dikecualikan",
-            ],
-            'QC-RWK' => [
-                'score' => $reworkScore,
-                'detail' => "Rework Operator {$operatorReworkQty} pcs ({$operatorReworkRatePct}%) · Rework Non-Operator {$nonOperatorReworkQty} pcs dikecualikan",
-            ],
-            'QC-RPT' => [
-                'score' => $repeatedScore,
-                'detail' => $repeatedOperatorEvents === 0
-                    ? 'Tidak ada defect berulang (repeated defect) tanggung jawab operator'
-                    : "{$repeatedOperatorEvents} kejadian repeated defect operator (Penalti -{$this->round2($repeatPenalty)})",
+                'detail' => "Defect Aktual {$actualDefectQty} pcs dari {$totalInspectedQty} inspeksi ({$actualDefectRatePct}% · penalti ".rtrim(rtrim($defectPenaltyFactor, '0'), '.').'× · berbasis hasil inspeksi aktual)',
             ],
             'QC-FPY' => [
                 'score' => $fpyScore,
-                'detail' => "{$operatorCleanFirstPass} / {$totalInspectedQty} pcs lolos pertama kali (berbasis atribusi operator)",
+                'detail' => "{$actualCleanFirstPass} / {$totalInspectedQty} pcs lolos pertama kali (hasil inspeksi aktual)",
             ],
-            'QC-CMP' => [
-                'score' => $complianceScore,
-                'detail' => "{$compliantInspections} / {$inspectionsCount} inspeksi patuh standar kualitas",
-            ],
-            'QC-SLF' => [
-                'score' => $selfDetectionScore,
-                'detail' => $detectDenominator > 0
-                    ? "{$totalSelfDetected} self-detected / {$detectDenominator} total temuan (self + QC operator)"
-                    : 'Zero defect pada periode berjalan (100.00%)',
+            'QC-RWK' => [
+                'score' => $reworkScore,
+                'detail' => "Rework Aktual {$actualReworkQty} pcs dari {$totalInspectedQty} inspeksi ({$actualReworkRatePct}% · penalti ".rtrim(rtrim($reworkPenaltyFactor, '0'), '.').'×)',
             ],
         ];
 
         $indicatorResults = [];
         $weightedSum = '0.0000';
 
-        foreach ($weights as $code => $meta) {
+        foreach ($indicatorDefs as $code => $meta) {
             $rawScore = $scoresMap[$code]['score'];
-            $wPct = $meta['weight'];
+            $wPct = $meta['weight_pct'];
             $contribution = bcdiv(bcmul($rawScore, $wPct, 4), '100', 4);
             $weightedSum = bcadd($weightedSum, $contribution, 4);
 
@@ -230,16 +230,17 @@ class QcScoringService
             'metrics' => [
                 'inspections_count' => $inspectionsCount,
                 'total_inspected_qty' => $totalInspectedQty,
-                'operator_defect_qty' => $operatorDefectQty,
-                'weighted_operator_defect_qty' => $this->round2($weightedOperatorDefectQty),
-                'non_operator_defect_qty' => $nonOperatorDefectQty,
-                'operator_rework_qty' => $operatorReworkQty,
-                'non_operator_rework_qty' => $nonOperatorReworkQty,
-                'repeated_operator_events' => $repeatedOperatorEvents,
-                'self_detected_qty' => $totalSelfDetected,
-                'under_investigation_count' => $underInvestigationCount,
+                'actual_defect_qty' => $actualDefectQty,
+                'actual_defect_rate_pct' => $actualDefectRatePct,
+                'actual_rework_qty' => $actualReworkQty,
+                'actual_rework_rate_pct' => $actualReworkRatePct,
+                'actual_fpy_qty' => $actualCleanFirstPass,
+                'dismissed_defect_qty' => $dismissedDefectQty,
+                'attribution_excluded_from_score' => true,
             ],
             'profile_code' => $profile?->code,
+            'profile_version' => $profile?->version,
+            'executed_formulas' => $executedFormulas,
         ];
     }
 
@@ -252,13 +253,13 @@ class QcScoringService
         return $this->round2(bcdiv(bcmul($numerator, '100', 6), $denominator, 6));
     }
 
-    private function clampScore(string $value): string
+    private function clampScore(string $value, string $min = '0.000000', string $max = '100.000000'): string
     {
-        if (bccomp($value, '0.000000', 6) < 0) {
-            return '0.00';
+        if (bccomp($value, $min, 6) < 0) {
+            return $min;
         }
-        if (bccomp($value, '100.000000', 6) > 0) {
-            return '100.00';
+        if (bccomp($value, $max, 6) > 0) {
+            return $max;
         }
 
         return $value;

@@ -5,11 +5,9 @@ namespace Tests\Feature;
 use App\Models\User;
 use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Enums\EmploymentType;
-use App\Modules\Employee\Enums\MovementType;
 use App\Modules\Employee\Models\Employee;
 use App\Modules\Employee\Services\EmployeeService;
 use App\Modules\FiveS\Enums\FiveSPillar;
-use App\Modules\FiveS\Services\FiveSScoringService;
 use App\Modules\FiveS\Services\FiveSService;
 use App\Modules\Governance\Enums\RoleName;
 use App\Modules\Hrd\Enums\AttendanceStatus;
@@ -24,6 +22,8 @@ use App\Modules\Hse\Enums\ViolationType;
 use App\Modules\Hse\Services\HseScoringService;
 use App\Modules\Hse\Services\HseService;
 use App\Modules\Ie\Enums\SkillLevel;
+use App\Modules\Ie\Enums\VerificationStatus;
+use App\Modules\Ie\Models\EfficiencyRecord;
 use App\Modules\Ie\Models\SkillCategory;
 use App\Modules\Ie\Services\IeScoringService;
 use App\Modules\Ie\Services\IeService;
@@ -55,7 +55,6 @@ use Database\Seeders\QcMasterSeeder;
 use Database\Seeders\RolesAndPermissionsSeeder;
 use Database\Seeders\SystemSettingSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
 /**
@@ -252,8 +251,8 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
             $ie->recordSkillAssessment($e1, $this->skills[$sk], ['new_level' => SkillLevel::L4, 'assessment_date' => '2026-11-10', 'evidence_notes' => 'L4'], null, true, $this->admin->id);
         }
         $ie->recordEfficiency($e1, ['period_date' => '2026-11-10', 'earned_minutes' => '480', 'available_minutes' => '480'], $this->admin->id);
-        $hse->recordInspection(['employee_id' => $e1->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL, 'hazard_reported_count' => 2], [], null, $this->admin->id);
-        $fs->recordAudit(['employee_id' => $e1->id, 'audit_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], [], [], null, $this->admin->id);
+        $hse->recordInspection(['employee_id' => $e1->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL, 'hazard_reported_count' => 2], HseService::defaultChecklist(), null, $this->admin->id);
+        $fs->recordAudit(['employee_id' => $e1->id, 'audit_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], FiveSPillar::allPassedChecklist(), [], null, $this->admin->id);
         $r1 = $engine->calculateEmployeeForPeriod($e1, $period, null, $this->admin->id);
 
         $this->assertEquals('100.0000', (string) $r1->production_score);
@@ -283,7 +282,7 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
         $ie->recordSkillAssessment($e2, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L3, 'assessment_date' => '2026-10-01', 'evidence_notes' => 'Prior L3'], null, true, $this->admin->id);
         $ie->recordSkillAssessment($e2, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L0, 'assessment_date' => '2026-11-10', 'evidence_notes' => 'Downgrade L0'], null, true, $this->admin->id);
         $ie->recordEfficiency($e2, ['period_date' => '2026-11-10', 'earned_minutes' => '0', 'available_minutes' => '480'], $this->admin->id);
-        $hse->recordInspection(['employee_id' => $e2->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL, 'ppe_compliant' => false, 'safety_sop_compliant' => false, 'hazard_reported_count' => 0], [], null, $this->admin->id);
+        $hse->recordInspection(['employee_id' => $e2->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL, 'ppe_compliant' => false, 'safety_sop_compliant' => false, 'hazard_reported_count' => 0], HseService::defaultChecklist(false, false, false), null, $this->admin->id);
         TrainingRecord::query()->create(['employee_id' => $e2->id, 'training_code' => 'TRN-0', 'training_name' => 'HSE 0', 'category' => TrainingCategory::HSE, 'scheduled_date' => '2026-11-05', 'is_mandatory' => true, 'completion_status' => TrainingCompletionStatus::ASSIGNED]);
         for ($i = 0; $i < 4; $i++) {
             $hse->recordViolation($e2, ['violation_date' => '2026-11-10', 'violation_type' => ViolationType::HAZARD_UNREPORTED, 'severity' => ViolationSeverity::CRITICAL, 'description' => 'Critical unreported #'.$i], null, true, $this->admin->id);
@@ -307,30 +306,33 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
             $r2->formattedFinalScore()
         );
 
-        // S3: Exactly 1 indicator = 0 per module, all others = 100 (exact 5S pillar keys!)
+        // S3: Single degraded indicator per module under simplified evidence-based formulas
         $e3 = $this->makeEmp('REG003', 'S3 Single Zero', $this->sewSec->id);
         $this->seedHrdAttendance($e3);
-        $ps->recordProductionOutput($e3, ['production_order_id' => $this->order->id, 'operation_id' => $this->op1->id, 'record_date' => '2026-11-10', 'actual_output' => 480, 'sop_compliance_flag' => false], $this->admin->id);
-        $ps->recordProductionOutput($e3, ['production_order_id' => $this->order->id, 'operation_id' => $this->op2->id, 'record_date' => '2026-11-11', 'actual_output' => 240, 'sop_compliance_flag' => false], $this->admin->id);
-        $qc->recordInspection($e3, ['production_order_id' => $this->order->id, 'operation_id' => $this->op1->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 200, 'quality_compliance_flag' => false], [], $this->admin->id);
-        foreach (['SKL-MCH-SNLS', 'SKL-MCH-OVL', 'SKL-OPR-COL'] as $sk) {
-            $ie->recordSkillAssessment($e3, $this->skills[$sk], ['new_level' => SkillLevel::L4, 'assessment_date' => '2026-11-10', 'evidence_notes' => 'L4'], null, true, $this->admin->id);
-        }
-        $ie->recordEfficiency($e3, ['period_date' => '2026-11-10', 'earned_minutes' => '0', 'available_minutes' => '480'], $this->admin->id);
-        $hse->recordInspection(['employee_id' => $e3->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL, 'hazard_reported_count' => 2], [], null, $this->admin->id);
+        // Prod: 480m earned / 480m actual (TGT=100, PRD=100), rework 60/480 = 12.5% * 8 = 100 -> RWK=0 => 80.00
+        $ps->recordProductionOutput($e3, ['production_order_id' => $this->order->id, 'operation_id' => $this->op1->id, 'record_date' => '2026-11-10', 'actual_output' => 480, 'rework_qty' => 60], $this->admin->id);
+        // QC: 20 actual defects / 200 inspected = 10% * 12 = 120 -> QC-DEF=0, QC-FPY=90.00, QC-RWK=100.00 => 47.00
+        $qc->recordInspection($e3, ['production_order_id' => $this->order->id, 'operation_id' => $this->op1->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 200, 'defect_qty' => 20], [], $this->admin->id);
+        // IE: 1 Machine skill L4 (100) + 1 Operation skill L0 (0) => IE-SKL=50 (40%), IE-MCH=100 (30%), IE-OPR=0 (30%) => 50.00
+        $ie->recordSkillAssessment($e3, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L4, 'assessment_date' => '2026-11-10', 'evidence_notes' => 'L4'], null, true, $this->admin->id);
+        $ie->recordSkillAssessment($e3, $this->skills['SKL-OPR-COL'], ['new_level' => SkillLevel::L0, 'assessment_date' => '2026-11-10', 'evidence_notes' => 'L0'], null, true, $this->admin->id);
+        // HSE: All checks 100, HSE-VIO=0 (2 critical violations) => 80.00
+        $hse->recordInspection(['employee_id' => $e3->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], HseService::defaultChecklist(), null, $this->admin->id);
         $hse->recordViolation($e3, ['violation_date' => '2026-11-10', 'violation_type' => ViolationType::PPE, 'severity' => ViolationSeverity::CRITICAL, 'description' => 'C1'], null, true, $this->admin->id);
         $hse->recordViolation($e3, ['violation_date' => '2026-11-11', 'violation_type' => ViolationType::PPE, 'severity' => ViolationSeverity::CRITICAL, 'description' => 'C2'], null, true, $this->admin->id);
-        $seiriZero = ['seiri' => ['no_unused_items' => false, 'reject_bin_clear' => false, 'tools_essential_only' => false, 'aisle_clear' => false]];
+        // 5R: Ringkas=0, others=100 => 80.00
+        $seiriZero = FiveSPillar::allPassedChecklist();
+        $seiriZero['seiri'] = ['no_unused_items' => false, 'reject_bin_clear' => false, 'tools_essential_only' => false, 'aisle_clear' => false];
         $fs->recordAudit(['employee_id' => $e3->id, 'audit_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], $seiriZero, [], null, $this->admin->id);
         $r3 = $engine->calculateEmployeeForPeriod($e3, $period, null, $this->admin->id);
 
-        $this->assertEquals('90.0000', (string) $r3->production_score);
-        $this->assertEquals('90.0000', (string) $r3->qc_score);
-        $this->assertEquals('75.0000', (string) $r3->ie_score);
+        $this->assertEquals('80.0000', (string) $r3->production_score);
+        $this->assertEquals('47.0000', (string) $r3->qc_score);
+        $this->assertEquals('50.0000', (string) $r3->ie_score);
         $this->assertEquals('80.0000', (string) $r3->hse_score);
         $this->assertEquals('80.0000', (string) $r3->five_s_score);
         $this->assertEquals(
-            $this->independentFinalScore((float) $r3->hrd_score, 90.0, 90.0, 75.0, 80.0, 80.0),
+            $this->independentFinalScore((float) $r3->hrd_score, 80.0, 47.0, 50.0, 80.0, 80.0),
             $r3->formattedFinalScore()
         );
 
@@ -361,7 +363,7 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
         $qc = app(QcService::class);
         $prodScorer = app(ProductionScoringService::class);
 
-        // 1. Zero output with rework=10 MUST score 0.00 on PROD-RWK and 0.00 on PROD-FLX (never 100 / 50!)
+        // 1. Zero output with rework=10 MUST score 0.00 on PROD-RWK and 0.00 total (never 100!)
         $eZero = $this->makeEmp('REG007', 'Zero Output Rework', $this->sewSec->id);
         $ps->recordProductionOutput($eZero, [
             'production_order_id' => $this->order->id,
@@ -374,24 +376,23 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
         ], $this->admin->id);
         $evalZero = $prodScorer->evaluate($eZero, '2026-11-01', '2026-11-30');
         $this->assertEquals('0.00', $evalZero['indicators']['PROD-RWK']['score']);
-        $this->assertEquals('0.00', $evalZero['indicators']['PROD-FLX']['score']);
+        $this->assertEquals('0.00', $evalZero['total_score']);
         $this->assertEquals('100.00', $evalZero['metrics']['rework_rate_pct']);
 
-        // 2. Unclassified QC defect_qty > 0 without DefectRecord MUST be rejected (prevents phantom 100!)
-        try {
-            $qc->recordInspection($eZero, [
-                'production_order_id' => $this->order->id,
-                'operation_id' => $this->op1->id,
-                'inspection_date' => '2026-11-10',
-                'inspection_qty' => 100,
-                'defect_qty' => 10,
-            ], [], $this->admin->id);
-            $this->fail('Expected ValidationException for unclassified QC defect_qty without DefectRecord');
-        } catch (ValidationException $e) {
-            $this->assertArrayHasKey('defect_qty', $e->errors());
-        }
+        // 2. Direct QC defect_qty > 0 without speculative root cause IS scored directly on actual count (never phantom 100!)
+        $qc->recordInspection($eZero, [
+            'production_order_id' => $this->order->id,
+            'operation_id' => $this->op1->id,
+            'inspection_date' => '2026-11-10',
+            'inspection_qty' => 100,
+            'defect_qty' => 10,
+        ], [], $this->admin->id);
+        $evalQcDirect = app(QcScoringService::class)->evaluate($eZero, '2026-11-01', '2026-11-30');
+        $this->assertEquals(10, $evalQcDirect['metrics']['actual_defect_qty']);
+        $this->assertEquals('0.00', $evalQcDirect['indicators']['QC-DEF']['score']);
+        $this->assertEquals('90.00', $evalQcDirect['indicators']['QC-FPY']['score']);
 
-        // 3. Employee with section_id = NULL (all Masterlist employees!) MUST NOT inherit unrelated section_id=NULL downtime
+        // 3. Employee with section_id = NULL (all Masterlist employees!) MUST NOT be affected by unrelated downtime
         $eNullSec = $this->makeEmp('REG010', 'Null Section Masterlist', null);
         $ps->recordDowntime([
             'employee_id' => null,
@@ -409,9 +410,9 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
         ], $this->admin->id);
 
         $evalNullSec = $prodScorer->evaluate($eNullSec, '2026-11-01', '2026-11-30');
-        $this->assertEquals(0, $evalNullSec['metrics']['operator_downtime_minutes']);
-        $this->assertEquals('100.00', $evalNullSec['indicators']['PROD-UTL']['score']);
+        $this->assertTrue($evalNullSec['metrics']['downtime_excluded_from_score']);
         $this->assertEquals('100.00', $evalNullSec['indicators']['PROD-TGT']['score']);
+        $this->assertEquals('100.00', $evalNullSec['total_score']);
     }
 
     public function test_regression_same_day_multi_operation_overtime_section_downtime_and_ie_sync_exact_match(): void
@@ -421,7 +422,7 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
 
         $emp = $this->makeEmp('REG009', 'SameDay MultiOp OT', $this->sewSec->id);
 
-        // 480m regular + 120m overtime = 600m; section-level 60m power outage => 540m net available
+        // 480m regular + 120m overtime = 600m actual working minutes (downtime is operational log only, NOT subtracted!)
         $ps->recordWorkingHour($emp, [
             'work_date' => '2026-11-10',
             'scheduled_minutes' => 480,
@@ -437,27 +438,29 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
             'reason' => 'Listrik padam 1 jam',
         ], $this->admin->id);
 
-        // Same day 2 operations: 300*1.0 (300m) + 120*2.0 (240m) = 540 earned SMV = 100.00% Target & Productivity!
+        // Same day 2 operations: 300*1.0 (300m) + 120*2.0 (240m) = 540 earned SMV / 600 actual minutes = 90.00% TGT & PRD!
         $ps->recordProductionOutput($emp, ['production_order_id' => $this->order->id, 'operation_id' => $this->op1->id, 'record_date' => '2026-11-10', 'actual_output' => 300], $this->admin->id);
         $ps->recordProductionOutput($emp, ['production_order_id' => $this->order->id, 'operation_id' => $this->op2->id, 'record_date' => '2026-11-10', 'actual_output' => 120], $this->admin->id);
 
         $prodEval = app(ProductionScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30');
-        $this->assertEquals(540, $prodEval['metrics']['available_working_minutes']);
+        $this->assertEquals(600, $prodEval['metrics']['available_working_minutes']);
         $this->assertEquals('540.00', $prodEval['metrics']['earned_standard_minutes']);
-        $this->assertEquals('540.00', $prodEval['metrics']['target_standard_minutes']);
-        $this->assertEquals('100.00', $prodEval['indicators']['PROD-TGT']['score']);
-        $this->assertEquals('100.00', $prodEval['indicators']['PROD-PRD']['score']);
-        $this->assertEquals('100.00', $prodEval['indicators']['PROD-FLX']['score']);
+        $this->assertEquals('600.00', $prodEval['metrics']['target_standard_minutes']);
+        $this->assertEquals('90.00', $prodEval['indicators']['PROD-TGT']['score']);
+        $this->assertEquals('90.00', $prodEval['indicators']['PROD-PRD']['score']);
+        $this->assertEquals('92.00', $prodEval['total_score']);
 
-        // Sync IE efficiency from Production -> MUST match Production available_minutes (540) and 100.00% exactly!
+        // Sync IE operational efficiency from Production -> MUST match Production actual working minutes (600) and 90.00%!
         $ie->syncEfficiencyFromProduction('2026-11-01', '2026-11-30', $this->admin->id);
+        $eff = EfficiencyRecord::query()->where('employee_id', $emp->id)->firstOrFail();
+        $this->assertEquals('600.0000', (string) $eff->available_minutes);
+        $this->assertEquals('540.0000', (string) $eff->earned_minutes);
+        $this->assertEquals('90.0000', (string) $eff->efficiency_pct);
+
+        // IE scoring relies purely on verified competency (L4 = 100.00), NOT operational efficiency
         $ie->recordSkillAssessment($emp, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L4, 'assessment_date' => '2026-11-10', 'evidence_notes' => 'L4'], null, true, $this->admin->id);
         $ieEval = app(IeScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30');
-
-        $this->assertEquals('540.00', $ieEval['metrics']['available_minutes']);
-        $this->assertEquals('540.00', $ieEval['metrics']['earned_minutes']);
-        $this->assertEquals('100.00', $ieEval['metrics']['raw_efficiency_pct']);
-        $this->assertEquals('100.00', $ieEval['indicators']['IE-EFF']['score']);
+        $this->assertEquals('100.00', $ieEval['total_score']);
     }
 
     public function test_regression_high_precision_rounding_1_over_300_ie_net_delta_and_hse_point_in_time_training(): void
@@ -481,20 +484,19 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
         $this->assertEquals('96.00', $qcEval['indicators']['QC-DEF']['score']);
         $this->assertEquals('96.67', $qcEval['indicators']['QC-RWK']['score']);
 
-        // 2. IE multiple pending assessments on same skill verified in same period MUST compute net delta (+2, not +3!)
+        // 2. IE multiple verified upgrades on same skill resolve strictly to latest verified level at period end (L3 = 75.00), no delta bonus
         $ie->recordSkillAssessment($emp, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L1, 'assessment_date' => '2026-10-01', 'evidence_notes' => 'Oct baseline L1'], null, true, $this->admin->id);
         $p1 = $ie->recordSkillAssessment($emp, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L2, 'assessment_date' => '2026-11-05', 'evidence_notes' => 'Pending L2'], null, false, $this->admin->id);
         $p2 = $ie->recordSkillAssessment($emp, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L3, 'assessment_date' => '2026-11-20', 'evidence_notes' => 'Pending L3'], null, false, $this->admin->id);
-        $ie->verifySkillAssessment($p1, \App\Modules\Ie\Enums\VerificationStatus::VERIFIED, 'Approved L2', $this->admin->id);
-        $ie->verifySkillAssessment($p2, \App\Modules\Ie\Enums\VerificationStatus::VERIFIED, 'Approved L3', $this->admin->id);
-        $ie->recordEfficiency($emp, ['period_date' => '2026-11-10', 'earned_minutes' => '480', 'available_minutes' => '480'], $this->admin->id);
+        $ie->verifySkillAssessment($p1, VerificationStatus::VERIFIED, 'Approved L2', $this->admin->id);
+        $ie->verifySkillAssessment($p2, VerificationStatus::VERIFIED, 'Approved L3', $this->admin->id);
         $ieEval = app(IeScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30');
-        $this->assertEquals(2, $ieEval['metrics']['period_level_delta']);
-        $this->assertEquals('100.00', $ieEval['indicators']['IE-IMP']['score']);
+        $this->assertEquals('75.00', $ieEval['indicators']['IE-SKL']['score']);
+        $this->assertEquals('75.00', $ieEval['total_score']);
 
-        // 3. HSE Training scheduled Nov 10, completed Dec 5 MUST count as NOT completed in Nov 2026 (0.00%) and COMPLETED in Dec 2026 (100.00%)
-        $hse->recordInspection(['employee_id' => $emp->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], [], null, $this->admin->id);
-        $hse->recordInspection(['employee_id' => $emp->id, 'inspection_date' => '2026-12-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], [], null, $this->admin->id);
+        // 3. HSE ignores HRD TrainingRecord (already scored in HRD) and scores purely on 4 verified K3 indicators
+        $hse->recordInspection(['employee_id' => $emp->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], HseService::defaultChecklist(), null, $this->admin->id);
+        $hse->recordInspection(['employee_id' => $emp->id, 'inspection_date' => '2026-12-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], HseService::defaultChecklist(), null, $this->admin->id);
         TrainingRecord::query()->create([
             'employee_id' => $emp->id,
             'training_code' => 'TRN-PIT-01',
@@ -508,8 +510,8 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
 
         $hseNov = app(HseScoringService::class)->evaluate($emp, '2026-11-01', '2026-11-30');
         $hseDec = app(HseScoringService::class)->evaluate($emp, '2026-12-01', '2026-12-31');
-        $this->assertEquals('0.00', $hseNov['indicators']['HSE-TRN']['score']);
-        $this->assertEquals('100.00', $hseDec['indicators']['HSE-TRN']['score']);
+        $this->assertEquals('100.00', $hseNov['total_score']);
+        $this->assertEquals('100.00', $hseDec['total_score']);
     }
 
     public function test_regression_department_kpi_resolution_and_snapshot_immutability_on_recalculation(): void
@@ -531,8 +533,8 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
         app(QcService::class)->recordInspection($emp, ['production_order_id' => $this->order->id, 'operation_id' => $this->op1->id, 'inspection_date' => '2026-11-10', 'inspection_qty' => 200], [], $this->admin->id);
         app(IeService::class)->recordSkillAssessment($emp, $this->skills['SKL-MCH-SNLS'], ['new_level' => SkillLevel::L4, 'assessment_date' => '2026-11-10', 'evidence_notes' => 'L4'], null, true, $this->admin->id);
         app(IeService::class)->recordEfficiency($emp, ['period_date' => '2026-11-10', 'earned_minutes' => '480', 'available_minutes' => '480'], $this->admin->id);
-        app(HseService::class)->recordInspection(['employee_id' => $emp->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], [], null, $this->admin->id);
-        app(FiveSService::class)->recordAudit(['employee_id' => $emp->id, 'audit_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], [], [], null, $this->admin->id);
+        app(HseService::class)->recordInspection(['employee_id' => $emp->id, 'inspection_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], HseService::defaultChecklist(), null, $this->admin->id);
+        app(FiveSService::class)->recordAudit(['employee_id' => $emp->id, 'audit_date' => '2026-11-10', 'attribution_scope' => AttributionScope::INDIVIDUAL], FiveSPillar::allPassedChecklist(), [], null, $this->admin->id);
 
         $period = $engine->createPeriod([
             'code' => 'PER-SNAP-REG',

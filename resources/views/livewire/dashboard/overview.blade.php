@@ -162,7 +162,7 @@
                 </p>
             </div>
             <div class="rounded-lg border {{ $fiveSEmployeesAudited >= $prodEmployeesTotal && $prodEmployeesTotal > 0 ? 'border-emerald-200 bg-emerald-50/50' : 'border-blue-200 bg-blue-50/50' }} px-3 py-2.5">
-                <p class="text-[11px] font-medium text-slate-500">Audit 5S</p>
+                <p class="text-[11px] font-medium text-slate-500">Audit 5R</p>
                 <p class="mt-1 text-xs font-semibold {{ $fiveSEmployeesAudited >= $prodEmployeesTotal && $prodEmployeesTotal > 0 ? 'text-emerald-700' : 'text-blue-700' }} flex items-center gap-1 tabular-nums">
                     <x-lucide-check-circle-2 class="w-3.5 h-3.5" /> {{ $fiveSEmployeesAudited }}/{{ $prodEmployeesTotal }}
                 </p>

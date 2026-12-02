@@ -9,6 +9,7 @@ use App\Modules\FiveS\Models\AuditFinding;
 use App\Modules\FiveS\Models\FiveSAudit;
 use App\Modules\Governance\Services\AuditLogService;
 use App\Modules\Hse\Enums\AttributionScope;
+use App\Modules\Scoring\Services\PeriodLockGuard;
 use Carbon\Carbon;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
@@ -19,11 +20,12 @@ class FiveSService
 {
     public function __construct(
         private readonly AuditLogService $auditLogService,
+        private readonly ?PeriodLockGuard $periodLockGuard = null,
     ) {}
 
     /**
-     * Record a 5S Audit with objective per-pillar checklists (Seiri..Shitsuke) and strict
-     * Individual vs Area-Only attribution guard.
+     * Record a 5S Audit with strict validation of all 5 pillars × 4 checklist criteria (20 items)
+     * and strict Individual vs Area-Only attribution guard.
      *
      * @param  array<string, mixed>  $data
      * @param  array<string, array<string, bool>>  $checklist
@@ -37,6 +39,8 @@ class FiveSService
         ?int $actorId = null,
     ): FiveSAudit {
         $actorId ??= Auth::id();
+        $date = Carbon::parse($data['audit_date'])->toDateString();
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($date, 'audit_date');
 
         $scope = $data['attribution_scope'] instanceof AttributionScope
             ? $data['attribution_scope']
@@ -46,13 +50,49 @@ class FiveSService
         if ($scope === AttributionScope::INDIVIDUAL) {
             if (empty($data['employee_id'])) {
                 throw ValidationException::withMessages([
-                    'employee_id' => 'Karyawan wajib dipilih untuk audit 5S dengan atribusi individu.',
+                    'employee_id' => 'Karyawan wajib dipilih untuk audit 5R dengan atribusi individu.',
                 ]);
             }
-            $employee = Employee::query()->findOrFail((int) $data['employee_id']);
+            $employee = Employee::query()->find((int) $data['employee_id']);
+            if (! $employee) {
+                throw ValidationException::withMessages([
+                    'employee_id' => 'Karyawan tidak ditemukan.',
+                ]);
+            }
+            if (! empty($data['department_id']) && (int) $data['department_id'] !== (int) $employee->department_id) {
+                throw ValidationException::withMessages([
+                    'department_id' => 'Departemen audit 5R tidak sesuai dengan departemen karyawan.',
+                ]);
+            }
+            if (! empty($data['section_id']) && $employee->section_id !== null && (int) $data['section_id'] !== (int) $employee->section_id) {
+                throw ValidationException::withMessages([
+                    'section_id' => 'Section audit 5R tidak sesuai dengan section karyawan.',
+                ]);
+            }
+            if (FiveSAudit::query()
+                ->where('employee_id', $employee->id)
+                ->where('attribution_scope', AttributionScope::INDIVIDUAL->value)
+                ->whereDate('audit_date', $date)
+                ->exists()) {
+                throw ValidationException::withMessages([
+                    'audit_date' => 'Audit 5R individu untuk karyawan ini pada tanggal yang sama sudah tercatat (duplikasi ditolak).',
+                ]);
+            }
+        } elseif (! empty($data['employee_id'])) {
+            throw ValidationException::withMessages([
+                'employee_id' => 'Audit 5R dengan atribusi area_only tidak boleh mengikat employee_id individu.',
+            ]);
         }
 
-        // Compute objective pillar scores strictly from 4 checklist criteria per pillar (bcmath)
+        // Strict P2 validation: ALL 5 pillars & 20 items MUST be explicitly supplied as booleans (never default to true!)
+        $checklistErrors = FiveSPillar::validateChecklistCompleteness($checklist);
+        if ($checklistErrors !== []) {
+            throw ValidationException::withMessages([
+                'checklist' => $checklistErrors,
+            ]);
+        }
+
+        // Compute objective pillar scores strictly from validated 4 checklist criteria per pillar (bcmath)
         $normalizedChecklist = [];
         $pillarScores = [];
         $pillarSum = '0.0000';
@@ -63,9 +103,7 @@ class FiveSService
             $normalizedChecklist[$pillar->value] = [];
 
             foreach ($items as $itemKey) {
-                $val = isset($checklist[$pillar->value]) && array_key_exists($itemKey, $checklist[$pillar->value])
-                    ? (bool) $checklist[$pillar->value][$itemKey]
-                    : true;
+                $val = $checklist[$pillar->value][$itemKey] === true;
                 $normalizedChecklist[$pillar->value][$itemKey] = $val;
                 if ($val) {
                     $passed++;
@@ -79,8 +117,7 @@ class FiveSService
 
         $totalScore = bcadd(bcdiv($pillarSum, '5', 6), '0.005', 2);
 
-        return DB::transaction(function () use ($data, $scope, $employee, $normalizedChecklist, $pillarScores, $totalScore, $findings, $evidenceFile, $actorId): FiveSAudit {
-            $date = Carbon::parse($data['audit_date'])->toDateString();
+        return DB::transaction(function () use ($data, $date, $scope, $employee, $normalizedChecklist, $pillarScores, $totalScore, $findings, $evidenceFile, $actorId): FiveSAudit {
 
             $evidencePath = null;
             $evidenceOriginal = null;
@@ -159,6 +196,14 @@ class FiveSService
         ?int $actorId = null,
     ): AuditFinding {
         $actorId ??= Auth::id();
+        if ($finding->audit) {
+            if ($finding->audit->is_locked) {
+                throw ValidationException::withMessages([
+                    'status' => 'Temuan audit 5S pada periode terkunci tidak dapat diubah langsung; gunakan Correction Request.',
+                ]);
+            }
+            ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($finding->audit->audit_date, 'status');
+        }
 
         return DB::transaction(function () use ($finding, $newStatus, $notes, $actorId): AuditFinding {
             $oldStatus = $finding->status->value;

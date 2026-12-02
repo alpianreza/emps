@@ -3,36 +3,33 @@
 namespace App\Modules\Hse\Services;
 
 use App\Modules\Employee\Models\Employee;
-use App\Modules\Hrd\Enums\TrainingCategory;
-use App\Modules\Hrd\Enums\TrainingCompletionStatus;
-use App\Modules\Hrd\Models\TrainingRecord;
 use App\Modules\Hse\Enums\AttributionScope;
 use App\Modules\Hse\Enums\ViolationStatus;
-use App\Modules\Hse\Enums\ViolationType;
 use App\Modules\Hse\Models\SafetyInspection;
 use App\Modules\Hse\Models\SafetyViolation;
+use App\Modules\Kpi\Enums\AssessmentSource;
 use App\Modules\Kpi\Services\KpiConfigurationService;
+use App\Modules\Kpi\Services\KpiRuntimeConfigResolver;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 
 class HseScoringService
 {
-    private const DEFAULT_WEIGHTS = [
-        'HSE-PPE' => ['name' => 'PPE Compliance (APD)', 'weight' => '30.00'],
-        'HSE-SOP' => ['name' => 'Safety SOP Compliance', 'weight' => '25.00'],
-        'HSE-VIO' => ['name' => 'Safety Violation Record', 'weight' => '20.00'],
-        'HSE-TRN' => ['name' => 'Safety Training', 'weight' => '15.00'],
-        'HSE-HZD' => ['name' => 'Hazard Reporting', 'weight' => '10.00'],
-    ];
-
     public function __construct(
         private readonly KpiConfigurationService $kpiConfigurationService,
+        private readonly ?KpiRuntimeConfigResolver $runtimeConfigResolver = null,
     ) {}
 
     /**
-     * Automatically compute all 5 HSE Assessment indicators using bcmath.
-     * STRICT SECTION 12 RULE: Area-only safety inspections (attribution_scope = 'area_only')
-     * NEVER penalize or automatically apply to individual employees!
+     * Evidence-Based Simplified HSE Scoring (4 verified indicators = 100%):
+     * - HSE-PPE (30%): Penggunaan APD (ppe_worn)
+     * - HSE-SOP (25%): Kepatuhan SOP Keselamatan (safety_sop)
+     * - HSE-CHK (25%): Checklist Keselamatan Kerja 6-Item (average 6-item compliance_score)
+     * - HSE-VIO (20%): Pelanggaran K3 Terverifikasi (max(0, 100 - Σ verified penalty points))
+     *
+     * REMOVED FROM SCORING: Hazard Reporting (HSE-HZD: hazard_reported_count / unreported_hazards)
+     * and duplicate Safety Training (HSE-TRN, already assessed in HRD module).
+     * Area-only inspections NEVER affect individual employees.
      *
      * @return array{
      *   is_complete: bool,
@@ -41,7 +38,9 @@ class HseScoringService
      *   missing_reasons: list<string>,
      *   indicators: array<string, array{code: string, name: string, weight_pct: string, score: ?string, weighted_score: ?string, detail: string}>,
      *   metrics: array<string, mixed>,
-     *   profile_code: ?string
+     *   profile_code: ?string,
+     *   profile_version: ?int,
+     *   executed_formulas: array<string, array<string, mixed>>
      * }
      */
     public function evaluate(
@@ -53,26 +52,61 @@ class HseScoringService
         $end = $periodEnd instanceof CarbonInterface ? $periodEnd->copy()->startOfDay() : Carbon::parse($periodEnd)->startOfDay();
 
         $profile = $this->kpiConfigurationService->resolveProfileForEmployeeAt($employee, $end);
-        $weights = self::DEFAULT_WEIGHTS;
+        $resolver = $this->runtimeConfigResolver ?? new KpiRuntimeConfigResolver;
+        $runtimeConfig = $resolver->resolveForModule($profile, AssessmentSource::HSE, $end);
+
+        if (! $runtimeConfig['is_valid']) {
+            return [
+                'is_complete' => false,
+                'status' => 'INVALID KPI CONFIGURATION',
+                'total_score' => null,
+                'missing_reasons' => [$runtimeConfig['error'] ?? 'Konfigurasi indikator HSE tidak valid.'],
+                'indicators' => [],
+                'metrics' => ['individual_inspections_count' => 0],
+                'profile_code' => $profile?->code,
+                'profile_version' => $profile?->version,
+                'executed_formulas' => [],
+            ];
+        }
+
+        $indicatorDefs = $runtimeConfig['indicators'];
+        $executedFormulas = $resolver->toExecutedFormulaSnapshot($indicatorDefs);
 
         // STRICTLY individual-attributed inspections only!
-        $inspections = SafetyInspection::query()
+        $allInspections = SafetyInspection::query()
             ->where('employee_id', $employee->id)
             ->where('attribution_scope', AttributionScope::INDIVIDUAL->value)
             ->whereDate('inspection_date', '>=', $start->toDateString())
             ->whereDate('inspection_date', '<=', $end->toDateString())
             ->get();
 
+        // Filter strictly to inspections with complete 6-item boolean checklist_results
+        $incompleteInspections = 0;
+        $inspections = $allInspections->filter(static function (SafetyInspection $insp) use (&$incompleteInspections): bool {
+            $errors = HseService::validateChecklistCompleteness($insp->checklist_results);
+            if ($errors !== []) {
+                $incompleteInspections++;
+
+                return false;
+            }
+
+            return true;
+        })->values();
+
         if ($inspections->isEmpty()) {
             $emptyIndicators = [];
-            foreach ($weights as $code => $meta) {
+            $reason = $incompleteInspections > 0
+                ? "Terdapat {$incompleteInspections} inspeksi HSE individu dengan checklist tidak lengkap (<6 item boolean valid)."
+                : 'Catatan inspeksi HSE individu (safety_inspections) pada periode ini belum tersedia.';
+
+            foreach ($indicatorDefs as $code => $meta) {
                 $emptyIndicators[$code] = [
                     'code' => $code,
                     'name' => $meta['name'],
-                    'weight_pct' => $meta['weight'],
+                    'weight_pct' => $meta['weight_pct'],
                     'score' => null,
                     'weighted_score' => null,
-                    'detail' => 'Belum ada inspeksi HSE beratribusi individu pada periode ini.',
+                    'detail' => $reason,
                 ];
             }
 
@@ -80,17 +114,36 @@ class HseScoringService
                 'is_complete' => false,
                 'status' => 'PENDING ASSESSMENT',
                 'total_score' => null,
-                'missing_reasons' => ['Catatan inspeksi HSE individu (safety_inspections) pada periode ini belum tersedia.'],
+                'missing_reasons' => [$reason],
                 'indicators' => $emptyIndicators,
-                'metrics' => ['individual_inspections_count' => 0],
+                'metrics' => [
+                    'individual_inspections_count' => 0,
+                    'incomplete_inspections_excluded' => $incompleteInspections,
+                ],
                 'profile_code' => $profile?->code,
+                'profile_version' => $profile?->version,
+                'executed_formulas' => $executedFormulas,
             ];
         }
 
         $inspCount = $inspections->count();
-        $ppeCompliantCount = $inspections->where('ppe_compliant', true)->count();
-        $sopCompliantCount = $inspections->where('safety_sop_compliant', true)->count();
-        $hazardReportedTotal = (int) $inspections->sum('hazard_reported_count');
+        // Read strictly from stored 6-item checklist_results
+        $ppeCompliantCount = $inspections->filter(static fn (SafetyInspection $i): bool => ($i->checklist_results['ppe_worn'] ?? false) === true && (bool) $i->ppe_compliant)->count();
+        $sopCompliantCount = $inspections->filter(static fn (SafetyInspection $i): bool => ($i->checklist_results['safety_sop'] ?? false) === true && (bool) $i->safety_sop_compliant)->count();
+
+        $checklistComplianceSum = '0.0000';
+        foreach ($inspections as $insp) {
+            $passedItems = 0;
+            foreach (array_keys(HseService::STANDARD_CHECKLIST) as $chkKey) {
+                if (($insp->checklist_results[$chkKey] ?? false) === true) {
+                    $passedItems++;
+                }
+            }
+            $inspChecklistScore = bcdiv(bcmul((string) $passedItems, '100', 6), (string) count(HseService::STANDARD_CHECKLIST), 4);
+            $checklistComplianceSum = bcadd($checklistComplianceSum, $inspChecklistScore, 4);
+        }
+        $checklistScoreRaw = bcdiv($checklistComplianceSum, (string) $inspCount, 4);
+        $checklistComplianceAvg = $this->round2($checklistScoreRaw);
 
         // Verified safety violations only (dismissed or unverified reported violations incur 0 penalty)
         $verifiedViolations = SafetyViolation::query()
@@ -101,59 +154,42 @@ class HseScoringService
             ->get();
 
         $totalViolationPenalty = '0.0000';
-        $unreportedHazardCount = 0;
         foreach ($verifiedViolations as $vio) {
             $totalViolationPenalty = bcadd($totalViolationPenalty, (string) $vio->penalty_points, 4);
-            if ($vio->violation_type === ViolationType::HAZARD_UNREPORTED) {
-                $unreportedHazardCount++;
-            }
         }
 
-        // Mandatory HSE Trainings from Phase 3 training_records
-        $hseTrainings = TrainingRecord::query()
-            ->where('employee_id', $employee->id)
-            ->where('category', TrainingCategory::HSE->value)
-            ->where('is_mandatory', true)
-            ->whereDate('scheduled_date', '<=', $end->toDateString())
-            ->get();
-
-        $assignedHseTrainings = $hseTrainings->where('completion_status', '!=', TrainingCompletionStatus::EXCUSED)->count();
-        // Point-in-time protection: only count training as completed in this period if completed_date <= $end
-        $completedHseTrainings = $hseTrainings->filter(static function (TrainingRecord $t) use ($end): bool {
-            if ($t->completion_status !== TrainingCompletionStatus::COMPLETED) {
-                return false;
-            }
-
-            return $t->completed_date === null || $t->completed_date->copy()->startOfDay()->lte($end);
-        })->count();
-
-        // 1. PPE Compliance (30%)
+        // 1. Penggunaan APD (30%)
         $ppeScore = $this->percentage((string) $ppeCompliantCount, (string) $inspCount);
 
-        // 2. Safety SOP (25%)
+        // 2. Kepatuhan SOP Keselamatan (25%)
         $sopScore = $this->percentage((string) $sopCompliantCount, (string) $inspCount);
 
-        // 3. Safety Violation (20%): max(0, 100 - Σ verified penalty points)
-        $violationScore = $this->clampScore(bcsub('100.0000', $totalViolationPenalty, 4));
+        // 3. Checklist Keselamatan Kerja 6-Item (25%)
+        $checklistScore = $this->clampScore(
+            $checklistScoreRaw,
+            $indicatorDefs['HSE-CHK']['min_score'],
+            $indicatorDefs['HSE-CHK']['max_score']
+        );
 
-        // 4. Safety Training (15%)
-        $trainingScore = $assignedHseTrainings > 0
-            ? $this->percentage((string) $completedHseTrainings, (string) $assignedHseTrainings)
-            : '100.00';
-
-        // 5. Hazard Reporting (10%): Base 80 + 10*reported - 25*unreported_violations, clamped 0..100
-        $hazardBonus = bcmul((string) $hazardReportedTotal, '10.0000', 4);
-        $hazardPenalty = bcmul((string) $unreportedHazardCount, '25.0000', 4);
-        $hazardScore = $this->clampScore(bcsub(bcadd('80.0000', $hazardBonus, 4), $hazardPenalty, 4));
+        // 4. Pelanggaran K3 Terverifikasi (20%): max(0, 100 - Σ verified penalty points)
+        $violationScore = $this->clampScore(
+            bcsub('100.0000', $totalViolationPenalty, 4),
+            $indicatorDefs['HSE-VIO']['min_score'],
+            $indicatorDefs['HSE-VIO']['max_score']
+        );
 
         $scoresMap = [
             'HSE-PPE' => [
-                'score' => $ppeScore,
+                'score' => $this->clampScore($ppeScore, $indicatorDefs['HSE-PPE']['min_score'], $indicatorDefs['HSE-PPE']['max_score']),
                 'detail' => "{$ppeCompliantCount} / {$inspCount} inspeksi individu patuh APD lengkap",
             ],
             'HSE-SOP' => [
-                'score' => $sopScore,
-                'detail' => "{$sopCompliantCount} / {$inspCount} inspeksi individu patuh Safety SOP",
+                'score' => $this->clampScore($sopScore, $indicatorDefs['HSE-SOP']['min_score'], $indicatorDefs['HSE-SOP']['max_score']),
+                'detail' => "{$sopCompliantCount} / {$inspCount} inspeksi individu patuh SOP Keselamatan",
+            ],
+            'HSE-CHK' => [
+                'score' => $checklistScore,
+                'detail' => "Rata-rata kepatuhan 6 item checklist keselamatan kerja ({$checklistComplianceAvg}%) dari {$inspCount} inspeksi",
             ],
             'HSE-VIO' => [
                 'score' => $violationScore,
@@ -161,24 +197,14 @@ class HseScoringService
                     ? 'Nihil pelanggaran K3 terverifikasi pada periode berjalan'
                     : "{$verifiedViolations->count()} pelanggaran K3 terverifikasi (Total penalti -{$this->round2($totalViolationPenalty)})",
             ],
-            'HSE-TRN' => [
-                'score' => $trainingScore,
-                'detail' => $assignedHseTrainings > 0
-                    ? "{$completedHseTrainings} / {$assignedHseTrainings} pelatihan wajib K3/HSE selesai"
-                    : 'Tidak ada jadwal pelatihan wajib HSE tertunda (100.00%)',
-            ],
-            'HSE-HZD' => [
-                'score' => $hazardScore,
-                'detail' => "{$hazardReportedTotal} laporan bahaya proaktif · {$unreportedHazardCount} kasus bahaya tidak dilaporkan",
-            ],
         ];
 
         $indicatorResults = [];
         $weightedSum = '0.0000';
 
-        foreach ($weights as $code => $meta) {
+        foreach ($indicatorDefs as $code => $meta) {
             $rawScore = $scoresMap[$code]['score'];
-            $wPct = $meta['weight'];
+            $wPct = $meta['weight_pct'];
             $contribution = bcdiv(bcmul($rawScore, $wPct, 4), '100', 4);
             $weightedSum = bcadd($weightedSum, $contribution, 4);
 
@@ -200,15 +226,17 @@ class HseScoringService
             'indicators' => $indicatorResults,
             'metrics' => [
                 'individual_inspections_count' => $inspCount,
+                'incomplete_inspections_excluded' => $incompleteInspections,
                 'ppe_compliant_count' => $ppeCompliantCount,
                 'sop_compliant_count' => $sopCompliantCount,
+                'checklist_compliance_avg' => $checklistComplianceAvg,
                 'verified_violations_count' => $verifiedViolations->count(),
                 'total_violation_penalty' => $this->round2($totalViolationPenalty),
-                'hazard_reported_count' => $hazardReportedTotal,
-                'hse_trainings_assigned' => $assignedHseTrainings,
-                'hse_trainings_completed' => $completedHseTrainings,
+                'hazard_reporting_excluded_from_score' => true,
             ],
             'profile_code' => $profile?->code,
+            'profile_version' => $profile?->version,
+            'executed_formulas' => $executedFormulas,
         ];
     }
 
@@ -221,13 +249,13 @@ class HseScoringService
         return $this->round2(bcdiv(bcmul($numerator, '100', 6), $denominator, 6));
     }
 
-    private function clampScore(string $value): string
+    private function clampScore(string $value, string $min = '0.0000', string $max = '100.0000'): string
     {
-        if (bccomp($value, '0.0000', 4) < 0) {
-            return '0.0000';
+        if (bccomp($value, $min, 4) < 0) {
+            return $min;
         }
-        if (bccomp($value, '100.0000', 4) > 0) {
-            return '100.0000';
+        if (bccomp($value, $max, 4) > 0) {
+            return $max;
         }
 
         return $value;

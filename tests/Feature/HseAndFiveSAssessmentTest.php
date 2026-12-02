@@ -168,13 +168,13 @@ class HseAndFiveSAssessmentTest extends TestCase
             'ppe_compliant' => true,
             'safety_sop_compliant' => true,
             'hazard_reported_count' => 2,
-        ], [], null, $this->hseOfficer->id);
+        ], HseService::defaultChecklist(true, true), null, $this->hseOfficer->id);
 
         $fiveSService->recordAudit([
             'employee_id' => $op->id,
             'audit_date' => '2026-11-10',
             'attribution_scope' => AttributionScope::INDIVIDUAL,
-        ], [], [], null, $this->fiveSAuditor->id);
+        ], FiveSPillar::allPassedChecklist(), [], null, $this->fiveSAuditor->id);
 
         $hseComplete = app(HseScoringService::class)->evaluate($op, '2026-11-01', '2026-11-30');
         $fiveSComplete = app(FiveSScoringService::class)->evaluate($op, '2026-11-01', '2026-11-30');
@@ -200,7 +200,7 @@ class HseAndFiveSAssessmentTest extends TestCase
             'ppe_compliant' => true,
             'safety_sop_compliant' => true,
             'hazard_reported_count' => 1,
-        ], [], null, $this->hseOfficer->id);
+        ], HseService::defaultChecklist(true, true), null, $this->hseOfficer->id);
 
         $hseService->recordInspection([
             'employee_id' => $op->id,
@@ -209,7 +209,7 @@ class HseAndFiveSAssessmentTest extends TestCase
             'ppe_compliant' => false,
             'safety_sop_compliant' => true,
             'hazard_reported_count' => 0,
-        ], [], null, $this->hseOfficer->id);
+        ], HseService::defaultChecklist(false, true), null, $this->hseOfficer->id);
 
         // 1 completed + 1 assigned mandatory HSE training = 50.00%
         TrainingRecord::query()->create([
@@ -253,18 +253,20 @@ class HseAndFiveSAssessmentTest extends TestCase
         $before = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
         $this->assertEquals('50.00', $before['indicators']['HSE-PPE']['score']);
         $this->assertEquals('100.00', $before['indicators']['HSE-SOP']['score']);
+        // 2 inspections: Insp1 = 6/6 (100.00%), Insp2 = 5/6 (83.33%) -> avg HSE-CHK = 91.67
+        $this->assertEquals('91.67', $before['indicators']['HSE-CHK']['score']);
         $this->assertEquals('75.00', $before['indicators']['HSE-VIO']['score']);
-        $this->assertEquals('50.00', $before['indicators']['HSE-TRN']['score']);
-        $this->assertEquals('90.00', $before['indicators']['HSE-HZD']['score']);
-        // 15.00 + 25.00 + 15.00 + 7.50 + 9.00 = 71.50
-        $this->assertEquals('71.50', $before['total_score']);
+        $this->assertArrayNotHasKey('HSE-TRN', $before['indicators']);
+        $this->assertArrayNotHasKey('HSE-HZD', $before['indicators']);
+        // 15.00 + 25.00 + 22.9175 + 15.00 = 77.92
+        $this->assertEquals('77.92', $before['total_score']);
 
-        // Dismiss verified violation -> score automatically recovers by +5.00 to 76.50
+        // Dismiss verified violation -> score automatically recovers by +5.00 to 82.92
         $hseService->reviewViolation($verifiedVio, ViolationStatus::DISMISSED, 'Ternyata pelindung jarum sedang dilepas mekanik saat perbaikan.', $this->hseOfficer->id);
 
         $after = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
         $this->assertEquals('100.00', $after['indicators']['HSE-VIO']['score']);
-        $this->assertEquals('76.50', $after['total_score']);
+        $this->assertEquals('82.92', $after['total_score']);
         $this->assertDatabaseHas('audit_logs', ['action' => 'hse_violation_dismissed']);
     }
 
@@ -302,13 +304,14 @@ class HseAndFiveSAssessmentTest extends TestCase
 
         $eval = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
         $this->assertTrue($eval['is_complete']);
-        $this->assertEquals('100.00', $eval['indicators']['5S-SEIRI']['score']);
-        $this->assertEquals('75.00', $eval['indicators']['5S-SEITON']['score']);
-        $this->assertEquals('50.00', $eval['indicators']['5S-SEISO']['score']);
-        $this->assertEquals('100.00', $eval['indicators']['5S-SEIKETSU']['score']);
-        $this->assertEquals('75.00', $eval['indicators']['5S-SHITSUKE']['score']);
+        $this->assertEquals('100.00', $eval['indicators']['5R-RINGKAS']['score']);
+        $this->assertEquals('75.00', $eval['indicators']['5R-RAPI']['score']);
+        $this->assertEquals('50.00', $eval['indicators']['5R-RESIK']['score']);
+        $this->assertEquals('100.00', $eval['indicators']['5R-RAWAT']['score']);
+        $this->assertEquals('75.00', $eval['indicators']['5R-RAJIN']['score']);
         $this->assertEquals('80.00', $eval['total_score']);
         $this->assertEquals(1, $eval['metrics']['open_findings_count']);
+        $this->assertTrue($eval['metrics']['findings_penalty_excluded_from_score']);
 
         $finding = $audit->findings->firstOrFail();
         $fiveSService->updateFindingStatus($finding, FindingStatus::CLOSED, 'Sudah dibersihkan dan diverifikasi auditor.', $this->fiveSAuditor->id);
@@ -327,7 +330,7 @@ class HseAndFiveSAssessmentTest extends TestCase
             'employee_id' => $op->id,
             'inspection_date' => '2026-11-08',
             'attribution_scope' => AttributionScope::INDIVIDUAL,
-        ], [], null, $this->hseOfficer->id);
+        ], HseService::defaultChecklist(), null, $this->hseOfficer->id);
 
         $vio = app(HseService::class)->recordViolation($op, [
             'violation_date' => '2026-11-08',
@@ -340,7 +343,7 @@ class HseAndFiveSAssessmentTest extends TestCase
             'employee_id' => $op->id,
             'audit_date' => '2026-11-08',
             'attribution_scope' => AttributionScope::INDIVIDUAL,
-        ], [], [[
+        ], FiveSPillar::allPassedChecklist(), [[
             'pillar' => FiveSPillar::SEIRI,
             'finding_description' => 'Tes immutability temuan.',
             'corrective_action' => 'Rapikan segera.',

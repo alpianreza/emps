@@ -2,9 +2,9 @@
     <!-- Header -->
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-            <h1 class="text-2xl font-semibold tracking-tight text-slate-900">IE &amp; Skill Matrix (Kompetensi L0–L4 &amp; Efisiensi SMV)</h1>
+            <h1 class="text-2xl font-semibold tracking-tight text-slate-900">IE &amp; Skill Matrix (Evaluasi Kompetensi L0–L4)</h1>
             <p class="mt-1 text-sm text-slate-500">
-                Kalkulasi otomatis 6 indikator Industrial Engineering dengan histori level skill immutable, bukti asesmen, dan verifikasi IE.
+                Kalkulasi otomatis 3 indikator kompetensi berkala (Standar Kompetensi 40%, Penguasaan Mesin 30%, Penguasaan Operasi 30%) berbasis bukti asesmen terverifikasi IE.
             </p>
         </div>
 
@@ -19,7 +19,7 @@
         <div class="bg-white rounded-xl border border-slate-200 p-4">
             <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Rata-rata Skor IE ({{ $selectedMonth }})</p>
             <p class="mt-2 text-3xl font-semibold text-slate-900 tabular-nums">{{ $avgIeScore !== null ? $avgIeScore : '—' }}</p>
-            <p class="mt-1 text-xs text-slate-500">Otomatis dari 6 indikator · Skala L0–L4 &amp; SMV</p>
+            <p class="mt-1 text-xs text-slate-500">Otomatis dari 3 indikator kompetensi berkala L0–L4</p>
         </div>
 
         <div class="bg-white rounded-xl border border-slate-200 p-4">
@@ -120,11 +120,11 @@
         @endif
     </div>
 
-    <!-- TAB 1: Automated 6-Indicator IE Scores -->
+    <!-- TAB 1: Automated 3-Indicator Evidence-Based IE Competency Scores -->
     @if ($activeTab === 'scores')
         <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
             <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between text-xs text-slate-500">
-                <span>Bobot IE: Skill Matrix 25% · Efficiency 25% · Multi-Skill 15% · Machine 15% · Operation 10% · Improvement 10%</span>
+                <span>Bobot IE: Standar Kompetensi (L0–L4) 40% · Penguasaan Mesin 30% · Penguasaan Operasi 30%</span>
                 <span class="font-mono font-medium text-slate-700">{{ $selectedMonth }}</span>
             </div>
             <div class="overflow-x-auto">
@@ -132,12 +132,9 @@
                     <thead class="bg-slate-50">
                         <tr>
                             <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Operator / Departemen</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Skill Matrix 25%">SKL</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Efficiency SMV 25%">EFF</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Multi Skill 15%">MSK</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Machine Competency 15%">MCH</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Operation Competency 10%">OPR</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Skill Improvement 10%">IMP</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Standar Kompetensi 40%">SKL (40%)</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Penguasaan Mesin 30%">MCH (30%)</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Penguasaan Operasi 30%">OPR (30%)</th>
                             <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-700">Skor IE</th>
                             <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Rincian</th>
                         </tr>
@@ -162,9 +159,9 @@
                                     </p>
                                 </td>
 
-                                @foreach (['IE-SKL', 'IE-EFF', 'IE-MSK', 'IE-MCH', 'IE-OPR', 'IE-IMP'] as $code)
+                                @foreach (['IE-SKL', 'IE-MCH', 'IE-OPR'] as $code)
                                     <td class="px-2 py-2.5 text-right font-mono tabular-nums text-slate-700">
-                                        {{ $ind[$code]['score'] !== null ? number_format((float) $ind[$code]['score'], 1) : '—' }}
+                                        {{ isset($ind[$code]) && $ind[$code]['score'] !== null ? number_format((float) $ind[$code]['score'], 1) : '—' }}
                                     </td>
                                 @endforeach
 
@@ -189,7 +186,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="9" class="px-4 py-10 text-center text-sm text-slate-500">Tidak ada operator cocok.</td>
+                                <td colspan="6" class="px-4 py-10 text-center text-sm text-slate-500">Tidak ada operator cocok.</td>
                             </tr>
                         @endforelse
                     </tbody>

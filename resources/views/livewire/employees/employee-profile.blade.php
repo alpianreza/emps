@@ -723,7 +723,7 @@
                     <!-- Section 11: HSE & 5S Compliance -->
                     <div class="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
                         <div class="pb-3 border-b border-slate-100">
-                            <h3 class="text-sm font-semibold text-slate-900">Kepatuhan K3 (HSE) &amp; 5 Pilar Audit 5S</h3>
+                            <h3 class="text-sm font-semibold text-slate-900">Kepatuhan K3 (HSE) &amp; 5 Pilar Audit 5R</h3>
                             <p class="text-xs text-slate-500">Hanya atribusi individu yang memengaruhi skor karyawan</p>
                         </div>
 
@@ -736,23 +736,23 @@
                             <div class="rounded-lg bg-slate-50 border border-slate-200 p-3">
                                 <p class="text-[11px] text-slate-500">Pelanggaran K3</p>
                                 <p class="mt-1 text-base font-semibold font-mono {{ $hseFiveSSummary['violations']->isEmpty() ? 'text-emerald-700' : 'text-red-700' }} tabular-nums">{{ $hseFiveSSummary['violations']->count() }}</p>
-                                <p class="text-[10px] text-slate-500">Lapor Bahaya: {{ $hseFiveSSummary['hazard_reports_count'] }}</p>
+                                <p class="text-[10px] text-slate-500">Hanya pelanggaran terverifikasi</p>
                             </div>
                             <div class="rounded-lg bg-slate-50 border border-slate-200 p-3">
-                                <p class="text-[11px] text-slate-500">Audit 5S Individu</p>
+                                <p class="text-[11px] text-slate-500">Audit 5R Individu</p>
                                 <p class="mt-1 text-base font-semibold font-mono text-slate-900 tabular-nums">{{ $hseFiveSSummary['five_s_audits_count'] }}</p>
-                                <p class="text-[10px] text-slate-500">Skor: {{ $hseFiveSSummary['five_s_pillars']['Total 5S'] ?? '—' }}</p>
+                                <p class="text-[10px] text-slate-500">Skor: {{ $hseFiveSSummary['five_s_pillars']['Total 5R'] ?? '—' }}</p>
                             </div>
                         </div>
 
                         @if ($hseFiveSSummary['five_s_pillars'])
                             <div class="space-y-1.5">
-                                <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Rincian 5 Pilar 5S</p>
+                                <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Rincian 5 Pilar 5R</p>
                                 <div class="grid grid-cols-5 gap-2 text-center">
-                                    @foreach (['Seiri (Ringkas)', 'Seiton (Rapi)', 'Seiso (Resik)', 'Seiketsu (Rawat)', 'Shitsuke (Rajin)'] as $pillar)
+                                    @foreach (['Ringkas (Seiri)', 'Rapi (Seiton)', 'Resik (Seiso)', 'Rawat (Seiketsu)', 'Rajin (Shitsuke)'] as $pillar)
                                         <div class="rounded-lg border border-slate-200 bg-slate-50/70 p-2">
                                             <p class="text-[10px] text-slate-500 truncate">{{ explode(' ', $pillar)[0] }}</p>
-                                            <p class="mt-0.5 text-xs font-mono font-semibold text-slate-900">{{ $hseFiveSSummary['five_s_pillars'][$pillar] }}</p>
+                                            <p class="mt-0.5 text-xs font-mono font-semibold text-slate-900">{{ $hseFiveSSummary['five_s_pillars'][$pillar] ?? '—' }}</p>
                                         </div>
                                     @endforeach
                                 </div>

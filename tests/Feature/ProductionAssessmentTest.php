@@ -197,12 +197,17 @@ class ProductionAssessmentTest extends TestCase
 
         $eval = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
 
-        $this->assertEquals(360, $eval['metrics']['available_working_minutes']);
-        $this->assertEquals(120, $eval['metrics']['non_operator_downtime_minutes']);
-        $this->assertEquals(0, $eval['metrics']['operator_downtime_minutes']);
-        $this->assertEquals('100.00', $eval['indicators']['PROD-TGT']['score']);
-        $this->assertEquals('100.00', $eval['indicators']['PROD-PRD']['score']);
-        $this->assertEquals('100.00', $eval['indicators']['PROD-UTL']['score']);
+        // Simplified evidence-based Production: downtime is recorded in DB for operational logs ONLY, NOT subtracted from score!
+        // 90 pcs × 4.00 SMV = 360 earned / 480 actual working minutes = 75.00% (TGT 45%, PRD 35%), RWK 100% (20%) => 80.00
+        $this->assertEquals(480, $eval['metrics']['available_working_minutes']);
+        $this->assertEquals('360.00', $eval['metrics']['earned_standard_minutes']);
+        $this->assertEquals('75.00', $eval['indicators']['PROD-TGT']['score']);
+        $this->assertEquals('75.00', $eval['indicators']['PROD-PRD']['score']);
+        $this->assertEquals('100.00', $eval['indicators']['PROD-RWK']['score']);
+        $this->assertEquals('80.00', $eval['total_score']);
+        $this->assertTrue($eval['metrics']['downtime_excluded_from_score']);
+        $this->assertArrayNotHasKey('PROD-UTL', $eval['indicators']);
+        $this->assertDatabaseHas('downtime_records', ['employee_id' => $op->id, 'downtime_minutes' => 120]);
     }
 
     public function test_operator_downtime_rework_sop_and_multi_op_flexibility_bcmath_precision(): void
@@ -212,7 +217,7 @@ class ProductionAssessmentTest extends TestCase
 
         $op = $this->makeOperator('YHS90005', '3215049000000005', 'Operator Multi Op');
 
-        // 48 minutes operator-caused idle across 2 working days (960 available min -> 912 active = 95.00% UTL)
+        // 48 minutes operator downtime logged in DB (operational history only — 0% effect on score!)
         $prodService->recordDowntime([
             'employee_id' => $op->id,
             'section_id' => $op->section_id,
@@ -223,7 +228,7 @@ class ProductionAssessmentTest extends TestCase
             'reason' => 'Idle tanpa alasan operasional',
         ], $this->prodAdmin->id);
 
-        // Day 1: Simple op (960 pcs, 20 rework)
+        // Day 1: Simple op (960 pcs * 0.50 SMV = 480m earned, 20 rework)
         $prodService->recordProductionOutput($op, [
             'production_order_id' => $this->order->id,
             'operation_id' => $this->simpleOp->id,
@@ -234,7 +239,7 @@ class ProductionAssessmentTest extends TestCase
             'order_completed_on_time' => true,
         ], $this->prodAdmin->id);
 
-        // Day 2: Complex op (120 pcs, 7 rework, SOP false) -> 2 distinct operations = 100.00% Flexibility!
+        // Day 2: Complex op (120 pcs * 4.00 SMV = 480m earned, 7 rework)
         $prodService->recordProductionOutput($op, [
             'production_order_id' => $this->order->id,
             'operation_id' => $this->complexOp->id,
@@ -247,14 +252,15 @@ class ProductionAssessmentTest extends TestCase
 
         $eval = $scorer->evaluate($op, '2026-11-01', '2026-11-30');
 
-        // UTL: (960 - 48) / 960 = 95.00
-        $this->assertEquals('95.00', $eval['indicators']['PROD-UTL']['score']);
-        // RWK: 27 / 1080 = 2.50% * 8 = 20 penalty => 80.00
+        // TGT & PRD: 960m / 960m = 100.00; RWK: 27 / 1080 = 2.50% * 8 = 20 penalty => 80.00
+        // Total = 100*0.45 + 100*0.35 + 80*0.20 = 96.00 (downtime, SOP flag, flexibility excluded from score!)
+        $this->assertEquals('100.00', $eval['indicators']['PROD-TGT']['score']);
+        $this->assertEquals('100.00', $eval['indicators']['PROD-PRD']['score']);
         $this->assertEquals('80.00', $eval['indicators']['PROD-RWK']['score']);
-        // SOP: 1 / 2 = 50.00
-        $this->assertEquals('50.00', $eval['indicators']['PROD-SOP']['score']);
-        // FLX: 2 / 2 = 100.00
-        $this->assertEquals('100.00', $eval['indicators']['PROD-FLX']['score']);
+        $this->assertEquals('96.00', $eval['total_score']);
+        $this->assertArrayNotHasKey('PROD-UTL', $eval['indicators']);
+        $this->assertArrayNotHasKey('PROD-SOP', $eval['indicators']);
+        $this->assertArrayNotHasKey('PROD-FLX', $eval['indicators']);
     }
 
     public function test_production_immutability_and_rbac_livewire_center(): void

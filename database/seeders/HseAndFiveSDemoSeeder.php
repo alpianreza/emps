@@ -105,7 +105,7 @@ class HseAndFiveSDemoSeeder extends Seeder
                         'hazard_reported_count' => $row[4],
                         'findings' => $row[5],
                         'status' => InspectionStatus::CLOSED,
-                    ], [], null, $hseOfficer->id);
+                    ], HseService::defaultChecklist($row[2], $row[3]), null, $hseOfficer->id);
                 }
             }
 

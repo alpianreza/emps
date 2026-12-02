@@ -237,7 +237,7 @@
 
                                     @if (! empty($yr['source_breakdown']))
                                         <div class="grid grid-cols-3 sm:grid-cols-6 gap-1.5 pt-1 text-[11px] font-mono">
-                                            @foreach (['hrd' => 'HRD', 'production' => 'PROD', 'qc' => 'QC', 'ie' => 'IE', 'hse' => 'HSE', 'five_s' => '5S'] as $sk => $sl)
+                                            @foreach (['hrd' => 'HRD', 'production' => 'PROD', 'qc' => 'QC', 'ie' => 'IE', 'hse' => 'HSE', 'five_s' => '5R'] as $sk => $sl)
                                                 <div class="rounded bg-slate-50 px-2 py-1 text-center">
                                                     <span class="block text-[9px] text-slate-400">{{ $sl }}</span>
                                                     <span class="font-semibold text-slate-800">{{ $yr['source_breakdown'][$sk] ?? '—' }}</span>

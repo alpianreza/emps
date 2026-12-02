@@ -81,7 +81,7 @@
                     <h2 class="text-sm font-semibold text-slate-900">Dossier Kinerja &amp; Kelayakan Individu Karyawan (PDF)</h2>
                 </div>
                 <p class="text-xs text-slate-500">
-                    Dokumen lengkap 14 bagian: Biodata, Histori Mutasi Immutable, Skor 6 Sumber, Snapshot SHA-256, Skill Matrix IE (L0–L4), QC, HSE/5S, Disiplin, Tren Multi-Tahun, Peringkat Sejawat &amp; Gerbang 6 Kriteria PKWTT.
+                    Dokumen lengkap 14 bagian: Biodata, Histori Mutasi Immutable, Skor 6 Sumber, Snapshot SHA-256, Skill Matrix IE (L0–L4), QC, HSE/5R, Disiplin, Tren Multi-Tahun, Peringkat Sejawat &amp; Gerbang 6 Kriteria PKWTT.
                 </p>
             </div>
             <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
@@ -114,7 +114,7 @@
                 </div>
                 <h3 class="text-sm font-semibold text-slate-900">Ringkasan Skor Penilaian Periode</h3>
                 <p class="text-xs text-slate-500">
-                    Rekap seluruh karyawan beserta nilai 6 sumber (HRD, Produksi, QC, IE, HSE, 5S), Final Score otomatis, status kelengkapan, sumber kurang, dan referensi Snapshot SHA-256.
+                    Rekap seluruh karyawan beserta nilai 6 sumber (HRD, Produksi, QC, IE, HSE, 5R), Final Score otomatis, status kelengkapan, sumber kurang, dan referensi Snapshot SHA-256.
                 </p>
             </div>
             <div class="flex items-center gap-2 pt-3 border-t border-slate-100">
@@ -283,11 +283,11 @@
             <div class="space-y-2">
                 <div class="flex items-center justify-between gap-2">
                     <span class="inline-flex rounded bg-slate-100 px-2 py-0.5 text-[10px] font-mono font-semibold text-slate-700 ring-1 ring-inset ring-slate-300">RPT-09 · EXCEL</span>
-                    <span class="text-[11px] font-mono text-slate-400">Sumber: IE, HSE &amp; 5S</span>
+                    <span class="text-[11px] font-mono text-slate-400">Sumber: IE, HSE &amp; 5R</span>
                 </div>
-                <h3 class="text-sm font-semibold text-slate-900">Laporan Matriks Keahlian IE (L0–L4) &amp; Kepatuhan HSE/5S</h3>
+                <h3 class="text-sm font-semibold text-slate-900">Laporan Matriks Keahlian IE (L0–L4) &amp; Kepatuhan HSE/5R</h3>
                 <p class="text-xs text-slate-500">
-                    Ringkasan kompetensi terverifikasi IE (L0–L4), inspeksi APD individu, pelanggaran K3 terverifikasi, serta rata-rata skor Audit 5S 5 pilar.
+                    Ringkasan kompetensi terverifikasi IE (L0–L4), inspeksi APD individu, pelanggaran K3 terverifikasi, serta rata-rata skor Audit 5R 5 pilar.
                 </p>
             </div>
             <div class="flex items-center gap-2 pt-3 border-t border-slate-100">

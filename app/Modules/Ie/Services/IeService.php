@@ -13,10 +13,10 @@ use App\Modules\Ie\Models\EmployeeSkill;
 use App\Modules\Ie\Models\SkillAssessment;
 use App\Modules\Ie\Models\SkillCategory;
 use App\Modules\Ie\Models\SmvStandard;
-use App\Modules\Production\Models\DowntimeRecord;
 use App\Modules\Production\Models\ProductionOperation;
 use App\Modules\Production\Models\ProductionRecord;
 use App\Modules\Production\Models\WorkingHour;
+use App\Modules\Scoring\Services\PeriodLockGuard;
 use Carbon\Carbon;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
@@ -27,6 +27,7 @@ class IeService
 {
     public function __construct(
         private readonly AuditLogService $auditLogService,
+        private readonly ?PeriodLockGuard $periodLockGuard = null,
     ) {}
 
     /**
@@ -162,8 +163,25 @@ class IeService
             ? $data['new_level']
             : SkillLevel::from((int) $data['new_level']);
 
-        return DB::transaction(function () use ($employee, $skillCategory, $data, $evidenceFile, $evidenceNotes, $newLevel, $autoVerify, $actorId): SkillAssessment {
-            $assessmentDate = Carbon::parse($data['assessment_date'])->toDateString();
+        $assessmentDate = Carbon::parse($data['assessment_date'])->toDateString();
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($assessmentDate, 'assessment_date');
+
+        // Anti-manipulation & duplicate guard: reject identical skill assessment on same date & target level
+        $duplicateExists = SkillAssessment::query()
+            ->where('employee_id', $employee->id)
+            ->where('skill_category_id', $skillCategory->id)
+            ->whereDate('assessment_date', $assessmentDate)
+            ->where('new_level', $newLevel->value)
+            ->whereIn('verification_status', [VerificationStatus::PENDING->value, VerificationStatus::VERIFIED->value])
+            ->exists();
+
+        if ($duplicateExists) {
+            throw ValidationException::withMessages([
+                'assessment_date' => 'Asesmen skill duplikat untuk karyawan, kompetensi, tanggal, dan level yang sama sudah tercatat.',
+            ]);
+        }
+
+        return DB::transaction(function () use ($employee, $skillCategory, $data, $assessmentDate, $evidenceFile, $evidenceNotes, $newLevel, $autoVerify, $actorId): SkillAssessment {
 
             // Determine previous verified level automatically from existing EmployeeSkill (default L0)
             $existingSkill = EmployeeSkill::query()
@@ -248,6 +266,8 @@ class IeService
             ]);
         }
 
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($assessment->assessment_date, 'verification_status');
+
         return DB::transaction(function () use ($assessment, $decision, $verificationNotes, $verifierId): SkillAssessment {
             $oldStatus = $assessment->verification_status->value;
 
@@ -310,9 +330,10 @@ class IeService
 
         $effPct = bcdiv(bcmul($earned, '100', 6), $available, 4);
         $sourceRef = trim((string) ($data['source_reference'] ?? 'ie_time_study'));
+        $periodDate = Carbon::parse($data['period_date'])->toDateString();
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($periodDate, 'period_date');
 
-        return DB::transaction(function () use ($employee, $data, $earned, $available, $effPct, $sourceRef, $actorId): EfficiencyRecord {
-            $periodDate = Carbon::parse($data['period_date'])->toDateString();
+        return DB::transaction(function () use ($employee, $data, $periodDate, $earned, $available, $effPct, $sourceRef, $actorId): EfficiencyRecord {
 
             $existing = EfficiencyRecord::query()
                 ->where('employee_id', $employee->id)
@@ -417,20 +438,6 @@ class IeService
                 ->get()
                 ->keyBy(static fn (WorkingHour $wh): string => $wh->work_date->toDateString());
 
-            $nonOpDowntime = (int) DowntimeRecord::query()
-                ->where('attributable_to_operator', false)
-                ->whereIn('record_date', $recordDates)
-                ->where(function ($q) use ($employee): void {
-                    $q->where('employee_id', $employee->id);
-                    if ($employee->section_id !== null) {
-                        $q->orWhere(function ($secQ) use ($employee): void {
-                            $secQ->whereNull('employee_id')
-                                ->where('section_id', $employee->section_id);
-                        });
-                    }
-                })
-                ->sum('downtime_minutes');
-
             $effectiveMinutes = 0;
             foreach ($recordDates as $dateKey) {
                 /** @var WorkingHour|null $wh */
@@ -438,14 +445,14 @@ class IeService
                 $effectiveMinutes += $wh ? ($wh->effective_working_minutes + $wh->overtime_minutes) : 480;
             }
 
-            $availableMinutes = max(1, $effectiveMinutes - $nonOpDowntime);
+            $availableMinutes = max(1, $effectiveMinutes);
 
             $this->recordEfficiency($employee, [
                 'period_date' => $end,
                 'earned_minutes' => $earnedTotal,
                 'available_minutes' => (string) $availableMinutes,
                 'source_reference' => 'production_smv_sync',
-                'notes' => "Sinkronisasi otomatis SMV Produksi periode {$start} s/d {$end} (non-operator downtime {$nonOpDowntime} mnt dikecualikan).",
+                'notes' => "Sinkronisasi operasional SMV Produksi periode {$start} s/d {$end} (jam kerja aktual tanpa pengurangan downtime).",
             ], $actorId);
 
             $syncedCount++;

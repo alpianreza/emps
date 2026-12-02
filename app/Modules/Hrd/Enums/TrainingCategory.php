@@ -17,7 +17,7 @@ enum TrainingCategory: string
             self::SOP => 'SOP Operasional',
             self::HSE => 'Keselamatan Kerja (K3 / HSE)',
             self::TECHNICAL => 'Teknis & Mesin Garmen',
-            self::FIVE_S => 'Budaya Kerja 5S',
+            self::FIVE_S => 'Budaya Kerja 5R',
         };
     }
 }

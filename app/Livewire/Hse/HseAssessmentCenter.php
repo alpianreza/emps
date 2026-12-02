@@ -208,19 +208,24 @@ class HseAssessmentCenter extends Component
             'insp_department_id.required' => 'Departemen wajib dipilih untuk audit area.',
         ]);
 
-        $checklist = $this->insp_checklist;
-        $checklist['ppe_worn'] = $this->insp_ppe_compliant;
-        $checklist['safety_sop'] = $this->insp_sop_compliant;
+        $checklist = [];
+        foreach (array_keys(HseService::STANDARD_CHECKLIST) as $key) {
+            $checklist[$key] = (bool) ($this->insp_checklist[$key] ?? false);
+        }
+        $checklist['ppe_worn'] = (bool) $this->insp_ppe_compliant;
+        $checklist['safety_sop'] = (bool) $this->insp_sop_compliant;
+
+        $isIndividual = $this->insp_scope === AttributionScope::INDIVIDUAL->value;
 
         $hseService->recordInspection([
             'attribution_scope' => $validated['insp_scope'],
-            'employee_id' => $this->insp_scope === AttributionScope::INDIVIDUAL->value ? (int) $validated['insp_employee_id'] : null,
-            'work_location_id' => $this->insp_location_id !== '' ? (int) $this->insp_location_id : null,
-            'department_id' => $this->insp_department_id !== '' ? (int) $this->insp_department_id : null,
-            'section_id' => $this->insp_section_id !== '' ? (int) $this->insp_section_id : null,
+            'employee_id' => $isIndividual ? (int) $validated['insp_employee_id'] : null,
+            'work_location_id' => $isIndividual ? null : ($this->insp_location_id !== '' ? (int) $this->insp_location_id : null),
+            'department_id' => $isIndividual ? null : ($this->insp_department_id !== '' ? (int) $this->insp_department_id : null),
+            'section_id' => $isIndividual ? null : ($this->insp_section_id !== '' ? (int) $this->insp_section_id : null),
             'inspection_date' => $validated['insp_date'],
-            'ppe_compliant' => $this->insp_ppe_compliant,
-            'safety_sop_compliant' => $this->insp_sop_compliant,
+            'ppe_compliant' => $checklist['ppe_worn'],
+            'safety_sop_compliant' => $checklist['safety_sop'],
             'hazard_reported_count' => (int) $validated['insp_hazard_reported'],
             'findings' => $validated['insp_findings'] ?: null,
             'corrective_action' => $validated['insp_corrective_action'] ?: null,

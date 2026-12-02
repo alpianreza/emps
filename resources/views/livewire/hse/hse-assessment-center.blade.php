@@ -4,7 +4,7 @@
         <div>
             <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Penilaian K3 / HSE &amp; Proteksi Atribusi Area</h1>
             <p class="mt-1 text-sm text-slate-500">
-                Kalkulasi otomatis 5 indikator keselamatan kerja — audit area (<strong>Area Saja</strong>) tidak pernah memotong skor individu tanpa atribusi terverifikasi.
+                Kalkulasi otomatis 4 indikator keselamatan kerja terverifikasi (APD 30%, SOP 25%, Checklist 6-Item 25%, Pelanggaran Terverifikasi 20%) — audit area (<strong>Area Saja</strong>) tidak pernah memotong skor individu.
             </p>
         </div>
 
@@ -19,7 +19,7 @@
         <div class="bg-white rounded-xl border border-slate-200 p-4">
             <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Rata-rata Skor HSE ({{ $selectedMonth }})</p>
             <p class="mt-2 text-3xl font-semibold text-slate-900 tabular-nums">{{ $avgHseScore !== null ? $avgHseScore : '—' }}</p>
-            <p class="mt-1 text-xs text-slate-500">Otomatis dari 5 indikator K3 (bcmath)</p>
+            <p class="mt-1 text-xs text-slate-500">Otomatis dari 4 indikator K3 terverifikasi (bcmath)</p>
         </div>
 
         <div class="bg-white rounded-xl border border-slate-200 p-4">
@@ -105,11 +105,11 @@
         </div>
     </div>
 
-    <!-- TAB 1: Automated 5-Indicator HSE Scores -->
+    <!-- TAB 1: Automated 4-Indicator Evidence-Based HSE Scores -->
     @if ($activeTab === 'scores')
         <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
             <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between text-xs text-slate-500">
-                <span>Bobot HSE: PPE Compliance 30% · Safety SOP 25% · Safety Violation 20% · Safety Training 15% · Hazard Reporting 10%</span>
+                <span>Bobot HSE: Penggunaan APD 30% · Kepatuhan SOP 25% · Checklist 6-Item 25% · Pelanggaran K3 Terverifikasi 20%</span>
                 <span class="font-mono font-medium text-slate-700">{{ $selectedMonth }}</span>
             </div>
             <div class="overflow-x-auto">
@@ -117,11 +117,10 @@
                     <thead class="bg-slate-50">
                         <tr>
                             <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Karyawan / Departemen</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="PPE Compliance 30%">PPE</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Safety SOP 25%">SOP</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Safety Violation 20%">VIO</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Safety Training 15%">TRN</th>
-                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Hazard Reporting 10%">HZD</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Penggunaan APD 30%">APD (30%)</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Kepatuhan SOP 25%">SOP (25%)</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Checklist Keselamatan 6-Item 25%">CHK (25%)</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500" title="Pelanggaran K3 Terverifikasi 20%">VIO (20%)</th>
                             <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-700">Skor HSE</th>
                             <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Rincian</th>
                         </tr>
@@ -143,9 +142,9 @@
                                     </p>
                                 </td>
 
-                                @foreach (['HSE-PPE', 'HSE-SOP', 'HSE-VIO', 'HSE-TRN', 'HSE-HZD'] as $code)
+                                @foreach (['HSE-PPE', 'HSE-SOP', 'HSE-CHK', 'HSE-VIO'] as $code)
                                     <td class="px-2 py-2.5 text-right font-mono tabular-nums text-slate-700">
-                                        {{ $ind[$code]['score'] !== null ? number_format((float) $ind[$code]['score'], 1) : '—' }}
+                                        {{ isset($ind[$code]) && $ind[$code]['score'] !== null ? number_format((float) $ind[$code]['score'], 1) : '—' }}
                                     </td>
                                 @endforeach
 
@@ -170,7 +169,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="8" class="px-4 py-10 text-center text-sm text-slate-500">Tidak ada operator cocok.</td>
+                                <td colspan="7" class="px-4 py-10 text-center text-sm text-slate-500">Tidak ada operator cocok.</td>
                             </tr>
                         @endforelse
                     </tbody>
@@ -405,7 +404,7 @@
                             <input type="date" wire:model="insp_date" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
                         </div>
                         <div>
-                            <label class="block text-xs font-medium text-slate-700 mb-1">Laporan Bahaya Proaktif (Hazard Report)</label>
+                            <label class="block text-xs font-medium text-slate-700 mb-1">Laporan Bahaya (Log Operasional — Tidak Masuk Skor)</label>
                             <input type="number" min="0" wire:model="insp_hazard_reported" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono">
                         </div>
                     </div>

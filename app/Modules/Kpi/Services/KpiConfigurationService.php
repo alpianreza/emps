@@ -241,6 +241,8 @@ class KpiConfigurationService
             ]);
         }
 
+        $this->assertFormulaExpressionSafe((string) ($formulaData['formula_expression'] ?? ''));
+
         return DB::transaction(function () use ($profile, $indicatorData, $formulaData, $minScore, $maxScore, $weightPct, $actorId): AssessmentIndicator {
             $source = $indicatorData['source_module'] instanceof AssessmentSource
                 ? $indicatorData['source_module']
@@ -373,6 +375,7 @@ class KpiConfigurationService
         ?int $actorId = null,
     ): AssessmentFormula {
         $actorId ??= Auth::id();
+        $this->assertFormulaExpressionSafe((string) ($formulaData['formula_expression'] ?? ''));
 
         return DB::transaction(function () use ($indicator, $formulaData, $actorId): AssessmentFormula {
             $effectiveDate = Carbon::parse($formulaData['effective_date'])->startOfDay();
@@ -572,6 +575,50 @@ class KpiConfigurationService
         if (bccomp($sum, '100.00', 2) !== 0) {
             throw ValidationException::withMessages([
                 'weights' => "Total bobot seluruh sumber penilaian harus tepat 100.00% (saat ini: {$sum}%).",
+            ]);
+        }
+    }
+
+    /**
+     * Validate that active canonical indicators for a profile & source module sum to exactly 100.00%.
+     *
+     * @return array{is_valid: bool, weight_sum: string, indicator_count: int}
+     */
+    public function validateModuleIndicatorWeights(AssessmentProfile $profile, AssessmentSource $source): array
+    {
+        $indicators = AssessmentIndicator::query()
+            ->where('assessment_profile_id', $profile->id)
+            ->where('source_module', $source->value)
+            ->where('is_active', true)
+            ->get();
+
+        $sum = '0.00';
+        foreach ($indicators as $ind) {
+            $sum = bcadd($sum, number_format((float) $ind->weight_pct, 2, '.', ''), 2);
+        }
+
+        return [
+            'is_valid' => $indicators->isNotEmpty() && bccomp($sum, '100.00', 2) === 0,
+            'weight_sum' => $sum,
+            'indicator_count' => $indicators->count(),
+        ];
+    }
+
+    /**
+     * Reject unsafe code-injection tokens in stored formula expressions (never allow eval / PHP syntax).
+     */
+    private function assertFormulaExpressionSafe(string $expression): void
+    {
+        $trimmed = trim($expression);
+        if ($trimmed === '') {
+            throw ValidationException::withMessages([
+                'formula_expression' => 'Ekspresi formula wajib diisi.',
+            ]);
+        }
+
+        if (preg_match('/(\b(eval|exec|system|shell_exec|passthru|popen|proc_open|phpinfo|unlink|file_get_contents)\b|<\?|\$|;|`)/i', $trimmed) === 1) {
+            throw ValidationException::withMessages([
+                'formula_expression' => 'Ekspresi formula mengandung token atau perintah yang tidak diizinkan demi keamanan.',
             ]);
         }
     }

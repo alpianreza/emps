@@ -130,7 +130,7 @@
         <p style="font-size: 8.5px; color: #64748b;">Belum terdapat arsip histori kinerja tahunan lengkap.</p>
     @endif
 
-    <h2 class="section-title">4. Matriks Keahlian IE (L0–L4), QC, HSE, 5S &amp; Disiplin</h2>
+    <h2 class="section-title">4. Matriks Keahlian IE (L0–L4), QC, HSE, 5R &amp; Disiplin</h2>
     <table class="data-table">
         <tr>
             <td class="bold" style="width: 24%;">Kompetensi IE ({{ $dossier['skills']->count() }})</td>
@@ -152,11 +152,11 @@
             </td>
         </tr>
         <tr>
-            <td class="bold">Kepatuhan K3 (HSE) &amp; 5S</td>
+            <td class="bold">Kepatuhan K3 (HSE) &amp; 5R</td>
             <td>
                 Inspeksi HSE Individu: {{ $hse5s['hse_inspections_count'] }} (APD Patuh: {{ $hse5s['ppe_compliant_count'] }}) ·
                 Pelanggaran K3: {{ $hse5s['violations']->count() }} ·
-                Audit 5S Individu: {{ $hse5s['five_s_audits_count'] }} (Rata-rata: {{ $hse5s['five_s_pillars']['Total 5S'] ?? '—' }})
+                Audit 5R Individu: {{ $hse5s['five_s_audits_count'] }} (Rata-rata: {{ $hse5s['five_s_pillars']['Total 5R'] ?? '—' }})
             </td>
         </tr>
         <tr>

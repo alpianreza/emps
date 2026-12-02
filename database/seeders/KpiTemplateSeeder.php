@@ -69,14 +69,17 @@ class KpiTemplateSeeder extends Seeder
                 'sec' => 'PROD-SEW',
                 'family' => 'sewing',
                 'weights' => $standardWeights,
-                'description' => 'Profil penilaian operator & line Sewing berbasis SMV, efisiensi, defect operator, rework, dan skill matrix.',
+                'description' => 'Profil penilaian operator & line Sewing berbasis SMV aktual, pencapaian target, defect aktual, rework aktual, dan skill matrix.',
                 'indicators' => [
-                    ['production', 'SEW-TGT', 'Target Achievement', 'Pencapaian output aktual terhadap adjusted target per style & operasi', 'production_records + production_targets', '30.00', FormulaType::TARGET_ACHIEVEMENT, '(actual_output / adjusted_target) * 100', ['cap_max' => 100]],
-                    ['production', 'SEW-EFF', 'Efficiency / Productivity (SMV)', 'Earned Standard Minutes dibagi Available Working Minutes efektif', 'production_records + working_hours + downtime_records', '25.00', FormulaType::PRODUCTIVITY, '(sum(actual_output * smv) / available_working_minutes) * 100', ['exclude_non_operator_downtime' => true]],
-                    ['qc', 'SEW-DEF', 'Defect Rate (Operator)', 'Penalti tingkat defect yang terbukti disebabkan oleh operator', 'qc_inspections + defect_records (root_cause=operator)', '35.00', FormulaType::DEFECT_RATE, 'max(0, 100 - (operator_defect_qty / inspection_qty * 100 * 12))', ['penalty_multiplier' => 12, 'operator_only' => true]],
-                    ['qc', 'SEW-RWK', 'Rework Rate', 'Rasio perbaikan ulang yang disebabkan kesalahan proses jahit operator', 'rework_records + production_records', '20.00', FormulaType::DEFECT_RATE, 'max(0, 100 - (operator_rework_qty / actual_output * 100 * 8))', ['penalty_multiplier' => 8]],
-                    ['ie', 'SEW-SKL', 'Skill Competency (Matrix L0–L4)', 'Skor kompetensi operasi & multi-skill terverifikasi IE', 'employee_skills + skill_assessments', '60.00', FormulaType::SKILL_BASED, 'avg(verified_skill_scores_L0_to_L4)', ['scale' => [0, 25, 50, 75, 100]]],
-                    ['production', 'SEW-SOP', 'SOP Compliance', 'Kepatuhan instruksi kerja operasi dan standar jahitan', 'production_records.sop_compliance_flag', '15.00', FormulaType::PERCENTAGE, '(sop_compliant_days / total_observed_days) * 100', []],
+                    ['production', 'SEW-TGT', 'Target Achievement', 'Pencapaian output aktual (SMV) terhadap target jam kerja aktual', 'production_records + production_targets', '45.00', FormulaType::TARGET_ACHIEVEMENT, 'min(cap_max, (earned_standard_minutes / target_standard_minutes) * 100)', ['cap_max' => 100]],
+                    ['production', 'SEW-EFF', 'Productivity (SMV Aktual)', 'Earned Standard Minutes dibagi Actual Working Minutes (tanpa pengurangan downtime manual)', 'production_records + working_hours', '35.00', FormulaType::PRODUCTIVITY, 'min(cap_max, (earned_standard_minutes / actual_working_minutes) * 100)', ['cap_max' => 100]],
+                    ['production', 'SEW-PRW', 'Kualitas Output / Rework Produksi', 'Rasio perbaikan ulang pada output produksi aktual', 'production_records', '20.00', FormulaType::DEFECT_RATE, 'max(0, 100 - ((rework_qty / actual_output) * 100 * penalty_multiplier))', ['penalty_multiplier' => 8]],
+                    ['qc', 'SEW-DEF', 'Persentase Defect Aktual', 'Persentase defect aktual berdasarkan hasil inspeksi QC tanpa atribusi dugaan penyebab', 'qc_inspections + defect_records', '50.00', FormulaType::DEFECT_RATE, 'max(0, 100 - ((actual_defect_qty / total_inspected_qty) * 100 * penalty_multiplier))', ['penalty_multiplier' => 12]],
+                    ['qc', 'SEW-FPY', 'First Pass Yield Aktual', 'Persentase unit lolos inspeksi QC pertama kali berdasarkan hasil inspeksi aktual', 'qc_inspections', '30.00', FormulaType::PERCENTAGE, '((total_inspected_qty - actual_defect_qty) / total_inspected_qty) * 100', []],
+                    ['qc', 'SEW-RWK', 'Persentase Rework Aktual', 'Persentase rework aktual dari unit terinspeksi QC', 'rework_records + qc_inspections', '20.00', FormulaType::DEFECT_RATE, 'max(0, 100 - ((actual_rework_qty / total_inspected_qty) * 100 * penalty_multiplier))', ['penalty_multiplier' => 10]],
+                    ['ie', 'SEW-SKL', 'Standar Kompetensi (Skill Matrix L0–L4)', 'Skor rata-rata kompetensi terverifikasi IE skala L0–L4', 'employee_skills + skill_assessments', '40.00', FormulaType::SKILL_BASED, 'avg(verified_skill_scores_L0_to_L4)', ['scale' => [0, 25, 50, 75, 100]]],
+                    ['ie', 'SEW-MCH', 'Penguasaan Mesin', 'Rata-rata kompetensi mesin terverifikasi IE', 'employee_skills + skill_assessments', '30.00', FormulaType::SKILL_BASED, 'avg(verified_machine_skill_scores)', []],
+                    ['ie', 'SEW-OPR', 'Penguasaan Operasi / Pekerjaan', 'Rata-rata kompetensi operasi terverifikasi IE', 'employee_skills + skill_assessments', '30.00', FormulaType::SKILL_BASED, 'avg(verified_operation_skill_scores)', []],
                 ],
             ],
             // 3. FINISHING
@@ -381,19 +384,18 @@ class KpiTemplateSeeder extends Seeder
         ];
 
         $sharedHseIndicators = [
-            ['hse', 'HSE-PPE', 'PPE Compliance', 'Kepatuhan penggunaan APD wajib sesuai risiko area kerja', 'safety_inspections (individual)', '30.00', FormulaType::PERCENTAGE, '(ppe_compliant_checks / total_individual_checks) * 100', []],
-            ['hse', 'HSE-SOP', 'Safety SOP Compliance', 'Kepatuhan prosedur keselamatan kerja operasional mesin & alat', 'safety_inspections (individual)', '25.00', FormulaType::PERCENTAGE, '(safety_sop_compliant_checks / total_individual_checks) * 100', []],
-            ['hse', 'HSE-VIO', 'Safety Violation', 'Catatan pelanggaran keselamatan kerja terverifikasi pada periode', 'safety_violations', '25.00', FormulaType::THRESHOLD, 'max(0, 100 - sum(verified_safety_violation_penalties))', ['minor' => 10, 'major' => 25, 'critical' => 50]],
-            ['hse', 'HSE-TRN', 'Safety Training', 'Penyelesaian pelatihan keselamatan kerja & tanggap darurat', 'training_records (category=hse)', '10.00', FormulaType::PERCENTAGE, '(completed_hse_trainings / assigned_hse_trainings) * 100', []],
-            ['hse', 'HSE-HZR', 'Hazard Reporting Participation', 'Partisipasi pelaporan potensi bahaya & near-miss terverifikasi', 'safety_inspections', '10.00', FormulaType::PERCENTAGE, 'min(100, (verified_hazard_reports / target_reports) * 100)', ['target_reports' => 1]],
+            ['hse', 'HSE-PPE', 'Penggunaan APD (PPE)', 'Kepatuhan penggunaan APD wajib sesuai risiko area kerja', 'safety_inspections (individual)', '30.00', FormulaType::PERCENTAGE, '(ppe_compliant_checks / total_individual_checks) * 100', []],
+            ['hse', 'HSE-SOP', 'Kepatuhan SOP Keselamatan', 'Kepatuhan prosedur keselamatan kerja operasional mesin & alat', 'safety_inspections (individual)', '25.00', FormulaType::PERCENTAGE, '(safety_sop_compliant_checks / total_individual_checks) * 100', []],
+            ['hse', 'HSE-CHK', 'Checklist Keselamatan Kerja (6 Item)', 'Rata-rata pemenuhan seluruh 6 item checklist keselamatan kerja terverifikasi', 'safety_inspections.checklist_results (6 items)', '25.00', FormulaType::PERCENTAGE, 'avg(six_item_checklist_compliance_score)', []],
+            ['hse', 'HSE-VIO', 'Pelanggaran K3 Terverifikasi', 'Catatan pelanggaran keselamatan kerja terverifikasi pada periode', 'safety_violations (status=verified)', '20.00', FormulaType::THRESHOLD, 'max(0, 100 - sum(verified_safety_violation_penalties))', ['minor' => 10, 'major' => 25, 'critical' => 50]],
         ];
 
         $sharedFiveSIndicators = [
-            ['five_s', '5S-SEIRI', 'Seiri (Ringkas)', 'Pemilahan barang perlu dan tidak perlu di area kerja individu', 'five_s_audits (attribution=individual)', '20.00', FormulaType::PERCENTAGE, 'avg(seiri_score)', []],
-            ['five_s', '5S-SEITON', 'Seiton (Rapi)', 'Penataan alat kerja & komponen sesuai tempat dan label', 'five_s_audits (attribution=individual)', '20.00', FormulaType::PERCENTAGE, 'avg(seiton_score)', []],
-            ['five_s', '5S-SEISO', 'Seiso (Resik)', 'Kebersihan mesin, meja kerja, dan lingkungan sekitar stasiun', 'five_s_audits (attribution=individual)', '20.00', FormulaType::PERCENTAGE, 'avg(seiso_score)', []],
-            ['five_s', '5S-SEIKETSU', 'Seiketsu (Rawat)', 'Konsistensi standar visual dan pemeliharaan kebersihan harian', 'five_s_audits (attribution=individual)', '20.00', FormulaType::PERCENTAGE, 'avg(seiketsu_score)', []],
-            ['five_s', '5S-SHITSUKE', 'Shitsuke (Rajin)', 'Kedisiplinan menjalankan budaya 5S dan penutupan temuan audit', 'five_s_audits + audit_findings', '20.00', FormulaType::PERCENTAGE, 'avg(shitsuke_score)', []],
+            ['five_s', '5R-RINGKAS', 'Ringkas (Seiri)', 'Pemilahan barang perlu dan tidak perlu di area kerja individu', 'five_s_audits (attribution=individual)', '20.00', FormulaType::PERCENTAGE, 'avg(seiri_score)', []],
+            ['five_s', '5R-RAPI', 'Rapi (Seiton)', 'Penataan alat kerja & komponen sesuai tempat dan label', 'five_s_audits (attribution=individual)', '20.00', FormulaType::PERCENTAGE, 'avg(seiton_score)', []],
+            ['five_s', '5R-RESIK', 'Resik (Seiso)', 'Kebersihan mesin, meja kerja, dan lingkungan sekitar stasiun', 'five_s_audits (attribution=individual)', '20.00', FormulaType::PERCENTAGE, 'avg(seiso_score)', []],
+            ['five_s', '5R-RAWAT', 'Rawat (Seiketsu)', 'Konsistensi standar visual 5R dan pemeliharaan kebersihan harian', 'five_s_audits (attribution=individual)', '20.00', FormulaType::PERCENTAGE, 'avg(seiketsu_score)', []],
+            ['five_s', '5R-RAJIN', 'Rajin (Shitsuke)', 'Kedisiplinan menjalankan budaya 5R sesuai checklist audit', 'five_s_audits (attribution=individual)', '20.00', FormulaType::PERCENTAGE, 'avg(shitsuke_score)', []],
         ];
 
         foreach ($templates as $tpl) {

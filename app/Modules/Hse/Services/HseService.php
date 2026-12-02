@@ -11,6 +11,7 @@ use App\Modules\Hse\Enums\ViolationStatus;
 use App\Modules\Hse\Enums\ViolationType;
 use App\Modules\Hse\Models\SafetyInspection;
 use App\Modules\Hse\Models\SafetyViolation;
+use App\Modules\Scoring\Services\PeriodLockGuard;
 use Carbon\Carbon;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
@@ -30,10 +31,60 @@ class HseService
 
     public function __construct(
         private readonly AuditLogService $auditLogService,
+        private readonly ?PeriodLockGuard $periodLockGuard = null,
     ) {}
 
     /**
-     * Record an HSE Safety Inspection with strict Individual vs Area-Only attribution guard.
+     * Build a complete, explicit 6-item boolean HSE checklist.
+     *
+     * @return array<string, bool>
+     */
+    public static function defaultChecklist(bool $ppe = true, bool $sop = true, bool $other = true): array
+    {
+        return [
+            'ppe_worn' => $ppe,
+            'machine_guard' => $other,
+            'safety_sop' => $sop,
+            'cable_electrical' => $other,
+            'ergonomic_posture' => $other,
+            'emergency_access' => $other,
+        ];
+    }
+
+    /**
+     * Validate that an HSE checklist payload contains all 6 standard keys as strict booleans.
+     *
+     * @return list<string>
+     */
+    public static function validateChecklistCompleteness(mixed $checklist): array
+    {
+        if (! is_array($checklist) || $checklist === []) {
+            return ['Seluruh 6 item checklist HSE wajib diisi secara eksplisit (tidak boleh kosong).'];
+        }
+
+        $errors = [];
+        $expectedKeys = array_keys(self::STANDARD_CHECKLIST);
+
+        foreach (array_keys($checklist) as $givenKey) {
+            if (! in_array((string) $givenKey, $expectedKeys, true)) {
+                $errors[] = "Item checklist HSE tidak dikenal: '{$givenKey}'.";
+            }
+        }
+
+        foreach ($expectedKeys as $key) {
+            if (! array_key_exists($key, $checklist)) {
+                $errors[] = "Item checklist HSE '{$key}' belum dinilai.";
+            } elseif (! is_bool($checklist[$key])) {
+                $errors[] = "Item checklist HSE '{$key}' harus bernilai boolean (true/false), bukan null/kosong.";
+            }
+        }
+
+        return $errors;
+    }
+
+    /**
+     * Record an HSE Safety Inspection with strict 6-item checklist validation
+     * and Individual vs Area-Only attribution guard.
      *
      * @param  array<string, mixed>  $data
      * @param  array<string, bool>  $checklist
@@ -45,6 +96,8 @@ class HseService
         ?int $actorId = null,
     ): SafetyInspection {
         $actorId ??= Auth::id();
+        $date = Carbon::parse($data['inspection_date'])->toDateString();
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($date, 'inspection_date');
 
         $scope = $data['attribution_scope'] instanceof AttributionScope
             ? $data['attribution_scope']
@@ -57,18 +110,71 @@ class HseService
                     'employee_id' => 'Karyawan wajib dipilih untuk inspeksi dengan atribusi individu.',
                 ]);
             }
-            $employee = Employee::query()->findOrFail((int) $data['employee_id']);
+            $employee = Employee::query()->find((int) $data['employee_id']);
+            if (! $employee) {
+                throw ValidationException::withMessages([
+                    'employee_id' => 'Karyawan tidak ditemukan.',
+                ]);
+            }
+            if (! empty($data['department_id']) && (int) $data['department_id'] !== (int) $employee->department_id) {
+                throw ValidationException::withMessages([
+                    'department_id' => 'Departemen inspeksi tidak sesuai dengan departemen karyawan.',
+                ]);
+            }
+            if (! empty($data['section_id']) && $employee->section_id !== null && (int) $data['section_id'] !== (int) $employee->section_id) {
+                throw ValidationException::withMessages([
+                    'section_id' => 'Section inspeksi tidak sesuai dengan section karyawan.',
+                ]);
+            }
+            if (SafetyInspection::query()
+                ->where('employee_id', $employee->id)
+                ->where('attribution_scope', AttributionScope::INDIVIDUAL->value)
+                ->whereDate('inspection_date', $date)
+                ->exists()) {
+                throw ValidationException::withMessages([
+                    'inspection_date' => 'Inspeksi HSE individu untuk karyawan ini pada tanggal yang sama sudah tercatat (duplikasi ditolak).',
+                ]);
+            }
+        } elseif (! empty($data['employee_id'])) {
+            throw ValidationException::withMessages([
+                'employee_id' => 'Audit HSE dengan atribusi area_only tidak boleh mengikat employee_id individu.',
+            ]);
         }
 
-        $ppeCompliant = (bool) ($data['ppe_compliant'] ?? ($checklist['ppe_worn'] ?? true));
-        $sopCompliant = (bool) ($data['safety_sop_compliant'] ?? ($checklist['safety_sop'] ?? true));
+        $hazardCount = (int) ($data['hazard_reported_count'] ?? 0);
+        if ($hazardCount < 0) {
+            throw ValidationException::withMessages([
+                'hazard_reported_count' => 'Jumlah laporan bahaya tidak boleh bernilai negatif.',
+            ]);
+        }
+
+        // Strict P3 validation: all 6 checklist items MUST be explicitly provided as booleans (never default to true!)
+        $checklistErrors = self::validateChecklistCompleteness($checklist);
+        if ($checklistErrors !== []) {
+            throw ValidationException::withMessages([
+                'checklist' => $checklistErrors,
+            ]);
+        }
+
+        // Enforce consistency between explicit boolean fields and checklist_results
+        if (array_key_exists('ppe_compliant', $data) && (bool) $data['ppe_compliant'] !== $checklist['ppe_worn']) {
+            throw ValidationException::withMessages([
+                'ppe_compliant' => 'Nilai kepatuhan APD (ppe_compliant) tidak konsisten dengan checklist ppe_worn.',
+            ]);
+        }
+        if (array_key_exists('safety_sop_compliant', $data) && (bool) $data['safety_sop_compliant'] !== $checklist['safety_sop']) {
+            throw ValidationException::withMessages([
+                'safety_sop_compliant' => 'Nilai kepatuhan Safety SOP (safety_sop_compliant) tidak konsisten dengan checklist safety_sop.',
+            ]);
+        }
+
+        $ppeCompliant = $checklist['ppe_worn'] === true;
+        $sopCompliant = $checklist['safety_sop'] === true;
 
         $normalizedChecklist = [];
         $passed = 0;
         foreach (array_keys(self::STANDARD_CHECKLIST) as $key) {
-            $val = array_key_exists($key, $checklist)
-                ? (bool) $checklist[$key]
-                : ($key === 'ppe_worn' ? $ppeCompliant : ($key === 'safety_sop' ? $sopCompliant : true));
+            $val = $checklist[$key] === true;
             $normalizedChecklist[$key] = $val;
             if ($val) {
                 $passed++;
@@ -82,8 +188,7 @@ class HseService
             ? ($data['status'] instanceof InspectionStatus ? $data['status'] : InspectionStatus::from((string) $data['status']))
             : (! empty($data['findings']) ? InspectionStatus::OPEN : InspectionStatus::CLOSED);
 
-        return DB::transaction(function () use ($data, $scope, $employee, $ppeCompliant, $sopCompliant, $normalizedChecklist, $complianceScore, $status, $evidenceFile, $actorId): SafetyInspection {
-            $date = Carbon::parse($data['inspection_date'])->toDateString();
+        return DB::transaction(function () use ($data, $date, $scope, $employee, $ppeCompliant, $sopCompliant, $hazardCount, $normalizedChecklist, $complianceScore, $status, $evidenceFile, $actorId): SafetyInspection {
 
             $evidencePath = null;
             $evidenceOriginal = null;
@@ -103,7 +208,7 @@ class HseService
                 'attribution_scope' => $scope,
                 'ppe_compliant' => $ppeCompliant,
                 'safety_sop_compliant' => $sopCompliant,
-                'hazard_reported_count' => max(0, (int) ($data['hazard_reported_count'] ?? 0)),
+                'hazard_reported_count' => $hazardCount,
                 'checklist_results' => $normalizedChecklist,
                 'compliance_score' => $complianceScore,
                 'evidence_path' => $evidencePath,
@@ -146,6 +251,8 @@ class HseService
         ?int $actorId = null,
     ): SafetyViolation {
         $actorId ??= Auth::id();
+        $date = Carbon::parse($data['violation_date'])->toDateString();
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($date, 'violation_date');
 
         $type = $data['violation_type'] instanceof ViolationType
             ? $data['violation_type']
@@ -159,8 +266,13 @@ class HseService
             ? number_format((float) $data['penalty_points'], 2, '.', '')
             : $severity->defaultPenalty();
 
-        return DB::transaction(function () use ($employee, $data, $type, $severity, $penalty, $evidenceFile, $autoVerify, $actorId): SafetyViolation {
-            $date = Carbon::parse($data['violation_date'])->toDateString();
+        if (bccomp($penalty, '0.00', 2) < 0 || bccomp($penalty, '100.00', 2) > 0) {
+            throw ValidationException::withMessages([
+                'penalty_points' => 'Poin penalti pelanggaran K3 harus berada di antara 0 hingga 100.',
+            ]);
+        }
+
+        return DB::transaction(function () use ($employee, $date, $data, $type, $severity, $penalty, $evidenceFile, $autoVerify, $actorId): SafetyViolation {
 
             $evidencePath = null;
             $evidenceOriginal = null;
@@ -224,6 +336,7 @@ class HseService
                 'status' => 'Pelanggaran K3 pada periode terkunci tidak dapat diubah langsung; gunakan Correction Request.',
             ]);
         }
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($violation->violation_date, 'status');
 
         if ($newStatus === ViolationStatus::REPORTED) {
             throw ValidationException::withMessages([
