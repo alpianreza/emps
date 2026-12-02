@@ -348,7 +348,7 @@
                     </div>
 
                     <div class="space-y-2.5">
-                        <h4 class="font-semibold uppercase tracking-wider text-slate-500">Breakdown 7 Indikator Produksi (bcmath)</h4>
+                        <h4 class="font-semibold uppercase tracking-wider text-slate-500">Breakdown 3 Indikator Produksi Aktual (bcmath)</h4>
                         @foreach ($dEv['indicators'] as $ind)
                             <div class="rounded-lg border border-slate-200 p-3 space-y-1">
                                 <div class="flex items-center justify-between">
@@ -368,12 +368,10 @@
                             <dl class="grid grid-cols-2 gap-2 text-slate-700">
                                 <div>Total Output Aktual: <strong class="font-mono">{{ number_format($dEv['metrics']['total_actual_output']) }} pcs</strong></div>
                                 <div>Earned Standard Minutes: <strong class="font-mono text-blue-700">{{ $dEv['metrics']['earned_standard_minutes'] }} mnt</strong></div>
-                                <div>Jam Kerja Efektif: <strong class="font-mono">{{ $dEv['metrics']['effective_working_minutes'] }} mnt</strong></div>
-                                <div>Available Working Min: <strong class="font-mono">{{ $dEv['metrics']['available_working_minutes'] }} mnt</strong></div>
-                                <div>Downtime Non-Operator: <strong class="font-mono text-blue-700">{{ $dEv['metrics']['non_operator_downtime_minutes'] }} mnt</strong></div>
-                                <div>Downtime Operator: <strong class="font-mono text-red-700">{{ $dEv['metrics']['operator_downtime_minutes'] }} mnt</strong></div>
+                                <div>Target Standard Minutes: <strong class="font-mono">{{ $dEv['metrics']['target_standard_minutes'] }} mnt</strong></div>
+                                <div>Jam Kerja Aktual: <strong class="font-mono">{{ $dEv['metrics']['actual_working_minutes'] }} mnt</strong></div>
                                 <div>Total Rework: <strong class="font-mono">{{ $dEv['metrics']['total_rework_qty'] }} pcs ({{ $dEv['metrics']['rework_rate_pct'] }}%)</strong></div>
-                                <div>Variasi Operasi: <strong class="font-mono">{{ $dEv['metrics']['distinct_operations_count'] }} proses</strong></div>
+                                <div>Hari Kerja Tercatat: <strong class="font-mono">{{ $dEv['metrics']['working_days_count'] }} hari</strong></div>
                             </dl>
                         </div>
                     @endif

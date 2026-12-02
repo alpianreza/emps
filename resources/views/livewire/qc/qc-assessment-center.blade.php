@@ -191,8 +191,8 @@
                             <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Operator</th>
                             <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Order &amp; Operasi</th>
                             <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Inspeksi / Lolos</th>
-                            <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Defect / Self</th>
-                            <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Atribusi Temuan</th>
+                            <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Defect QC (pcs)</th>
+                            <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Catatan Temuan (Laporan)</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100">
@@ -210,7 +210,6 @@
                                 <td class="px-3 py-2.5 text-right font-mono tabular-nums text-slate-800">{{ $insp->inspection_qty }} / {{ $insp->passed_first_pass_qty }}</td>
                                 <td class="px-3 py-2.5 text-right font-mono tabular-nums">
                                     <span class="{{ $insp->defect_qty > 0 ? 'text-amber-700 font-semibold' : 'text-slate-400' }}">{{ $insp->defect_qty }}</span>
-                                    / <span class="text-emerald-700">{{ $insp->self_detected_qty }}</span>
                                 </td>
                                 <td class="px-3 py-2.5">
                                     @if ($insp->defectRecords->isEmpty())
@@ -382,7 +381,7 @@
                     </div>
 
                     <div class="space-y-2.5">
-                        <h4 class="font-semibold uppercase tracking-wider text-slate-500">Breakdown 6 Indikator QC (bcmath)</h4>
+                        <h4 class="font-semibold uppercase tracking-wider text-slate-500">Breakdown 3 Indikator QC Aktual (bcmath)</h4>
                         @foreach ($dEv['indicators'] as $ind)
                             <div class="rounded-lg border border-slate-200 p-3 space-y-1">
                                 <div class="flex items-center justify-between">
@@ -398,14 +397,14 @@
 
                     @if ($dEv['is_complete'])
                         <div class="rounded-lg bg-slate-50 border border-slate-200 p-4">
-                            <h4 class="font-semibold uppercase tracking-wider text-slate-500 mb-2">Ringkasan Atribusi Inspeksi</h4>
+                            <h4 class="font-semibold uppercase tracking-wider text-slate-500 mb-2">Ringkasan Hasil Inspeksi QC (Murni dari Tim QC)</h4>
                             <dl class="grid grid-cols-2 gap-2 text-slate-700">
                                 <div>Total Unit Diinspeksi: <strong class="font-mono">{{ number_format($dEv['metrics']['total_inspected_qty']) }} pcs</strong></div>
-                                <div>Self-Detected Operator: <strong class="font-mono text-emerald-700">{{ $dEv['metrics']['self_detected_qty'] }} pcs</strong></div>
-                                <div>Defect Atribusi Operator: <strong class="font-mono text-red-700">{{ $dEv['metrics']['operator_defect_qty'] }} pcs</strong></div>
-                                <div>Defect Non-Operator: <strong class="font-mono text-blue-700">{{ $dEv['metrics']['non_operator_defect_qty'] }} pcs (0 penalti)</strong></div>
-                                <div>Rework Operator: <strong class="font-mono text-red-700">{{ $dEv['metrics']['operator_rework_qty'] }} pcs</strong></div>
-                                <div>Rework Non-Operator: <strong class="font-mono text-blue-700">{{ $dEv['metrics']['non_operator_rework_qty'] }} pcs</strong></div>
+                                <div>Lolos Pertama Kali (FPY): <strong class="font-mono text-emerald-700">{{ number_format($dEv['metrics']['actual_fpy_qty']) }} pcs</strong></div>
+                                <div>Total Defect Aktual QC: <strong class="font-mono text-red-700">{{ number_format($dEv['metrics']['actual_defect_qty']) }} pcs ({{ $dEv['metrics']['actual_defect_rate_pct'] }}%)</strong></div>
+                                <div>Total Rework Aktual QC: <strong class="font-mono text-amber-700">{{ number_format($dEv['metrics']['actual_rework_qty']) }} pcs ({{ $dEv['metrics']['actual_rework_rate_pct'] }}%)</strong></div>
+                                <div>Jumlah Sesi Inspeksi: <strong class="font-mono">{{ $dEv['metrics']['inspections_count'] }} kali</strong></div>
+                                <div>Defect Dibatalkan (Salah Catat): <strong class="font-mono text-slate-600">{{ $dEv['metrics']['dismissed_defect_qty'] }} pcs</strong></div>
                             </dl>
                         </div>
                     @endif
@@ -553,22 +552,20 @@
                             </select>
                             @error('insp_operation_id') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
                         </div>
-                        <div>
-                            <label class="block text-xs font-medium text-slate-700 mb-1">Tanggal Inspeksi *</label>
-                            <input type="date" wire:model="insp_date" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-medium text-slate-700 mb-1">Jumlah Diinspeksi (pcs) *</label>
-                            <input type="number" wire:model="insp_qty" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-medium text-slate-700 mb-1">Self-Detected oleh Operator (pcs)</label>
-                            <input type="number" wire:model="insp_self_detected" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-medium text-slate-700 mb-1">Total Temuan Defect QC (pcs)</label>
-                            <input type="number" wire:model.live="def_qty" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono">
-                            @error('def_qty') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                        <div class="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                            <div>
+                                <label class="block text-xs font-medium text-slate-700 mb-1">Tanggal Inspeksi *</label>
+                                <input type="date" wire:model="insp_date" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-medium text-slate-700 mb-1">Jumlah Diinspeksi QC (pcs) *</label>
+                                <input type="number" wire:model="insp_qty" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-medium text-slate-700 mb-1">Total Temuan Defect QC (pcs)</label>
+                                <input type="number" wire:model.live="def_qty" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono">
+                                @error('def_qty') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                            </div>
                         </div>
                     </div>
 

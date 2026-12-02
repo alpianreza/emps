@@ -47,12 +47,13 @@ class QcService
             ]);
         }
 
-        $selfDetectedQty = (int) ($inspectionData['self_detected_qty'] ?? 0);
-        if ($selfDetectedQty < 0) {
+        // Operator self-detection is disabled: QC inspection data must come strictly from QC inspectors.
+        if (isset($inspectionData['self_detected_qty']) && (int) $inspectionData['self_detected_qty'] < 0) {
             throw ValidationException::withMessages([
                 'self_detected_qty' => 'Kuantitas self-detected tidak boleh bernilai negatif.',
             ]);
         }
+        $selfDetectedQty = 0;
 
         $totalDefectQty = 0;
         $seenDefectKeys = [];

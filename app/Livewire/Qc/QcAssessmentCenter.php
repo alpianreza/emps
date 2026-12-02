@@ -70,8 +70,6 @@ class QcAssessmentCenter extends Component
 
     public string $insp_qty = '100';
 
-    public string $insp_self_detected = '0';
-
     public bool $insp_quality_compliant = true;
 
     public string $insp_notes = '';
@@ -170,7 +168,6 @@ class QcAssessmentCenter extends Component
         ]);
         $this->insp_date = Carbon::parse($this->selectedMonth.'-15')->toDateString();
         $this->insp_qty = '100';
-        $this->insp_self_detected = '0';
         $this->insp_quality_compliant = true;
         $this->def_qty = '0';
         $this->def_rework_qty = '0';
@@ -304,7 +301,6 @@ class QcAssessmentCenter extends Component
             'insp_operation_id' => ['required', 'exists:production_operations,id'],
             'insp_date' => ['required', 'date'],
             'insp_qty' => ['required', 'integer', 'min:1'],
-            'insp_self_detected' => ['required', 'integer', 'min:0'],
             'insp_notes' => ['nullable', 'string', 'max:500'],
             'def_qty' => ['required', 'integer', 'min:0', 'lte:insp_qty'],
             'def_rework_qty' => ['required', 'integer', 'min:0'],
@@ -344,7 +340,7 @@ class QcAssessmentCenter extends Component
             'inspection_date' => $validated['insp_date'],
             'inspection_qty' => (int) $validated['insp_qty'],
             'defect_qty' => (int) $validated['def_qty'],
-            'self_detected_qty' => (int) $validated['insp_self_detected'],
+            'self_detected_qty' => 0,
             'quality_compliance_flag' => $this->insp_quality_compliant,
             'notes' => $validated['insp_notes'] ?: null,
         ], $defects);

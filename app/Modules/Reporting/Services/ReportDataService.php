@@ -564,7 +564,7 @@ class ReportDataService
             $emp = $empInsp->first()->employee;
             $inspectedQty = (int) $empInsp->sum('inspection_qty');
             $passedFpy = (int) $empInsp->sum('passed_first_pass_qty');
-            $selfDetected = (int) $empInsp->sum('self_detected_qty');
+            $actualDefectQty = (int) $empInsp->sum('defect_qty');
 
             $defects = DefectRecord::query()
                 ->where('employee_id', $empId)
@@ -573,10 +573,10 @@ class ReportDataService
 
             $opDefects = (int) $defects->where('affects_operator_score', true)->sum('defect_qty');
             $extDefects = (int) $defects->where('affects_operator_score', false)->sum('defect_qty');
-            $repeatedOp = (int) $defects->where('affects_operator_score', true)->where('is_repeated_defect', true)->count();
+            $repeatedEvents = (int) $defects->where('is_repeated_defect', true)->count();
 
             $fpyPct = $inspectedQty > 0 ? bcadd(bcdiv(bcmul((string) $passedFpy, '100', 6), (string) $inspectedQty, 6), '0.005', 2) : '0.00';
-            $opDefectPct = $inspectedQty > 0 ? bcadd(bcdiv(bcmul((string) $opDefects, '100', 6), (string) $inspectedQty, 6), '0.005', 2) : '0.00';
+            $actualDefectPct = $inspectedQty > 0 ? bcadd(bcdiv(bcmul((string) $actualDefectQty, '100', 6), (string) $inspectedQty, 6), '0.005', 2) : '0.00';
 
             $rows[] = [
                 $emp->employee_code,
@@ -587,11 +587,11 @@ class ReportDataService
                 $inspectedQty,
                 $passedFpy,
                 $fpyPct.'%',
+                $actualDefectQty,
+                $actualDefectPct.'%',
                 $opDefects,
-                $opDefectPct.'%',
                 $extDefects,
-                $repeatedOp,
-                $selfDetected,
+                $repeatedEvents,
             ];
         }
 
@@ -599,10 +599,10 @@ class ReportDataService
             'metadata' => $this->buildMetadata(
                 'RPT-08-QC',
                 'Laporan Hasil Inspeksi & Histori Analisis Defect QC ('.$period->code.')',
-                'qc_inspections, defect_records, defect_root_causes (penilaian individu berbasis hasil inspeksi aktual; histori root cause disimpan untuk analisis kualitas)',
+                'qc_inspections, defect_records, defect_root_causes (murni data inspeksi QC aktual tanpa self-detection operator; histori root cause disimpan untuk analisis kualitas)',
                 $period
             ),
-            'headings' => ['NIK', 'Nama Karyawan', 'Departemen', 'Bagian', 'Jml Inspeksi', 'Qty Diperiksa', 'Lolos FPY', 'FPY (%)', 'Defect Operator (pcs)', 'Rasio Defect Operator (%)', 'Defect Eksternal / 0 Penalti', 'Kasus Repeated Defect', 'Self-Detected Qty'],
+            'headings' => ['NIK', 'Nama Karyawan', 'Departemen', 'Bagian', 'Jml Inspeksi', 'Qty Diperiksa', 'Lolos FPY', 'FPY (%)', 'Defect Aktual QC (pcs)', 'Rasio Defect Aktual (%)', 'Catatan Root Cause Op (Laporan)', 'Catatan Root Cause Non-Op (Laporan)', 'Kasus Repeated (Laporan)'],
             'rows' => $rows,
         ];
     }

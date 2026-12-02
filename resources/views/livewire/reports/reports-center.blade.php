@@ -262,9 +262,9 @@
                     <span class="inline-flex rounded bg-slate-100 px-2 py-0.5 text-[10px] font-mono font-semibold text-slate-700 ring-1 ring-inset ring-slate-300">RPT-08 · EXCEL</span>
                     <span class="text-[11px] font-mono text-slate-400">Sumber: Quality Control</span>
                 </div>
-                <h3 class="text-sm font-semibold text-slate-900">Laporan Atribusi Cacat &amp; Akar Masalah QC</h3>
+                <h3 class="text-sm font-semibold text-slate-900">Laporan Hasil Inspeksi &amp; Analisis Defect QC</h3>
                 <p class="text-xs text-slate-500">
-                    First Pass Yield (FPY), defect yang diatribusikan ke operator vs defect eksternal (0 penalti), kasus repeated defect, dan self-detection.
+                    Data murni inspeksi QC aktual: First Pass Yield (FPY), jumlah &amp; persentase defect aktual, serta histori klasifikasi root cause untuk analisis kualitas.
                 </p>
             </div>
             <div class="flex items-center gap-2 pt-3 border-t border-slate-100">

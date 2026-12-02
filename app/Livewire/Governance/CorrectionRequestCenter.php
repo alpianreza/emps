@@ -296,7 +296,7 @@ class CorrectionRequestCenter extends Component
 
     private function castProposedValue(string $field, string $value): mixed
     {
-        if (in_array($field, ['late_minutes', 'early_leave_minutes', 'actual_work_minutes', 'actual_output', 'rework_qty', 'inspection_qty', 'passed_first_pass_qty', 'self_detected_qty'], true)) {
+        if (in_array($field, ['late_minutes', 'early_leave_minutes', 'actual_work_minutes', 'actual_output', 'rework_qty', 'inspection_qty', 'passed_first_pass_qty', 'defect_qty'], true)) {
             return (int) $value;
         }
         if (in_array($field, ['sop_compliance_flag', 'order_completed_on_time', 'quality_compliance_flag'], true)) {

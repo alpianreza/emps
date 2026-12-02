@@ -413,22 +413,31 @@ class QcAssessmentTest extends TestCase
             ->call('openInvestigateModal', $defect->id)
             ->assertForbidden();
 
-        // QC Admin can record inspection and investigate defect via Livewire
+        // QC Admin can record inspection and investigate defect via Livewire (no operator self-detected field!)
         Livewire::actingAs($this->qcAdmin)
             ->test(QcAssessmentCenter::class)
             ->call('openInspectionModal')
+            ->assertDontSee('Self-Detected')
             ->set('insp_employee_id', (string) $op->id)
             ->set('insp_order_id', (string) $this->order->id)
             ->set('insp_operation_id', (string) $this->operation->id)
             ->set('insp_date', '2026-11-14')
             ->set('insp_qty', '120')
-            ->set('insp_self_detected', '1')
             ->set('def_qty', '1')
             ->set('def_category_id', (string) $this->cats['DEF-SLB']->id)
             ->set('def_root_cause_id', (string) $this->rcas['RCA-MAT']->id)
             ->set('def_rework_qty', '0')
             ->call('saveInspection')
-            ->assertHasNoErrors();
+            ->assertHasNoErrors()
+            ->call('openDetail', $op->id)
+            ->assertSee('Ringkasan Hasil Inspeksi QC (Murni dari Tim QC)')
+            ->assertDontSee('Self-Detected');
+
+        $this->assertDatabaseHas('qc_inspections', [
+            'employee_id' => $op->id,
+            'inspection_qty' => 120,
+            'self_detected_qty' => 0,
+        ]);
 
         Livewire::actingAs($this->qcAdmin)
             ->test(QcAssessmentCenter::class)
@@ -490,7 +499,6 @@ class QcAssessmentTest extends TestCase
             ->set('insp_operation_id', (string) $this->operation->id)
             ->set('insp_date', '2026-11-16')
             ->set('insp_qty', '80')
-            ->set('insp_self_detected', '0')
             ->set('def_qty', '0')
             ->call('saveInspection')
             ->assertHasNoErrors();

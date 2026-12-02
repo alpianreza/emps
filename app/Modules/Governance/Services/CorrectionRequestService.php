@@ -33,7 +33,7 @@ class CorrectionRequestService
     public const ALLOWED_TARGET_FIELDS = [
         'attendance_records' => ['status', 'late_minutes', 'early_leave_minutes', 'actual_work_minutes', 'notes'],
         'production_records' => ['actual_output', 'rework_qty', 'sop_compliance_flag', 'order_completed_on_time', 'notes'],
-        'qc_inspections' => ['inspection_qty', 'passed_first_pass_qty', 'self_detected_qty', 'quality_compliance_flag', 'notes'],
+        'qc_inspections' => ['inspection_qty', 'passed_first_pass_qty', 'defect_qty', 'notes'],
         'safety_violations' => ['status', 'verification_notes'],
     ];
 
