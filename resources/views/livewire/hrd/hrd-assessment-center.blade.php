@@ -318,7 +318,6 @@
                                 </td>
                                 <td class="px-3 py-3">
                                     <p class="font-medium text-slate-800">{{ $lv->leave_type->label() }}</p>
-                                    <span class="text-[10px] text-emerald-700 font-medium">Tidak mengurangi skor absensi</span>
                                 </td>
                                 <td class="px-3 py-3 whitespace-nowrap font-mono tabular-nums text-slate-700">
                                     {{ $lv->start_date->format('d M Y') }} – {{ $lv->end_date->format('d M Y') }} ({{ $lv->total_days }}h)

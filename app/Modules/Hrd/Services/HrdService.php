@@ -386,7 +386,12 @@ class HrdService
                 );
             }
 
-            $totalDays = (int) $start->diffInDays($end) + 1;
+            $totalDays = 0;
+            foreach (CarbonPeriod::create($start, $end) as $day) {
+                if (! $day->isWeekend()) {
+                    $totalDays++;
+                }
+            }
 
             $leave = LeaveRecord::query()->create([
                 'employee_id' => $employee->id,
@@ -610,8 +615,8 @@ class HrdService
                 ->whereDate('work_date', $day->toDateString())
                 ->first();
 
-            // Skip non-working days (e.g. Sundays) if schedule exists
-            if ($schedule && ! $schedule->is_working_day) {
+            // Skip Saturday/Sunday and any scheduled non-working day
+            if (($schedule && ! $schedule->is_working_day) || (! $schedule && $day->isWeekend())) {
                 continue;
             }
 

@@ -227,7 +227,7 @@ class DailyAbsenceExcelImportTest extends TestCase
         $this->assertSame(LeaveType::MATERNITY, $matLeave[0]->leave_type);
         $this->assertSame('2026-11-06', $matLeave[0]->start_date->toDateString());
         $this->assertSame('2026-11-09', $matLeave[0]->end_date->toDateString());
-        $this->assertSame(4, $matLeave[0]->total_days);
+        $this->assertSame(2, $matLeave[0]->total_days); // Fri + Mon only (Sat & Sun excluded)
         $this->assertSame(LeaveApprovalStatus::APPROVED, $matLeave[0]->approval_status);
         $this->assertTrue($matLeave[0]->is_excused);
 
@@ -390,11 +390,12 @@ class DailyAbsenceExcelImportTest extends TestCase
         $this->assertStringContainsString('DYSPEPSIA (Maag)', (string) $dimas27->notes);
         $this->assertStringContainsString('Diubah otomatis dari Alpa', (string) $dimas27->notes);
 
-        // Merged into 1 continuous LeaveRecord spanning Fri 27-11 -> Mon 30-11
+        // Merged into 1 continuous LeaveRecord spanning Fri 27-11 -> Mon 30-11 (2 working days, Sat/Sun excluded)
         $dimasLeaves = LeaveRecord::query()->where('employee_id', $dimas->id)->get();
         $this->assertCount(1, $dimasLeaves);
         $this->assertSame('2026-11-27', $dimasLeaves[0]->start_date->toDateString());
         $this->assertSame('2026-11-30', $dimasLeaves[0]->end_date->toDateString());
+        $this->assertSame(2, $dimasLeaves[0]->total_days);
         $this->assertSame(LeaveType::SICK_DOCTOR, $dimasLeaves[0]->leave_type);
 
         // Dimas gets 100.00 HRD Attendance score (0 Alpha!)
@@ -472,7 +473,9 @@ class DailyAbsenceExcelImportTest extends TestCase
             ->assertHasNoErrors()
             ->assertSet('absencePreview', null)
             ->assertSet('absenceImportResult.dry_run', false)
-            ->assertSee('Rekonsiliasi &amp; Impor Berhasil Disimpan', false);
+            ->assertSee('Rekonsiliasi &amp; Impor Berhasil Disimpan', false)
+            ->call('setTab', 'leaves')
+            ->assertDontSee('Tidak mengurangi skor absensi');
 
         $this->assertGreaterThan(0, AttendanceRecord::query()->where('source', DailyAbsenceExcelImportService::SOURCE_NAME)->count());
         @unlink($xlsxPath);

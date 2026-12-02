@@ -1135,7 +1135,7 @@ class DailyAbsenceExcelImportService
             'start_date' => $start->toDateString(),
             'end_date' => $end->toDateString(),
             'working_days_count' => (int) $span['working_days_count'],
-            'total_days' => (int) $start->diffInDays($end) + 1,
+            'total_days' => (int) $span['working_days_count'],
             'reason' => mb_substr($reason, 0, 500),
         ];
     }
