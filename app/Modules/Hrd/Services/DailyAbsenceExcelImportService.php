@@ -179,6 +179,19 @@ class DailyAbsenceExcelImportService
         }
 
         $employeeIds = array_keys($matchedEmployeeIds);
+
+        // Apply retroactive SAKIT Nx reclassification:
+        // e.g. YHS15348 marked ALPA on Fri 27-11, then SAKIT 'Dimas A 2x' on Mon 30-11 -> Fri 27-11 becomes SAKIT!
+        $retroactiveResult = $this->applyRetroactiveSickStreakReclassification(
+            matchedEntries: $matchedEntries,
+            filterMonth: $filterMonthNormalized,
+        );
+        $matchedEntries = $retroactiveResult['entries'];
+        $retroactiveReclassifications = $retroactiveResult['reclassifications'];
+
+        foreach ($matchedEntries as $entry) {
+            $activeDates[$entry['date']] = true;
+        }
         $datesList = array_keys($activeDates);
         sort($datesList);
 
@@ -307,6 +320,10 @@ class DailyAbsenceExcelImportService
                     'filename' => $originalFilename,
                     'sheet' => $entry['sheet'],
                     'block' => $entry['block'],
+                    'original_excel_block' => $entry['original_excel_block'] ?? $entry['block'],
+                    'retroactive_reclassified' => ! empty($entry['retroactive_from_date']),
+                    'retroactive_from_date' => $entry['retroactive_from_date'] ?? null,
+                    'retroactive_streak' => isset($entry['retroactive_streak_count']) ? $entry['retroactive_streak_count'].'x' : null,
                     'leave_label' => $entry['leave_label'],
                     'diagnosis' => $entry['diagnosis'],
                     'excel_department' => $entry['excel_department'],
@@ -336,9 +353,12 @@ class DailyAbsenceExcelImportService
             'cleaned_stale' => 0,
         ];
 
-        $processedDatesList = array_values(array_unique(array_map(
-            static fn (array $s): string => $s['date'],
-            $parsed['processed_sheets']
+        $processedDatesList = array_values(array_unique(array_merge(
+            array_map(
+                static fn (array $s): string => $s['date'],
+                $parsed['processed_sheets']
+            ),
+            $datesList
         )));
         sort($processedDatesList);
 
@@ -411,6 +431,7 @@ class DailyAbsenceExcelImportService
                     'schedules_created' => $schedulesToCreateCount,
                     'leave_spans_grouped' => count($groupedLeaveSpans),
                     'leave_sync' => $leaveSyncStats,
+                    'retroactive_sick_reclassifications' => count($retroactiveReclassifications),
                     'conflicts_preserved' => count($conflicts),
                     'skipped_locked' => $skippedLocked,
                     'unmatched_niks' => array_keys($unmatchedNiks),
@@ -454,6 +475,8 @@ class DailyAbsenceExcelImportService
             'schedules_to_create' => $schedulesToCreateCount,
             'leave_spans_count' => count($groupedLeaveSpans),
             'leave_sync' => $leaveSyncStats,
+            'retroactive_reclassifications_count' => count($retroactiveReclassifications),
+            'retroactive_reclassifications' => $retroactiveReclassifications,
             'conflicts_count' => count($conflicts),
             'conflicts' => $conflicts,
             'skipped_locked' => $skippedLocked,
@@ -943,6 +966,13 @@ class DailyAbsenceExcelImportService
 
         if ($entry['block'] === 'SAKIT') {
             $diag = trim((string) $entry['diagnosis']);
+            if (! empty($entry['retroactive_from_date'])) {
+                $srcSheet = $entry['retroactive_from_sheet'] ?? $entry['retroactive_from_date'];
+                $streak = isset($entry['retroactive_streak_count']) ? $entry['retroactive_streak_count'].'x' : '';
+                $prefix = $diag !== '' ? "Sakit: {$diag}" : 'Sakit';
+
+                return trim("{$prefix} — Diubah otomatis dari Alpa (rujukan Sakit {$streak} pada {$srcSheet})");
+            }
 
             return $diag !== ''
                 ? "Sakit: {$diag} — Rekap Absen Harian HRD"
@@ -1314,5 +1344,258 @@ class DailyAbsenceExcelImportService
         }
 
         return $hasWeekday || isset($processedDateSet[$start->toDateString()]);
+    }
+
+    /**
+     * Retroactively reclassify earlier ALPA days into SAKIT when HRD later marks an employee
+     * as SAKIT with a consecutive streak count suffix (e.g. 'Dimas A 2x', 'Nanjar P 3x', 'Lilih N 5x').
+     *
+     * Example: YHS15348 marked ALPA on Fri 27-11, then SAKIT 'Dimas A 2x' on Mon 30-11 ->
+     * Mon 30-11 steps back 1 working day (skipping Sat/Sun) to Fri 27-11 and promotes it to SAKIT.
+     *
+     * Also supports incremental single-day uploads: if a preceding working day is not in the uploaded
+     * workbook, checks if DB already has an unlocked 'hrd_absence_excel' UNEXCUSED_ABSENT record for
+     * that employee on that working day (within filterMonth) and promotes it too.
+     *
+     * @param  list<array<string, mixed>>  $matchedEntries
+     * @return array{
+     *   entries: list<array<string, mixed>>,
+     *   reclassifications: list<array{
+     *     employee_id: int,
+     *     employee_code: string,
+     *     employee_name: string,
+     *     department: string,
+     *     date: string,
+     *     source_date: string,
+     *     source_sheet: string,
+     *     streak_label: string,
+     *     diagnosis: string,
+     *     via_db_fallback: bool
+     *   }>
+     * }
+     */
+    private function applyRetroactiveSickStreakReclassification(array $matchedEntries, ?string $filterMonth): array
+    {
+        if ($matchedEntries === []) {
+            return ['entries' => $matchedEntries, 'reclassifications' => []];
+        }
+
+        // Index entries by employee_code => [date => index]
+        /** @var array<string, array<string, int>> $indexByEmpDate */
+        $indexByEmpDate = [];
+        foreach ($matchedEntries as $idx => $entry) {
+            $indexByEmpDate[$entry['employee_code']][$entry['date']] = $idx;
+        }
+
+        // Identify candidate (employee_id, date) lookups for incremental DB fallback
+        $dbFallbackCandidatesByEmp = [];
+        foreach ($matchedEntries as $entry) {
+            if ($entry['block'] !== 'SAKIT') {
+                continue;
+            }
+            $streakCount = $this->extractStreakCount((string) ($entry['excel_name'] ?? ''));
+            if ($streakCount === null || $streakCount < 2) {
+                continue;
+            }
+
+            /** @var Employee $emp */
+            $emp = $entry['employee'];
+            $maxSteps = min($streakCount - 1, 31);
+            $cursor = Carbon::parse($entry['date'])->startOfDay();
+
+            for ($step = 1; $step <= $maxSteps; $step++) {
+                $cursor = $this->previousWorkingDate($cursor);
+                $prevDateStr = $cursor->toDateString();
+
+                if ($filterMonth !== null && substr($prevDateStr, 0, 7) !== $filterMonth) {
+                    break;
+                }
+
+                if (! isset($indexByEmpDate[$entry['employee_code']][$prevDateStr])) {
+                    $dbFallbackCandidatesByEmp[$emp->id][$prevDateStr] = true;
+                }
+            }
+        }
+
+        // Batch-load any previously Excel-imported unlocked UNEXCUSED_ABSENT records for fallback dates
+        /** @var array<string, AttendanceRecord> $priorExcelAlpaInDb */
+        $priorExcelAlpaInDb = [];
+        if ($dbFallbackCandidatesByEmp !== []) {
+            $empIdsToCheck = array_keys($dbFallbackCandidatesByEmp);
+            $datesToCheck = [];
+            foreach ($dbFallbackCandidatesByEmp as $dateMap) {
+                foreach (array_keys($dateMap) as $d) {
+                    $datesToCheck[$d] = true;
+                }
+            }
+
+            AttendanceRecord::query()
+                ->whereIn('employee_id', $empIdsToCheck)
+                ->whereIn('attendance_date', array_keys($datesToCheck))
+                ->where('source', self::SOURCE_NAME)
+                ->where('status', AttendanceStatus::UNEXCUSED_ABSENT->value)
+                ->where('is_locked', false)
+                ->get()
+                ->each(static function (AttendanceRecord $rec) use (&$priorExcelAlpaInDb): void {
+                    $priorExcelAlpaInDb[$rec->employee_id.'|'.$rec->attendance_date->toDateString()] = $rec;
+                });
+        }
+
+        $reclassifications = [];
+        $synthesizedEntries = [];
+
+        // Iterate chronologically (already sorted ASC by sheet date) so earliest SAKIT Nx diagnosis wins cleanly
+        foreach ($matchedEntries as $entry) {
+            if ($entry['block'] !== 'SAKIT') {
+                continue;
+            }
+
+            $streakCount = $this->extractStreakCount((string) ($entry['excel_name'] ?? ''));
+            if ($streakCount === null || $streakCount < 2) {
+                continue;
+            }
+
+            /** @var Employee $emp */
+            $emp = $entry['employee'];
+            $empCode = $entry['employee_code'];
+            $maxSteps = min($streakCount - 1, 31);
+            $cursor = Carbon::parse($entry['date'])->startOfDay();
+
+            for ($step = 1; $step <= $maxSteps; $step++) {
+                $cursor = $this->previousWorkingDate($cursor);
+                $prevDateStr = $cursor->toDateString();
+
+                if ($filterMonth !== null && substr($prevDateStr, 0, 7) !== $filterMonth) {
+                    break;
+                }
+
+                // Case A: Preceding working day exists in the uploaded workbook
+                if (isset($indexByEmpDate[$empCode][$prevDateStr])) {
+                    $prevIdx = $indexByEmpDate[$empCode][$prevDateStr];
+                    $prevBlock = $matchedEntries[$prevIdx]['block'];
+
+                    if ($prevBlock === 'ALPA') {
+                        $matchedEntries[$prevIdx]['original_excel_block'] = 'ALPA';
+                        $matchedEntries[$prevIdx]['block'] = 'SAKIT';
+                        $matchedEntries[$prevIdx]['target_status'] = AttendanceStatus::SICK_VERIFIED;
+                        $matchedEntries[$prevIdx]['leave_type'] = LeaveType::SICK_DOCTOR;
+                        $matchedEntries[$prevIdx]['leave_label'] = 'Sakit';
+                        $matchedEntries[$prevIdx]['normalized_sub_label'] = 'sakit';
+                        $matchedEntries[$prevIdx]['diagnosis'] = $entry['diagnosis'];
+                        $matchedEntries[$prevIdx]['retroactive_from_date'] = $entry['date'];
+                        $matchedEntries[$prevIdx]['retroactive_from_sheet'] = $entry['sheet'];
+                        $matchedEntries[$prevIdx]['retroactive_streak_count'] = $streakCount;
+
+                        $reclassifications[] = [
+                            'employee_id' => $emp->id,
+                            'employee_code' => $emp->employee_code,
+                            'employee_name' => $emp->full_name,
+                            'department' => $emp->department?->name ?? $entry['excel_department'],
+                            'date' => $prevDateStr,
+                            'source_date' => $entry['date'],
+                            'source_sheet' => $entry['sheet'],
+                            'streak_label' => "{$streakCount}x",
+                            'diagnosis' => (string) $entry['diagnosis'],
+                            'via_db_fallback' => false,
+                        ];
+
+                        continue;
+                    }
+
+                    if ($prevBlock === 'SAKIT') {
+                        // Already SAKIT as part of the same streak -> keep stepping back
+                        continue;
+                    }
+
+                    // Hit an unrelated CUTI_IZIN entry -> stop walking back
+                    break;
+                }
+
+                // Case B (Incremental Upload): Not in uploaded workbook, check prior DB 'hrd_absence_excel' ALPA
+                $dbKey = $emp->id.'|'.$prevDateStr;
+                if (isset($priorExcelAlpaInDb[$dbKey])) {
+                    $prevSheetLabel = $cursor->format('d-m-Y');
+                    $synthEntry = [
+                        'date' => $prevDateStr,
+                        'sheet' => $prevSheetLabel,
+                        'row' => 0,
+                        'block' => 'SAKIT',
+                        'original_excel_block' => 'ALPA',
+                        'employee_code' => $empCode,
+                        'employee' => $emp,
+                        'excel_name' => $entry['excel_name'],
+                        'excel_department' => $entry['excel_department'],
+                        'diagnosis' => $entry['diagnosis'],
+                        'leave_label' => 'Sakit',
+                        'normalized_sub_label' => 'sakit',
+                        'target_status' => AttendanceStatus::SICK_VERIFIED,
+                        'leave_type' => LeaveType::SICK_DOCTOR,
+                        'retroactive_from_date' => $entry['date'],
+                        'retroactive_from_sheet' => $entry['sheet'],
+                        'retroactive_streak_count' => $streakCount,
+                    ];
+
+                    $synthesizedEntries[] = $synthEntry;
+                    unset($priorExcelAlpaInDb[$dbKey]);
+
+                    $reclassifications[] = [
+                        'employee_id' => $emp->id,
+                        'employee_code' => $emp->employee_code,
+                        'employee_name' => $emp->full_name,
+                        'department' => $emp->department?->name ?? $entry['excel_department'],
+                        'date' => $prevDateStr,
+                        'source_date' => $entry['date'],
+                        'source_sheet' => $entry['sheet'],
+                        'streak_label' => "{$streakCount}x",
+                        'diagnosis' => (string) $entry['diagnosis'],
+                        'via_db_fallback' => true,
+                    ];
+
+                    continue;
+                }
+
+                // Gap in Excel & no prior Excel ALPA in DB (e.g. employee clocked in half-day) -> stop safely
+                break;
+            }
+        }
+
+        if ($synthesizedEntries !== []) {
+            $matchedEntries = array_merge($matchedEntries, $synthesizedEntries);
+            usort($matchedEntries, static fn (array $a, array $b): int => [$a['date'], $a['employee_code']] <=> [$b['date'], $b['employee_code']]);
+        }
+
+        usort($reclassifications, static fn (array $a, array $b): int => [$a['date'], $a['employee_code']] <=> [$b['date'], $b['employee_code']]);
+
+        return [
+            'entries' => $matchedEntries,
+            'reclassifications' => $reclassifications,
+        ];
+    }
+
+    /**
+     * Extract consecutive day count from HRD Excel name suffix (e.g. 'Dimas A 2x' -> 2, 'Lilih N 5x' -> 5).
+     */
+    private function extractStreakCount(string $excelName): ?int
+    {
+        if (preg_match('/(?:^|\s)(\d+)\s*x\b/i', trim($excelName), $m)) {
+            $n = (int) $m[1];
+
+            return $n >= 2 ? $n : null;
+        }
+
+        return null;
+    }
+
+    /**
+     * Step backward by 1 regular working day (skipping Saturday and Sunday).
+     */
+    private function previousWorkingDate(Carbon $date): Carbon
+    {
+        $cursor = $date->copy()->subDay();
+        while ($cursor->isWeekend()) {
+            $cursor->subDay();
+        }
+
+        return $cursor;
     }
 }

@@ -301,6 +301,152 @@ class DailyAbsenceExcelImportTest extends TestCase
         $this->assertDatabaseHas('leave_records', ['id' => $manualLeave->id]);
     }
 
+    public function test_retroactive_sakit_nx_reclassifies_preceding_alpa_days_across_weekend_and_multiday_streaks(): void
+    {
+        $this->actingAs($this->hrdAdmin);
+
+        $dept = Department::query()->firstOrFail();
+        $section = Section::query()->where('department_id', $dept->id)->first();
+        $position = Position::query()->firstOrFail();
+        $location = WorkLocation::query()->firstOrFail();
+
+        // Exact user case: YHS15348 Dimas A (Fri 27-11 ALPA -> Mon 30-11 SAKIT 2x DYSPEPSIA)
+        $dimas = $this->makeEmployee('YHS15348', 'Dimas Arya Putra', $dept->id, $section?->id, $position->id, $location->id);
+        // Multi-day streak + unrelated earlier ALPA (12-11 must stay ALPA, 24-11 & 25-11 become SAKIT from 26-11 3x)
+        $jihan = $this->makeEmployee('YHS15803', 'Jihan', $dept->id, $section?->id, $position->id, $location->id);
+
+        foreach (['2026-11-27', '2026-11-30'] as $d) {
+            AttendanceSchedule::query()->create([
+                'employee_id' => $dimas->id,
+                'work_date' => $d,
+                'shift_code' => 'SHIFT-REG',
+                'scheduled_start' => '07:30:00',
+                'scheduled_end' => '16:30:00',
+                'scheduled_minutes' => 480,
+                'break_minutes' => 60,
+                'is_working_day' => true,
+                'source' => 'fingerprint_import',
+                'created_by' => $this->hrdAdmin->id,
+            ]);
+            AttendanceRecord::query()->create([
+                'employee_id' => $dimas->id,
+                'attendance_date' => $d,
+                'status' => AttendanceStatus::UNEXCUSED_ABSENT,
+                'source' => 'fingerprint_import',
+                'is_locked' => false,
+                'recorded_by' => $this->hrdAdmin->id,
+            ]);
+        }
+
+        $tmpPath = storage_path('framework/testing/test-retroactive-nx.xlsx');
+        @mkdir(dirname($tmpPath), 0777, true);
+        $spreadsheet = new Spreadsheet;
+
+        $s12 = $spreadsheet->getActiveSheet();
+        $s12->setTitle('12-11-2026');
+        $this->setupStandardHeaders($s12, 21);
+        $s12->fromArray(['YHS15803', 'Jihan', 'Finishing'], null, 'C2'); // Unrelated ALPA
+
+        $s24 = $spreadsheet->createSheet();
+        $s24->setTitle('24-11-2026');
+        $this->setupStandardHeaders($s24, 21);
+        $s24->fromArray(['YHS15803', 'Jihan', 'Finishing'], null, 'C2');
+
+        $s25 = $spreadsheet->createSheet();
+        $s25->setTitle('25-11-2026');
+        $this->setupStandardHeaders($s25, 21);
+        $s25->fromArray(['YHS15803', 'Jihan 2x', 'Finishing'], null, 'C2');
+
+        $s26 = $spreadsheet->createSheet();
+        $s26->setTitle('26-11-2026');
+        $this->setupStandardHeaders($s26, 21);
+        $s26->fromArray(['YHS15803', 'Jihan 3x', 'Finishing', 'SINUSITIS'], null, 'G2');
+
+        $s27 = $spreadsheet->createSheet();
+        $s27->setTitle('27-11-2026');
+        $this->setupStandardHeaders($s27, 21);
+        $s27->fromArray(['YHS15348', 'Dimas A', 'QC'], null, 'C2'); // Friday ALPA
+
+        $s30 = $spreadsheet->createSheet();
+        $s30->setTitle('30-11-2026 ');
+        $this->setupStandardHeaders($s30, 21);
+        $s30->fromArray(['YHS15348', 'Dimas A 2x', 'QC', 'DYSPEPSIA (Maag)'], null, 'G2'); // Monday SAKIT 2x
+
+        (new Xlsx($spreadsheet))->save($tmpPath);
+
+        $service = app(DailyAbsenceExcelImportService::class);
+        $res = $service->importFromPath($tmpPath, 'retro.xlsx', '2026-11', $this->hrdAdmin->id);
+
+        // 3 days retroactively converted: Dimas 27-11 + Jihan 24-11 & 25-11
+        $this->assertSame(3, $res['retroactive_reclassifications_count']);
+        $this->assertSame(1, $res['counts_by_block']['ALPA']); // Only Jihan 12-11 remains ALPA
+        $this->assertSame(5, $res['counts_by_block']['SAKIT']); // Dimas x2 + Jihan x3
+
+        // Verify YHS15348 on Fri 2026-11-27 AND Mon 2026-11-30 are BOTH SICK_VERIFIED!
+        $dimas27 = AttendanceRecord::query()->where('employee_id', $dimas->id)->whereDate('attendance_date', '2026-11-27')->firstOrFail();
+        $dimas30 = AttendanceRecord::query()->where('employee_id', $dimas->id)->whereDate('attendance_date', '2026-11-30')->firstOrFail();
+        $this->assertSame(AttendanceStatus::SICK_VERIFIED, $dimas27->status);
+        $this->assertSame(AttendanceStatus::SICK_VERIFIED, $dimas30->status);
+        $this->assertStringContainsString('DYSPEPSIA (Maag)', (string) $dimas27->notes);
+        $this->assertStringContainsString('Diubah otomatis dari Alpa', (string) $dimas27->notes);
+
+        // Merged into 1 continuous LeaveRecord spanning Fri 27-11 -> Mon 30-11
+        $dimasLeaves = LeaveRecord::query()->where('employee_id', $dimas->id)->get();
+        $this->assertCount(1, $dimasLeaves);
+        $this->assertSame('2026-11-27', $dimasLeaves[0]->start_date->toDateString());
+        $this->assertSame('2026-11-30', $dimasLeaves[0]->end_date->toDateString());
+        $this->assertSame(LeaveType::SICK_DOCTOR, $dimasLeaves[0]->leave_type);
+
+        // Dimas gets 100.00 HRD Attendance score (0 Alpha!)
+        $dimasEval = app(HrdScoringService::class)->evaluate($dimas, '2026-11-01', '2026-11-30');
+        $this->assertTrue($dimasEval['is_complete']);
+        $this->assertSame(0, $dimasEval['metrics']['unexcused_absent_days']);
+        $this->assertSame('100.00', $dimasEval['indicators']['HRD-ATT']['score']);
+
+        // Jihan's unrelated 12-11 MUST remain UNEXCUSED_ABSENT while 24-11 & 25-11 became SICK_VERIFIED
+        $jihan12 = AttendanceRecord::query()->where('employee_id', $jihan->id)->whereDate('attendance_date', '2026-11-12')->firstOrFail();
+        $jihan24 = AttendanceRecord::query()->where('employee_id', $jihan->id)->whereDate('attendance_date', '2026-11-24')->firstOrFail();
+        $this->assertSame(AttendanceStatus::UNEXCUSED_ABSENT, $jihan12->status);
+        $this->assertSame(AttendanceStatus::SICK_VERIFIED, $jihan24->status);
+
+        @unlink($tmpPath);
+    }
+
+    public function test_incremental_single_sheet_sakit_2x_promotes_previous_excel_alpa_in_db(): void
+    {
+        $this->actingAs($this->hrdAdmin);
+
+        $pathDay1 = storage_path('framework/testing/test-inc-day1.xlsx');
+        $pathDay2 = storage_path('framework/testing/test-inc-day2.xlsx');
+
+        // Upload 1: Only Friday 27-11 sheet where empAlpa is ALPA
+        $this->writeSingleDayWorkbook($pathDay1, '27-11-2026', alpa: [['YHS16431', 'Leni H', 'Sewing L01']], sakit: [], cuti: []);
+        $service = app(DailyAbsenceExcelImportService::class);
+        $service->importFromPath($pathDay1, 'day1.xlsx', '2026-11', $this->hrdAdmin->id);
+
+        $rec27 = AttendanceRecord::query()->where('employee_id', $this->empAlpa->id)->whereDate('attendance_date', '2026-11-27')->firstOrFail();
+        $this->assertSame(AttendanceStatus::UNEXCUSED_ABSENT, $rec27->status);
+
+        // Upload 2: Only Monday 30-11 sheet where empAlpa is SAKIT 'Leni H 2x' (27-11 NOT in workbook!)
+        $this->writeSingleDayWorkbook($pathDay2, '30-11-2026', alpa: [], sakit: [['YHS16431', 'Leni H 2x', 'Sewing L01', 'GASTRITIS']], cuti: []);
+        $res2 = $service->importFromPath($pathDay2, 'day2.xlsx', '2026-11', $this->hrdAdmin->id);
+
+        $this->assertSame(1, $res2['retroactive_reclassifications_count']);
+        $this->assertTrue($res2['retroactive_reclassifications'][0]['via_db_fallback']);
+
+        $rec27->refresh();
+        $this->assertSame(AttendanceStatus::SICK_VERIFIED, $rec27->status);
+        $this->assertStringContainsString('GASTRITIS', (string) $rec27->notes);
+
+        $leaves = LeaveRecord::query()->where('employee_id', $this->empAlpa->id)->get();
+        $this->assertCount(1, $leaves);
+        $this->assertSame('2026-11-27', $leaves[0]->start_date->toDateString());
+        $this->assertSame('2026-11-30', $leaves[0]->end_date->toDateString());
+
+        @unlink($pathDay1);
+        @unlink($pathDay2);
+    }
+
     public function test_livewire_hrd_assessment_center_preview_and_import_flow_with_rbac(): void
     {
         $xlsxPath = $this->buildTestWorkbook(storage_path('framework/testing/test-livewire-absen.xlsx'));

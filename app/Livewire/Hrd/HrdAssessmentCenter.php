@@ -385,9 +385,14 @@ class HrdAssessmentCenter extends Component
 
         $written = number_format((int) ($result['records_to_write'] ?? 0));
         $reconciled = number_format((int) ($result['reconciled_from_absent'] ?? 0));
+        $retro = (int) ($result['retroactive_reclassifications_count'] ?? 0);
         $conflicts = (int) ($result['conflicts_count'] ?? 0);
 
-        $msg = "Rekonsiliasi rekap absensi selesai: {$written} catatan tersimpan ({$reconciled} dikoreksi dari Mangkir ke Sakit/Cuti).";
+        $msg = "Rekonsiliasi rekap absensi selesai: {$written} catatan tersimpan ({$reconciled} dikoreksi dari Mangkir ke Sakit/Cuti";
+        if ($retro > 0) {
+            $msg .= ", termasuk {$retro} hari Alpa diubah otomatis ke Sakit dari keterangan 2x/3x+";
+        }
+        $msg .= ').';
         if ($conflicts > 0) {
             $msg .= " {$conflicts} konflik fingerprint dipertahankan untuk dicek HRD.";
         }

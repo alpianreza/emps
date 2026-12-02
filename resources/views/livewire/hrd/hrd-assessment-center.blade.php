@@ -695,6 +695,7 @@
                         <p class="font-semibold text-slate-800">Aturan Rekonsiliasi Otomatis:</p>
                         <ul class="list-disc pl-4 space-y-1">
                             <li>Membaca otomatis semua sheet tanggal berformat <code class="font-mono text-slate-900">dd-mm-yyyy</code> (blok <strong>ALPA</strong>, <strong>SAKIT</strong> + diagnosa multi-baris, dan <strong>CUTI &amp; IZIN</strong>); sheet non-tanggal dan catatan bawah tabel diabaikan.</li>
+                            <li><strong>Koreksi Retroaktif Sakit Beruntun (<code class="font-mono text-slate-900">2x/3x+</code>):</strong> Jika karyawan awalnya tercatat <em>Alpa</em> lalu di hari kerja berikutnya tercatat <em>Sakit 2x/3x/5x</em>, hari-hari kerja <em>Alpa</em> sebelumnya (melewati akhir pekan) otomatis diubah menjadi <strong>Sakit</strong> dengan diagnosa yang sama.</li>
                             <li><strong>Sakit, Cuti Tahunan/Melahirkan/Khusus/Keguguran, dan Ijin</strong> dicatat resmi (<code class="font-mono text-slate-900">excused</code>) &amp; digabung otomatis ke tab <em>Cuti &amp; Sakit Resmi</em> tanpa mengurangi skor kehadiran.</li>
                             <li><strong>Perlindungan Bukti Fingerprint:</strong> Jika karyawan memiliki bukti scan <em>Hadir/Terlambat</em> pada hari yang sama, data fingerprint <strong>dipertahankan</strong> dan baris ditampilkan sebagai peringatan konflik.</li>
                         </ul>
@@ -810,6 +811,52 @@
                                     <p>{{ $absReport['merged_multiline_diagnoses'] }} baris lanjutan diagnosa <em>Sakit</em> digabung otomatis.</p>
                                 @endif
                             </div>
+
+                            <!-- Retroactive ALPA -> SAKIT (Nx) Reclassification Table -->
+                            @if (($absReport['retroactive_reclassifications_count'] ?? 0) > 0)
+                                <div class="rounded-lg border border-sky-200 bg-sky-50/70 p-3 space-y-2">
+                                    <div class="flex items-start gap-2">
+                                        <x-lucide-refresh-cw class="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                                        <div>
+                                            <p class="font-semibold text-sky-900">
+                                                {{ $absReport['retroactive_reclassifications_count'] }} Hari Alpa Otomatis Diubah ke Sakit (Keterangan 2x/3x+)
+                                            </p>
+                                            <p class="text-[11px] text-sky-800">
+                                                Karyawan di bawah awalnya masuk blok Alpa lalu di hari kerja berikutnya tercatat Sakit beruntun (mis. 2x/3x/5x), sehingga hari Alpa sebelumnya otomatis direklasifikasi menjadi Sakit.
+                                            </p>
+                                        </div>
+                                    </div>
+                                    <div class="overflow-x-auto max-h-40 rounded-md border border-sky-200 bg-white">
+                                        <table class="min-w-full divide-y divide-sky-100 text-[11px]">
+                                            <thead class="bg-sky-50/70 sticky top-0">
+                                                <tr>
+                                                    <th class="px-2.5 py-1.5 text-left font-semibold text-sky-900">Tgl Diubah</th>
+                                                    <th class="px-2.5 py-1.5 text-left font-semibold text-sky-900">Karyawan</th>
+                                                    <th class="px-2.5 py-1.5 text-left font-semibold text-sky-900">Rujukan Sakit</th>
+                                                    <th class="px-2.5 py-1.5 text-left font-semibold text-sky-900">Diagnosa</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody class="divide-y divide-slate-100">
+                                                @foreach ($absReport['retroactive_reclassifications'] as $rc)
+                                                    <tr>
+                                                        <td class="px-2.5 py-1.5 font-mono whitespace-nowrap text-slate-700">{{ $rc['date'] }}</td>
+                                                        <td class="px-2.5 py-1.5">
+                                                            <span class="font-medium text-slate-900">{{ $rc['employee_name'] }}</span>
+                                                            <span class="block font-mono text-[10px] text-slate-500">{{ $rc['employee_code'] }} · {{ $rc['department'] }}</span>
+                                                        </td>
+                                                        <td class="px-2.5 py-1.5 font-mono whitespace-nowrap text-sky-800">
+                                                            {{ $rc['source_date'] }} ({{ $rc['streak_label'] }})
+                                                        </td>
+                                                        <td class="px-2.5 py-1.5 text-slate-700 max-w-[180px] truncate" title="{{ $rc['diagnosis'] }}">
+                                                            {{ $rc['diagnosis'] !== '' ? $rc['diagnosis'] : 'Sakit' }}
+                                                        </td>
+                                                    </tr>
+                                                @endforeach
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            @endif
 
                             <!-- Fingerprint Conflicts Table (Rule A1: Preserved & Flagged) -->
                             @if (($absReport['conflicts_count'] ?? 0) > 0)
