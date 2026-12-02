@@ -10,6 +10,7 @@ use App\Modules\Employee\Models\Employee;
 use App\Modules\Employee\Services\EmployeeService;
 use App\Modules\Governance\Enums\RoleName;
 use App\Modules\Governance\Models\AuditLog;
+use App\Modules\Governance\Models\SystemSetting;
 use App\Modules\Organization\Models\Department;
 use App\Modules\Organization\Models\Position;
 use App\Modules\Organization\Models\Section;
@@ -74,6 +75,8 @@ class QcAssessmentTest extends TestCase
             KpiTemplateSeeder::class,
             QcMasterSeeder::class,
         ]);
+
+        SystemSetting::setBoolean('enable_smv_module', true);
 
         $this->qcAdmin = User::factory()->create(['is_active' => true]);
         $this->qcAdmin->assignRole(RoleName::QC_ADMIN->value);

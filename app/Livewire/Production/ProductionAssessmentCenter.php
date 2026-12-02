@@ -5,12 +5,14 @@ namespace App\Livewire\Production;
 use App\Livewire\Concerns\HasEmployeePicker;
 use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Models\Employee;
+use App\Modules\Governance\Models\SystemSetting;
 use App\Modules\Organization\Models\Department;
 use App\Modules\Organization\Models\Section;
 use App\Modules\Production\Enums\DowntimeCategory;
 use App\Modules\Production\Enums\OperationDifficulty;
 use App\Modules\Production\Enums\ProductionOrderStatus;
 use App\Modules\Production\Models\DowntimeRecord;
+use App\Modules\Production\Models\LineProductionRecord;
 use App\Modules\Production\Models\ProductionOperation;
 use App\Modules\Production\Models\ProductionOrder;
 use App\Modules\Production\Models\ProductionRecord;
@@ -36,8 +38,35 @@ class ProductionAssessmentCenter extends Component
 
     public string $filterSectionId = '';
 
+    public string $filterDepartmentId = '';
+
     // Breakdown Drawer
     public ?int $detailEmployeeId = null;
+
+    // Record Daily Line Output Modal (Non-SMV Mode)
+    public bool $showLineOutputModal = false;
+
+    public string $line_department_id = '';
+
+    public string $line_date = '';
+
+    public string $line_order_id = '';
+
+    public string $line_style_code = '';
+
+    public string $line_target_output = '';
+
+    public string $line_actual_output = '';
+
+    public string $line_standard_manpower = '';
+
+    public string $line_actual_manpower = '';
+
+    public string $line_standard_working_minutes = '480';
+
+    public string $line_actual_working_minutes = '480';
+
+    public string $line_notes = '';
 
     // Record Production Output Modal
     public bool $showOutputModal = false;
@@ -116,14 +145,108 @@ class ProductionAssessmentCenter extends Component
     public function mount(): void
     {
         abort_unless(Auth::user()?->can('production.view'), 403);
+        $this->activeTab = SystemSetting::isSmvEnabled() ? 'scores' : 'lines';
     }
 
     public function setTab(string $tab): void
     {
-        if (in_array($tab, ['scores', 'outputs', 'orders', 'downtime'], true)) {
+        $allowed = SystemSetting::isSmvEnabled()
+            ? ['scores', 'outputs', 'orders', 'downtime']
+            : ['lines', 'scores', 'outputs', 'orders', 'downtime'];
+
+        if (in_array($tab, $allowed, true)) {
             $this->activeTab = $tab;
             $this->resetPage();
         }
+    }
+
+    public function updatingFilterDepartmentId(): void
+    {
+        $this->resetPage();
+    }
+
+    public function updatedLineDepartmentId(string $value): void
+    {
+        if ($value === '' || ! is_numeric($value)) {
+            return;
+        }
+
+        $activeCount = Employee::query()
+            ->where('department_id', (int) $value)
+            ->whereIn('employment_status', [EmploymentStatus::ACTIVE->value, EmploymentStatus::PROBATION->value])
+            ->count();
+
+        if ($activeCount > 0) {
+            $this->line_standard_manpower = (string) $activeCount;
+            $this->line_actual_manpower = (string) $activeCount;
+        }
+    }
+
+    // --- Record Daily Line Output (Non-SMV Mode) ---
+    public function openLineOutputModal(?int $departmentId = null): void
+    {
+        abort_unless(Auth::user()?->can('production.manage'), 403);
+        $this->resetValidation();
+        $this->reset([
+            'line_department_id', 'line_order_id', 'line_style_code',
+            'line_target_output', 'line_actual_output',
+            'line_standard_manpower', 'line_actual_manpower', 'line_notes',
+        ]);
+        $this->line_date = Carbon::parse($this->selectedMonth.'-01')->isSameMonth(now())
+            ? now()->toDateString()
+            : Carbon::parse($this->selectedMonth.'-15')->toDateString();
+        $this->line_standard_working_minutes = '480';
+        $this->line_actual_working_minutes = '480';
+
+        if ($departmentId) {
+            $this->line_department_id = (string) $departmentId;
+            $this->updatedLineDepartmentId((string) $departmentId);
+        }
+
+        $this->showLineOutputModal = true;
+    }
+
+    public function saveLineOutput(ProductionService $prodService): void
+    {
+        abort_unless(Auth::user()?->can('production.manage'), 403);
+
+        $validated = $this->validate([
+            'line_department_id' => ['required', 'exists:departments,id'],
+            'line_date' => ['required', 'date'],
+            'line_order_id' => ['nullable', 'exists:production_orders,id'],
+            'line_style_code' => ['nullable', 'string', 'max:60'],
+            'line_target_output' => ['required', 'integer', 'min:1'],
+            'line_actual_output' => ['required', 'integer', 'min:0'],
+            'line_standard_manpower' => ['required', 'integer', 'min:1', 'max:500'],
+            'line_actual_manpower' => ['required', 'integer', 'min:1', 'max:500'],
+            'line_standard_working_minutes' => ['required', 'integer', 'min:60', 'max:960'],
+            'line_actual_working_minutes' => ['required', 'integer', 'min:60', 'max:960'],
+            'line_notes' => ['nullable', 'string', 'max:500'],
+        ], [
+            'line_department_id.required' => 'Line / departemen produksi wajib dipilih.',
+            'line_target_output.required' => 'Target produksi line (pcs) wajib diisi.',
+            'line_actual_output.required' => 'Output aktual line (pcs) wajib diisi.',
+            'line_standard_manpower.required' => 'Jumlah manpower standar wajib diisi.',
+            'line_actual_manpower.required' => 'Jumlah manpower hadir aktual wajib diisi.',
+        ]);
+
+        $record = $prodService->recordLineProduction([
+            'department_id' => $validated['line_department_id'],
+            'production_order_id' => $validated['line_order_id'] ?: null,
+            'style_code' => $validated['line_style_code'] ?: null,
+            'record_date' => $validated['line_date'],
+            'target_output' => $validated['line_target_output'],
+            'actual_output' => $validated['line_actual_output'],
+            'standard_manpower' => $validated['line_standard_manpower'],
+            'actual_manpower' => $validated['line_actual_manpower'],
+            'standard_working_minutes' => $validated['line_standard_working_minutes'],
+            'actual_working_minutes' => $validated['line_actual_working_minutes'],
+            'notes' => $validated['line_notes'] ?: null,
+        ]);
+
+        $this->showLineOutputModal = false;
+        $ach = $record->achievementPercentage();
+        $this->dispatch('toast', type: 'success', message: "Output {$record->department->name} ({$record->record_date->format('d M Y')}) tercatat: {$record->actual_output}/{$record->target_output} pcs ({$ach}%).");
     }
 
     public function updatingSearch(): void
@@ -335,83 +458,157 @@ class ProductionAssessmentCenter extends Component
 
     public function render(ProductionScoringService $scoringService): View
     {
+        $smvEnabled = SystemSetting::isSmvEnabled();
         $dt = Carbon::createFromFormat('Y-m', $this->selectedMonth) ?: now();
         $periodStart = Carbon::createFromDate($dt->year, $dt->month, 1)->startOfDay();
         $periodEnd = $periodStart->copy()->endOfMonth()->startOfDay();
         $term = '%'.trim($this->search).'%';
+        $activeStatuses = [EmploymentStatus::ACTIVE->value, EmploymentStatus::PROBATION->value];
+        $startStr = $periodStart->toDateString();
+        $endStr = $periodEnd->toDateString();
 
-        $prodDeptIds = Department::query()
+        $prodDepartments = Department::query()
             ->where('is_active', true)
             ->where(function ($q): void {
                 $q->whereIn('code', ['PROD', 'CUT', 'PCK', 'IRN', 'FIN', 'WSH', 'AWSH', 'SMP'])
                     ->orWhere('code', 'like', 'SEW-%');
             })
-            ->pluck('id')
-            ->all();
-        $prodDept = Department::query()->where('code', 'PROD')->first();
-        $prodSections = $prodDept
-            ? Section::query()->where('department_id', $prodDept->id)->where('is_active', true)->orderBy('name')->get()
-            : collect();
+            ->withCount(['employees as active_employees_count' => fn ($q) => $q->whereIn('employment_status', $activeStatuses)])
+            ->orderBy('code')
+            ->get();
 
-        $activeStatuses = [EmploymentStatus::ACTIVE->value, EmploymentStatus::PROBATION->value];
-        $startStr = $periodStart->toDateString();
-        $endStr = $periodEnd->toDateString();
-
-        $idsWithOutput = ProductionRecord::query()
+        $prodDeptIds = $prodDepartments->pluck('id')->all();
+        // Production lines that have active employees (or recorded line production in the period)
+        $deptIdsWithLineData = LineProductionRecord::query()
             ->whereDate('record_date', '>=', $startStr)
             ->whereDate('record_date', '<=', $endStr)
             ->distinct()
-            ->pluck('employee_id')
+            ->pluck('department_id')
             ->map(static fn ($id): int => (int) $id)
             ->all();
+
+        $prodLines = $prodDepartments
+            ->filter(static fn (Department $d): bool => ((int) $d->getAttribute('active_employees_count')) > 0 || in_array($d->id, $deptIdsWithLineData, true))
+            ->values();
+
+        $prodDept = $prodDepartments->firstWhere('code', 'PROD');
+        $prodSections = $prodDept
+            ? Section::query()->where('department_id', $prodDept->id)->where('is_active', true)->orderBy('name')->get()
+            : collect();
 
         $baseEmpQuery = Employee::query()
             ->with(['department', 'section', 'position'])
             ->whereIn('employment_status', $activeStatuses)
             ->when($prodDeptIds !== [], fn ($q) => $q->whereIn('department_id', $prodDeptIds))
+            ->when($this->filterDepartmentId !== '', fn ($q) => $q->where('department_id', (int) $this->filterDepartmentId))
             ->when($this->filterSectionId !== '', fn ($q) => $q->where('section_id', (int) $this->filterSectionId))
             ->when($this->search !== '', function ($q) use ($term): void {
                 $q->where(function ($sub) use ($term): void {
                     $sub->where('full_name', 'ilike', $term)
-                        ->orWhere('employee_code', 'ilike', $term);
+                        ->orWhere('employee_code', 'ilike', $term)
+                        ->orWhereHas('department', fn ($dq) => $dq->where('name', 'ilike', $term));
                 });
             });
 
         $totalProdCount = (clone $baseEmpQuery)->count();
-
         $completeCount = 0;
         $scoreSum = '0.00';
         $totalEarnedSmv = '0.00';
         $evalCache = [];
+        $lineSummaries = [];
+        $totalLineActualOutput = 0;
+        $totalLineTargetOutput = 0;
+        $activeLinesWithData = 0;
 
-        if (! empty($idsWithOutput)) {
-            $withDataEmployees = (clone $baseEmpQuery)
-                ->whereIn('id', $idsWithOutput)
-                ->orderBy('employee_code')
-                ->limit(250)
-                ->get();
+        if ($smvEnabled) {
+            $idsWithOutput = ProductionRecord::query()
+                ->whereDate('record_date', '>=', $startStr)
+                ->whereDate('record_date', '<=', $endStr)
+                ->distinct()
+                ->pluck('employee_id')
+                ->map(static fn ($id): int => (int) $id)
+                ->all();
 
-            foreach ($withDataEmployees as $emp) {
-                $ev = $scoringService->evaluate($emp, $periodStart, $periodEnd);
-                $evalCache[$emp->id] = $ev;
-                if ($ev['is_complete'] && $ev['total_score'] !== null) {
-                    $completeCount++;
-                    $scoreSum = bcadd($scoreSum, $ev['total_score'], 4);
-                    $totalEarnedSmv = bcadd($totalEarnedSmv, (string) $ev['metrics']['earned_standard_minutes'], 2);
+            if (! empty($idsWithOutput)) {
+                $withDataEmployees = (clone $baseEmpQuery)
+                    ->whereIn('id', $idsWithOutput)
+                    ->orderBy('employee_code')
+                    ->limit(250)
+                    ->get();
+
+                foreach ($withDataEmployees as $emp) {
+                    $ev = $scoringService->evaluate($emp, $periodStart, $periodEnd);
+                    $evalCache[$emp->id] = $ev;
+                    if ($ev['is_complete'] && $ev['total_score'] !== null) {
+                        $completeCount++;
+                        $scoreSum = bcadd($scoreSum, $ev['total_score'], 4);
+                        $totalEarnedSmv = bcadd($totalEarnedSmv, (string) ($ev['metrics']['earned_standard_minutes'] ?? '0'), 2);
+                    }
+                }
+            }
+        } else {
+            // Non-SMV Line Mode: compute per-line summaries directly
+            $filteredLines = $prodLines
+                ->when($this->filterDepartmentId !== '', fn ($c) => $c->where('id', (int) $this->filterDepartmentId))
+                ->when($this->search !== '', function ($c): void {})
+                ->filter(function (Department $d): bool {
+                    if ($this->search === '') {
+                        return true;
+                    }
+                    $q = mb_strtolower(trim($this->search));
+
+                    return str_contains(mb_strtolower($d->name), $q) || str_contains(mb_strtolower($d->code), $q);
+                })
+                ->values();
+
+            foreach ($filteredLines as $line) {
+                $summary = $scoringService->evaluateLineSummary($line, $periodStart, $periodEnd);
+                $lineSummaries[] = [
+                    'department' => $line,
+                    'active_employees' => (int) $line->getAttribute('active_employees_count'),
+                    'summary' => $summary,
+                ];
+                if ($summary['has_data'] && $summary['total_score'] !== null) {
+                    $activeLinesWithData++;
+                    $scoreSum = bcadd($scoreSum, $summary['total_score'], 4);
+                    $totalLineActualOutput += $summary['total_actual_output'];
+                    $totalLineTargetOutput += $summary['total_target_output'];
+                }
+            }
+
+            // Count operators whose line has recorded output and who have attended days
+            if (! empty($deptIdsWithLineData)) {
+                $completeCandidates = (clone $baseEmpQuery)
+                    ->whereIn('department_id', $deptIdsWithLineData)
+                    ->orderBy('employee_code')
+                    ->limit(150)
+                    ->get();
+
+                foreach ($completeCandidates as $emp) {
+                    $ev = $scoringService->evaluate($emp, $periodStart, $periodEnd);
+                    $evalCache[$emp->id] = $ev;
+                    if ($ev['is_complete'] && $ev['total_score'] !== null) {
+                        $completeCount++;
+                    }
                 }
             }
         }
 
         $pendingCount = max(0, $totalProdCount - $completeCount);
-        $avgProdScore = $completeCount > 0 ? bcdiv($scoreSum, (string) $completeCount, 2) : null;
+        $avgProdScore = $smvEnabled
+            ? ($completeCount > 0 ? bcdiv($scoreSum, (string) $completeCount, 2) : null)
+            : ($activeLinesWithData > 0 ? bcdiv($scoreSum, (string) $activeLinesWithData, 2) : null);
 
         $evaluatedRows = [];
         $employeesPaginator = null;
         if ($this->activeTab === 'scores') {
             $orderedQuery = clone $baseEmpQuery;
-            if (! empty($idsWithOutput)) {
+            if ($smvEnabled && ! empty($idsWithOutput ?? [])) {
                 $idList = implode(',', $idsWithOutput);
                 $orderedQuery->orderByRaw("CASE WHEN id IN ({$idList}) THEN 0 ELSE 1 END");
+            } elseif (! $smvEnabled && ! empty($deptIdsWithLineData)) {
+                $deptList = implode(',', $deptIdsWithLineData);
+                $orderedQuery->orderByRaw("CASE WHEN department_id IN ({$deptList}) THEN 0 ELSE 1 END");
             }
             $employeesPaginator = $orderedQuery->orderBy('employee_code')->paginate(15, ['*'], 'scoresPage');
 
@@ -431,8 +628,8 @@ class ProductionAssessmentCenter extends Component
         $pickerSelectedLabel = $this->resolvePickerDisplayLabel($pickerSelectedId);
 
         $nonOpDowntimeTotal = (int) DowntimeRecord::query()
-            ->whereDate('record_date', '>=', $periodStart->toDateString())
-            ->whereDate('record_date', '<=', $periodEnd->toDateString())
+            ->whereDate('record_date', '>=', $startStr)
+            ->whereDate('record_date', '<=', $endStr)
             ->where('attributable_to_operator', false)
             ->sum('downtime_minutes');
 
@@ -447,36 +644,79 @@ class ProductionAssessmentCenter extends Component
             }
         }
 
-        $outputLogs = $this->activeTab === 'outputs'
-            ? ProductionRecord::query()
-                ->with(['employee.section', 'order', 'operation'])
-                ->whereDate('record_date', '>=', $periodStart->toDateString())
-                ->whereDate('record_date', '<=', $periodEnd->toDateString())
-                ->when($this->filterSectionId !== '', fn ($q) => $q->whereHas('employee', fn ($e) => $e->where('section_id', (int) $this->filterSectionId)))
-                ->when($this->search !== '', function ($q) use ($term): void {
-                    $q->whereHas('employee', fn ($e) => $e->where('full_name', 'ilike', $term)->orWhere('employee_code', 'ilike', $term))
-                        ->orWhereHas('order', fn ($o) => $o->where('order_number', 'ilike', $term)->orWhere('style_code', 'ilike', $term));
-                })
-                ->orderByDesc('record_date')
-                ->orderByDesc('id')
-                ->paginate(15)
-            : null;
+        $outputLogs = null;
+        $lineOutputLogs = null;
+        if ($this->activeTab === 'outputs') {
+            if ($smvEnabled) {
+                $outputLogs = ProductionRecord::query()
+                    ->with(['employee.section', 'order', 'operation'])
+                    ->whereDate('record_date', '>=', $startStr)
+                    ->whereDate('record_date', '<=', $endStr)
+                    ->when($this->filterSectionId !== '', fn ($q) => $q->whereHas('employee', fn ($e) => $e->where('section_id', (int) $this->filterSectionId)))
+                    ->when($this->search !== '', function ($q) use ($term): void {
+                        $q->whereHas('employee', fn ($e) => $e->where('full_name', 'ilike', $term)->orWhere('employee_code', 'ilike', $term))
+                            ->orWhereHas('order', fn ($o) => $o->where('order_number', 'ilike', $term)->orWhere('style_code', 'ilike', $term));
+                    })
+                    ->orderByDesc('record_date')
+                    ->orderByDesc('id')
+                    ->paginate(15);
+            } else {
+                $lineOutputLogs = LineProductionRecord::query()
+                    ->with(['department', 'order', 'recordedByUser'])
+                    ->whereDate('record_date', '>=', $startStr)
+                    ->whereDate('record_date', '<=', $endStr)
+                    ->when($this->filterDepartmentId !== '', fn ($q) => $q->where('department_id', (int) $this->filterDepartmentId))
+                    ->when($this->search !== '', function ($q) use ($term): void {
+                        $q->where(function ($sub) use ($term): void {
+                            $sub->where('style_code', 'ilike', $term)
+                                ->orWhereHas('department', fn ($d) => $d->where('name', 'ilike', $term)->orWhere('code', 'ilike', $term))
+                                ->orWhereHas('order', fn ($o) => $o->where('order_number', 'ilike', $term)->orWhere('style_code', 'ilike', $term));
+                        });
+                    })
+                    ->orderByDesc('record_date')
+                    ->orderByDesc('id')
+                    ->paginate(15);
+            }
+        }
 
         $orders = ProductionOrder::query()->orderByDesc('start_date')->get();
-        $operations = ProductionOperation::query()->with('section')->orderBy('operation_code')->get();
+        $operations = $smvEnabled ? ProductionOperation::query()->with('section')->orderBy('operation_code')->get() : collect();
 
         $downtimeLogs = $this->activeTab === 'downtime'
             ? DowntimeRecord::query()
                 ->with(['employee', 'section', 'order', 'verifiedByUser'])
-                ->whereDate('record_date', '>=', $periodStart->toDateString())
-                ->whereDate('record_date', '<=', $periodEnd->toDateString())
+                ->whereDate('record_date', '>=', $startStr)
+                ->whereDate('record_date', '<=', $endStr)
                 ->orderByDesc('record_date')
                 ->paginate(15)
             : null;
 
+        // Live preview inside Line Output Modal
+        $lineModalPreview = null;
+        if ($this->showLineOutputModal && is_numeric($this->line_target_output) && (int) $this->line_target_output > 0 && is_numeric($this->line_actual_output)) {
+            $tOut = (int) $this->line_target_output;
+            $aOut = max(0, (int) $this->line_actual_output);
+            $achPct = round(($aOut / $tOut) * 100, 1);
+            $sMp = max(1, (int) ($this->line_standard_manpower ?: 1));
+            $aMp = max(1, (int) ($this->line_actual_manpower ?: 1));
+            $sMin = max(1, (int) ($this->line_standard_working_minutes ?: 480));
+            $aMin = max(1, (int) ($this->line_actual_working_minutes ?: 480));
+            $prodPct = round((($aOut * $sMp * $sMin) / ($tOut * $aMp * $aMin)) * 100, 1);
+            $lineModalPreview = [
+                'ach_pct' => $achPct,
+                'prod_pct' => $prodPct,
+                'consistent' => $achPct >= 95.0,
+            ];
+        }
+
         return view('livewire.production.production-assessment-center', [
+            'smvEnabled' => $smvEnabled,
             'evaluatedRows' => $evaluatedRows,
             'employeesPaginator' => $employeesPaginator,
+            'lineSummaries' => $lineSummaries,
+            'activeLinesWithData' => $activeLinesWithData,
+            'totalLineActualOutput' => $totalLineActualOutput,
+            'totalLineTargetOutput' => $totalLineTargetOutput,
             'completeCount' => $completeCount,
             'pendingCount' => $pendingCount,
             'avgProdScore' => $avgProdScore,
@@ -484,16 +724,19 @@ class ProductionAssessmentCenter extends Component
             'nonOpDowntimeTotal' => $nonOpDowntimeTotal,
             'detailRow' => $detailRow,
             'outputLogs' => $outputLogs,
+            'lineOutputLogs' => $lineOutputLogs,
+            'lineModalPreview' => $lineModalPreview,
             'orders' => $orders,
             'operations' => $operations,
             'downtimeLogs' => $downtimeLogs,
             'prodSections' => $prodSections,
+            'prodLines' => $prodLines,
             'pickerSuggestions' => $pickerSuggestions,
             'pickerSelectedLabel' => $pickerSelectedLabel,
             'difficultyLevels' => OperationDifficulty::cases(),
             'downtimeCategories' => DowntimeCategory::cases(),
         ])->layout('layouts.app', [
-            'title' => 'Penilaian Produksi (SMV Data-Driven)',
+            'title' => $smvEnabled ? 'Penilaian Produksi (SMV Data-Driven)' : 'Penilaian Produksi per Line (Non-SMV)',
             'breadcrumbs' => [
                 ['label' => 'Penilaian Operasional'],
                 ['label' => 'Penilaian Produksi'],

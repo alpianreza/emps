@@ -4,6 +4,7 @@ namespace App\Livewire\Kpi;
 
 use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Models\Employee;
+use App\Modules\Governance\Models\SystemSetting;
 use App\Modules\Kpi\Enums\AssessmentSource;
 use App\Modules\Kpi\Enums\FormulaType;
 use App\Modules\Kpi\Models\AssessmentIndicator;
@@ -153,6 +154,8 @@ class KpiManager extends Component
 
     public string $rule_penalty_per_case = '10';
 
+    public string $rule_consistency_threshold = '95';
+
     // Indicator Modal Advanced Toggle
     public bool $showAdvancedIndicatorFormula = false;
 
@@ -224,6 +227,8 @@ class KpiManager extends Component
             'training_records' => 'Catatan Pelatihan Wajib Karyawan',
             'employee_documents' => 'Kelengkapan Berkas Master Karyawan',
             'employee_contracts + employee_documents' => 'Arsip Kontrak PKWT/PKWTT & Dokumen',
+            'line_production_records + attendance_records' => 'Output Harian Line & Absensi Hadir (Non-SMV)',
+            'line_qc_inspections + attendance_records' => 'Inspeksi QC Harian Line & Absensi Hadir',
             'production_records + production_targets' => 'Laporan Output & Target Harian',
             'production_records + working_hours + downtime_records' => 'Laporan Output & Jam Kerja (Arsip Lama + Downtime)',
             'production_records + working_hours' => 'Laporan Output & Jam Kerja Aktual',
@@ -683,6 +688,7 @@ class KpiManager extends Component
         $this->rule_critical_penalty = (string) ($params['critical'] ?? '50');
         $this->rule_sla_minutes = (string) ($params['sla_minutes'] ?? '30');
         $this->rule_penalty_per_case = (string) ($params['penalty_per_violation'] ?? $params['penalty_per_incident'] ?? '10');
+        $this->rule_consistency_threshold = (string) ($params['consistency_threshold_pct'] ?? '95');
     }
 
     private function syncVisualRuleToJson(): void
@@ -732,6 +738,8 @@ class KpiManager extends Component
                 $params['grace_minutes'] = max(0, (int) $this->rule_grace_minutes);
             } elseif ($code === 'HRD-REG') {
                 $params['penalty_per_violation'] = max(0, (int) $this->rule_penalty_per_case);
+            } elseif ($code === 'PROD-CST') {
+                $params['consistency_threshold_pct'] = max(1, min(100, (int) $this->rule_consistency_threshold));
             } else {
                 $params['cap_max'] = max(1, (int) $this->rule_cap_max);
                 if ($this->rule_target_min !== '' && is_numeric($this->rule_target_min)) {
@@ -851,9 +859,26 @@ class KpiManager extends Component
         }
 
         if ($this->new_formula_type === FormulaType::PRODUCTIVITY->value) {
+            if (! SystemSetting::isSmvEnabled()) {
+                return [
+                    "Produktivitas manpower line 95% (output per orang-jam aktual vs standar target line) → Skor 95 (maks. {$cap})",
+                    'Ditarik hanya pada hari hadir operator di line (tanpa SMV dan tanpa pengurangan downtime manual)',
+                ];
+            }
+
             return [
                 "Produktivitas kerja aktual 95% (Earned SMV ÷ Jam Kerja Aktual) → Skor 95 (maks. {$cap})",
                 'Berbasis data produksi & jam kerja aktual tercatat (tanpa pengurangan downtime manual)',
+            ];
+        }
+
+        if ($code === 'PROD-CST') {
+            $thr = max(1, min(100, (int) $this->rule_consistency_threshold));
+
+            return [
+                "Target harian Line tercapai ≥ {$thr}% pada 20 dari 20 hari hadir → Skor 100",
+                "Target harian Line tercapai ≥ {$thr}% pada 18 dari 20 hari hadir → Skor 90.00",
+                'Hanya menghitung hari kerja di mana operator tercatat hadir (absensi HRD)',
             ];
         }
 

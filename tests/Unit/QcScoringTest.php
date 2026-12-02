@@ -8,6 +8,7 @@ use App\Modules\Employee\Enums\EmploymentType;
 use App\Modules\Employee\Models\Employee;
 use App\Modules\Employee\Services\EmployeeService;
 use App\Modules\Governance\Enums\RoleName;
+use App\Modules\Governance\Models\SystemSetting;
 use App\Modules\Organization\Models\Department;
 use App\Modules\Organization\Models\Position;
 use App\Modules\Organization\Models\Section;
@@ -64,6 +65,8 @@ class QcScoringTest extends TestCase
             KpiTemplateSeeder::class,
             QcMasterSeeder::class,
         ]);
+
+        SystemSetting::setBoolean('enable_smv_module', true);
 
         $this->admin = User::factory()->create(['email' => 'qc.unit@ptyhs.com', 'is_active' => true]);
         $this->admin->assignRole(RoleName::SUPER_ADMIN->value);

@@ -4,6 +4,7 @@ namespace App\Livewire\Qc;
 
 use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Models\Employee;
+use App\Modules\Governance\Models\SystemSetting;
 use App\Modules\Organization\Models\Department;
 use App\Modules\Organization\Models\Section;
 use App\Modules\Production\Enums\ProductionOrderStatus;
@@ -14,6 +15,7 @@ use App\Modules\Qc\Enums\RootCauseGroup;
 use App\Modules\Qc\Models\DefectCategory;
 use App\Modules\Qc\Models\DefectRecord;
 use App\Modules\Qc\Models\DefectRootCause;
+use App\Modules\Qc\Models\LineQcInspection;
 use App\Modules\Qc\Models\QcInspection;
 use App\Modules\Qc\Services\QcScoringService;
 use App\Modules\Qc\Services\QcService;
@@ -44,6 +46,29 @@ class QcAssessmentCenter extends Component
 
     // Breakdown Drawer
     public ?int $detailEmployeeId = null;
+
+    // Record Daily Line QC Inspection Modal (Non-SMV Mode)
+    public bool $showLineInspectionModal = false;
+
+    public string $lqc_department_id = '';
+
+    public string $lqc_date = '';
+
+    public string $lqc_stage = 'endline';
+
+    public string $lqc_order_id = '';
+
+    public string $lqc_style_code = '';
+
+    public string $lqc_inspection_qty = '';
+
+    public string $lqc_defect_qty = '0';
+
+    public string $lqc_rework_qty = '0';
+
+    public string $lqc_defect_category_id = '';
+
+    public string $lqc_notes = '';
 
     // Record Inspection Modal
     public bool $showInspectionModal = false;
@@ -105,14 +130,82 @@ class QcAssessmentCenter extends Component
     public function mount(): void
     {
         abort_unless(Auth::user()?->can('qc.view'), 403);
+        $this->activeTab = SystemSetting::isSmvEnabled() ? 'scores' : 'lines';
     }
 
     public function setTab(string $tab): void
     {
-        if (in_array($tab, ['scores', 'inspections', 'defects', 'reference'], true)) {
+        $allowed = SystemSetting::isSmvEnabled()
+            ? ['scores', 'inspections', 'defects', 'reference']
+            : ['lines', 'scores', 'inspections', 'reference'];
+
+        if (in_array($tab, $allowed, true)) {
             $this->activeTab = $tab;
             $this->resetPage();
         }
+    }
+
+    // --- Record Daily Line QC Inspection (Non-SMV Mode) ---
+    public function openLineInspectionModal(?int $departmentId = null): void
+    {
+        abort_unless(Auth::user()?->can('qc.manage'), 403);
+        $this->resetValidation();
+        $this->reset([
+            'lqc_department_id', 'lqc_order_id', 'lqc_style_code',
+            'lqc_inspection_qty', 'lqc_defect_category_id', 'lqc_notes',
+        ]);
+        $this->lqc_date = Carbon::parse($this->selectedMonth.'-01')->isSameMonth(now())
+            ? now()->toDateString()
+            : Carbon::parse($this->selectedMonth.'-15')->toDateString();
+        $this->lqc_stage = 'endline';
+        $this->lqc_defect_qty = '0';
+        $this->lqc_rework_qty = '0';
+
+        if ($departmentId) {
+            $this->lqc_department_id = (string) $departmentId;
+        }
+
+        $this->showLineInspectionModal = true;
+    }
+
+    public function saveLineInspection(QcService $qcService): void
+    {
+        abort_unless(Auth::user()?->can('qc.manage'), 403);
+
+        $validated = $this->validate([
+            'lqc_department_id' => ['required', 'exists:departments,id'],
+            'lqc_date' => ['required', 'date'],
+            'lqc_stage' => ['required', Rule::in(['inline', 'endline', 'final_aql'])],
+            'lqc_order_id' => ['nullable', 'exists:production_orders,id'],
+            'lqc_style_code' => ['nullable', 'string', 'max:60'],
+            'lqc_inspection_qty' => ['required', 'integer', 'min:1'],
+            'lqc_defect_qty' => ['required', 'integer', 'min:0', 'lte:lqc_inspection_qty'],
+            'lqc_rework_qty' => ['required', 'integer', 'min:0', 'lte:lqc_inspection_qty'],
+            'lqc_defect_category_id' => ['nullable', 'exists:defect_categories,id'],
+            'lqc_notes' => ['nullable', 'string', 'max:500'],
+        ], [
+            'lqc_department_id.required' => 'Line / departemen yang diperiksa QC wajib dipilih.',
+            'lqc_inspection_qty.required' => 'Jumlah pcs diperiksa QC wajib diisi.',
+            'lqc_defect_qty.lte' => 'Jumlah defect tidak boleh melebihi jumlah pcs diperiksa.',
+            'lqc_rework_qty.lte' => 'Jumlah rework tidak boleh melebihi jumlah pcs diperiksa.',
+        ]);
+
+        $record = $qcService->recordLineQcInspection([
+            'department_id' => $validated['lqc_department_id'],
+            'inspection_date' => $validated['lqc_date'],
+            'stage' => $validated['lqc_stage'],
+            'production_order_id' => $validated['lqc_order_id'] ?: null,
+            'style_code' => $validated['lqc_style_code'] ?: null,
+            'inspection_qty' => $validated['lqc_inspection_qty'],
+            'defect_qty' => $validated['lqc_defect_qty'],
+            'rework_qty' => $validated['lqc_rework_qty'],
+            'defect_category_id' => $validated['lqc_defect_category_id'] ?: null,
+            'notes' => $validated['lqc_notes'] ?: null,
+        ]);
+
+        $this->showLineInspectionModal = false;
+        $defPct = $record->defectRatePercentage();
+        $this->dispatch('toast', type: 'success', message: "Inspeksi QC {$record->department->name} ({$record->inspection_date->format('d M Y')}) tercatat: {$record->defect_qty}/{$record->inspection_qty} defect ({$defPct}%).");
     }
 
     public function updatingSearch(): void
@@ -392,10 +485,14 @@ class QcAssessmentCenter extends Component
 
     public function render(QcScoringService $scoringService): View
     {
+        $smvEnabled = SystemSetting::isSmvEnabled();
         $dt = Carbon::createFromFormat('Y-m', $this->selectedMonth) ?: now();
         $periodStart = Carbon::createFromDate($dt->year, $dt->month, 1)->startOfDay();
         $periodEnd = $periodStart->copy()->endOfMonth()->startOfDay();
         $term = '%'.trim($this->search).'%';
+        $activeStatuses = [EmploymentStatus::ACTIVE->value, EmploymentStatus::PROBATION->value];
+        $startStr = $periodStart->toDateString();
+        $endStr = $periodEnd->toDateString();
 
         $prodDepartments = Department::query()
             ->where('is_active', true)
@@ -403,26 +500,27 @@ class QcAssessmentCenter extends Component
                 $q->whereIn('code', ['PROD', 'CUT', 'PCK', 'IRN', 'FIN', 'WSH', 'AWSH', 'SMP'])
                     ->orWhere('code', 'like', 'SEW-%');
             })
-            ->orderBy('name')
+            ->withCount(['employees as active_employees_count' => fn ($q) => $q->whereIn('employment_status', $activeStatuses)])
+            ->orderBy('code')
             ->get();
         $prodDeptIds = $prodDepartments->pluck('id')->all();
 
-        $prodDept = Department::query()->where('code', 'PROD')->first();
-        $prodSections = $prodDept
-            ? Section::query()->where('department_id', $prodDept->id)->where('is_active', true)->orderBy('name')->get()
-            : collect();
-
-        $activeStatuses = [EmploymentStatus::ACTIVE->value, EmploymentStatus::PROBATION->value];
-        $startStr = $periodStart->toDateString();
-        $endStr = $periodEnd->toDateString();
-
-        $idsWithQc = QcInspection::query()
+        $deptIdsWithLineQc = LineQcInspection::query()
             ->whereDate('inspection_date', '>=', $startStr)
             ->whereDate('inspection_date', '<=', $endStr)
             ->distinct()
-            ->pluck('employee_id')
+            ->pluck('department_id')
             ->map(static fn ($id): int => (int) $id)
             ->all();
+
+        $prodLines = $prodDepartments
+            ->filter(static fn (Department $d): bool => ((int) $d->getAttribute('active_employees_count')) > 0 || in_array($d->id, $deptIdsWithLineQc, true))
+            ->values();
+
+        $prodDept = $prodDepartments->firstWhere('code', 'PROD');
+        $prodSections = $prodDept
+            ? Section::query()->where('department_id', $prodDept->id)->where('is_active', true)->orderBy('name')->get()
+            : collect();
 
         $baseEmpQuery = Employee::query()
             ->with(['department', 'section', 'position'])
@@ -433,45 +531,106 @@ class QcAssessmentCenter extends Component
             ->when($this->search !== '', function ($q) use ($term): void {
                 $q->where(function ($sub) use ($term): void {
                     $sub->where('full_name', 'ilike', $term)
-                        ->orWhere('employee_code', 'ilike', $term);
+                        ->orWhere('employee_code', 'ilike', $term)
+                        ->orWhereHas('department', fn ($dq) => $dq->where('name', 'ilike', $term));
                 });
             });
 
         $totalProdCount = (clone $baseEmpQuery)->count();
-
         $completeCount = 0;
         $scoreSum = '0.00';
         $totalActualDefects = 0;
+        $totalLineInspectedQty = 0;
+        $activeLinesWithQc = 0;
         $evalCache = [];
+        $lineQcSummaries = [];
 
-        if (! empty($idsWithQc)) {
-            $withDataEmployees = (clone $baseEmpQuery)
-                ->whereIn('id', $idsWithQc)
-                ->orderBy('employee_code')
-                ->limit(250)
-                ->get();
+        if ($smvEnabled) {
+            $idsWithQc = QcInspection::query()
+                ->whereDate('inspection_date', '>=', $startStr)
+                ->whereDate('inspection_date', '<=', $endStr)
+                ->distinct()
+                ->pluck('employee_id')
+                ->map(static fn ($id): int => (int) $id)
+                ->all();
 
-            foreach ($withDataEmployees as $emp) {
-                $ev = $scoringService->evaluate($emp, $periodStart, $periodEnd);
-                $evalCache[$emp->id] = $ev;
-                if ($ev['is_complete'] && $ev['total_score'] !== null) {
-                    $completeCount++;
-                    $scoreSum = bcadd($scoreSum, $ev['total_score'], 4);
-                    $totalActualDefects += (int) ($ev['metrics']['actual_defect_qty'] ?? 0);
+            if (! empty($idsWithQc)) {
+                $withDataEmployees = (clone $baseEmpQuery)
+                    ->whereIn('id', $idsWithQc)
+                    ->orderBy('employee_code')
+                    ->limit(250)
+                    ->get();
+
+                foreach ($withDataEmployees as $emp) {
+                    $ev = $scoringService->evaluate($emp, $periodStart, $periodEnd);
+                    $evalCache[$emp->id] = $ev;
+                    if ($ev['is_complete'] && $ev['total_score'] !== null) {
+                        $completeCount++;
+                        $scoreSum = bcadd($scoreSum, $ev['total_score'], 4);
+                        $totalActualDefects += (int) ($ev['metrics']['actual_defect_qty'] ?? 0);
+                    }
+                }
+            }
+        } else {
+            $filteredLines = $prodLines
+                ->when($this->filterDepartmentId !== '', fn ($c) => $c->where('id', (int) $this->filterDepartmentId))
+                ->filter(function (Department $d): bool {
+                    if ($this->search === '') {
+                        return true;
+                    }
+                    $q = mb_strtolower(trim($this->search));
+
+                    return str_contains(mb_strtolower($d->name), $q) || str_contains(mb_strtolower($d->code), $q);
+                })
+                ->values();
+
+            foreach ($filteredLines as $line) {
+                $summary = $scoringService->evaluateLineSummary($line, $periodStart, $periodEnd);
+                $lineQcSummaries[] = [
+                    'department' => $line,
+                    'active_employees' => (int) $line->getAttribute('active_employees_count'),
+                    'summary' => $summary,
+                ];
+                if ($summary['has_data'] && $summary['total_score'] !== null) {
+                    $activeLinesWithQc++;
+                    $scoreSum = bcadd($scoreSum, $summary['total_score'], 4);
+                    $totalActualDefects += $summary['actual_defect_qty'];
+                    $totalLineInspectedQty += $summary['total_inspected_qty'];
+                }
+            }
+
+            if (! empty($deptIdsWithLineQc)) {
+                $completeCandidates = (clone $baseEmpQuery)
+                    ->whereIn('department_id', $deptIdsWithLineQc)
+                    ->orderBy('employee_code')
+                    ->limit(150)
+                    ->get();
+
+                foreach ($completeCandidates as $emp) {
+                    $ev = $scoringService->evaluate($emp, $periodStart, $periodEnd);
+                    $evalCache[$emp->id] = $ev;
+                    if ($ev['is_complete'] && $ev['total_score'] !== null) {
+                        $completeCount++;
+                    }
                 }
             }
         }
 
         $pendingCount = max(0, $totalProdCount - $completeCount);
-        $avgQcScore = $completeCount > 0 ? bcdiv($scoreSum, (string) $completeCount, 2) : null;
+        $avgQcScore = $smvEnabled
+            ? ($completeCount > 0 ? bcdiv($scoreSum, (string) $completeCount, 2) : null)
+            : ($activeLinesWithQc > 0 ? bcdiv($scoreSum, (string) $activeLinesWithQc, 2) : null);
 
         $evaluatedRows = [];
         $employeesPaginator = null;
         if ($this->activeTab === 'scores') {
             $orderedQuery = clone $baseEmpQuery;
-            if (! empty($idsWithQc)) {
+            if ($smvEnabled && ! empty($idsWithQc ?? [])) {
                 $idList = implode(',', $idsWithQc);
                 $orderedQuery->orderByRaw("CASE WHEN id IN ({$idList}) THEN 0 ELSE 1 END");
+            } elseif (! $smvEnabled && ! empty($deptIdsWithLineQc)) {
+                $deptList = implode(',', $deptIdsWithLineQc);
+                $orderedQuery->orderByRaw("CASE WHEN department_id IN ({$deptList}) THEN 0 ELSE 1 END");
             }
             $employeesPaginator = $orderedQuery->orderBy('employee_code')->paginate(15, ['*'], 'scoresPage');
 
@@ -520,23 +679,43 @@ class QcAssessmentCenter extends Component
             }
         }
 
-        $inspections = $this->activeTab === 'inspections'
-            ? QcInspection::query()
-                ->with(['employee.department', 'employee.section', 'order', 'operation', 'inspector', 'defectRecords.rootCause'])
-                ->whereDate('inspection_date', '>=', $periodStart->toDateString())
-                ->whereDate('inspection_date', '<=', $periodEnd->toDateString())
-                ->when($this->filterDepartmentId !== '', fn ($q) => $q->whereHas('employee', fn ($e) => $e->where('department_id', (int) $this->filterDepartmentId)))
-                ->when($this->filterSectionId !== '', fn ($q) => $q->whereHas('employee', fn ($e) => $e->where('section_id', (int) $this->filterSectionId)))
-                ->when($this->search !== '', fn ($q) => $q->whereHas('employee', fn ($e) => $e->where('full_name', 'ilike', $term)->orWhere('employee_code', 'ilike', $term)))
-                ->orderByDesc('inspection_date')
-                ->orderByDesc('id')
-                ->paginate(15)
-            : null;
+        $inspections = null;
+        $lineInspections = null;
+        if ($this->activeTab === 'inspections') {
+            if ($smvEnabled) {
+                $inspections = QcInspection::query()
+                    ->with(['employee.department', 'employee.section', 'order', 'operation', 'inspector', 'defectRecords.rootCause'])
+                    ->whereDate('inspection_date', '>=', $startStr)
+                    ->whereDate('inspection_date', '<=', $endStr)
+                    ->when($this->filterDepartmentId !== '', fn ($q) => $q->whereHas('employee', fn ($e) => $e->where('department_id', (int) $this->filterDepartmentId)))
+                    ->when($this->filterSectionId !== '', fn ($q) => $q->whereHas('employee', fn ($e) => $e->where('section_id', (int) $this->filterSectionId)))
+                    ->when($this->search !== '', fn ($q) => $q->whereHas('employee', fn ($e) => $e->where('full_name', 'ilike', $term)->orWhere('employee_code', 'ilike', $term)))
+                    ->orderByDesc('inspection_date')
+                    ->orderByDesc('id')
+                    ->paginate(15);
+            } else {
+                $lineInspections = LineQcInspection::query()
+                    ->with(['department', 'order', 'defectCategory', 'inspector'])
+                    ->whereDate('inspection_date', '>=', $startStr)
+                    ->whereDate('inspection_date', '<=', $endStr)
+                    ->when($this->filterDepartmentId !== '', fn ($q) => $q->where('department_id', (int) $this->filterDepartmentId))
+                    ->when($this->search !== '', function ($q) use ($term): void {
+                        $q->where(function ($sub) use ($term): void {
+                            $sub->where('style_code', 'ilike', $term)
+                                ->orWhereHas('department', fn ($d) => $d->where('name', 'ilike', $term)->orWhere('code', 'ilike', $term))
+                                ->orWhereHas('order', fn ($o) => $o->where('order_number', 'ilike', $term)->orWhere('style_code', 'ilike', $term));
+                        });
+                    })
+                    ->orderByDesc('inspection_date')
+                    ->orderByDesc('id')
+                    ->paginate(15);
+            }
+        }
 
-        $defects = $this->activeTab === 'defects'
+        $defects = ($smvEnabled && $this->activeTab === 'defects')
             ? DefectRecord::query()
                 ->with(['employee.department', 'employee.section', 'inspection.order', 'category', 'rootCause', 'investigatedByUser'])
-                ->whereHas('inspection', fn ($q) => $q->whereDate('inspection_date', '>=', $periodStart->toDateString())->whereDate('inspection_date', '<=', $periodEnd->toDateString()))
+                ->whereHas('inspection', fn ($q) => $q->whereDate('inspection_date', '>=', $startStr)->whereDate('inspection_date', '<=', $endStr))
                 ->when($this->filterCauseGroup !== '', fn ($q) => $q->whereHas('rootCause', fn ($r) => $r->where('cause_group', $this->filterCauseGroup)))
                 ->when($this->filterInvestigationStatus !== '', fn ($q) => $q->where('investigation_status', $this->filterInvestigationStatus))
                 ->when($this->search !== '', fn ($q) => $q->whereHas('employee', fn ($e) => $e->where('full_name', 'ilike', $term)->orWhere('employee_code', 'ilike', $term)))
@@ -544,9 +723,25 @@ class QcAssessmentCenter extends Component
                 ->paginate(15)
             : null;
 
+        $lineQcModalPreview = null;
+        if ($this->showLineInspectionModal && is_numeric($this->lqc_inspection_qty) && (int) $this->lqc_inspection_qty > 0) {
+            $iq = (int) $this->lqc_inspection_qty;
+            $dq = max(0, min($iq, (int) ($this->lqc_defect_qty ?: 0)));
+            $rq = max(0, min($iq, (int) ($this->lqc_rework_qty ?: 0)));
+            $lineQcModalPreview = [
+                'defect_pct' => round(($dq / $iq) * 100, 2),
+                'fpy_pct' => round((($iq - $dq) / $iq) * 100, 2),
+                'rework_pct' => round(($rq / $iq) * 100, 2),
+            ];
+        }
+
         return view('livewire.qc.qc-assessment-center', [
+            'smvEnabled' => $smvEnabled,
             'evaluatedRows' => $evaluatedRows,
             'employeesPaginator' => $employeesPaginator,
+            'lineQcSummaries' => $lineQcSummaries,
+            'activeLinesWithQc' => $activeLinesWithQc,
+            'totalLineInspectedQty' => $totalLineInspectedQty,
             'completeCount' => $completeCount,
             'pendingCount' => $pendingCount,
             'avgQcScore' => $avgQcScore,
@@ -554,18 +749,21 @@ class QcAssessmentCenter extends Component
             'openInvestigations' => $openInvestigations,
             'detailRow' => $detailRow,
             'inspections' => $inspections,
+            'lineInspections' => $lineInspections,
+            'lineQcModalPreview' => $lineQcModalPreview,
             'defects' => $defects,
             'prodDepartments' => $prodDepartments,
+            'prodLines' => $prodLines,
             'prodSections' => $prodSections,
             'modalEmployeeSuggestions' => $modalEmployeeSuggestions,
             'orders' => ProductionOrder::query()->orderByDesc('id')->get(),
-            'operations' => ProductionOperation::query()->with('section')->orderBy('operation_code')->get(),
+            'operations' => $smvEnabled ? ProductionOperation::query()->with('section')->orderBy('operation_code')->get() : collect(),
             'defectCategories' => DefectCategory::query()->where('is_active', true)->orderBy('code')->get(),
             'rootCauses' => DefectRootCause::query()->where('is_active', true)->orderBy('id')->get(),
             'causeGroups' => RootCauseGroup::cases(),
             'investigationStatuses' => InvestigationStatus::cases(),
         ])->layout('layouts.app', [
-            'title' => 'Penilaian QC Berbasis Inspeksi Aktual',
+            'title' => $smvEnabled ? 'Penilaian QC Berbasis Inspeksi Aktual' : 'Penilaian QC per Line (Inspeksi Aktual)',
             'breadcrumbs' => [
                 ['label' => 'Penilaian Operasional'],
                 ['label' => 'Penilaian QC'],

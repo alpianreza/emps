@@ -11,6 +11,7 @@ use App\Modules\Employee\Services\EmployeeService;
 use App\Modules\FiveS\Enums\FiveSPillar;
 use App\Modules\FiveS\Services\FiveSService;
 use App\Modules\Governance\Enums\RoleName;
+use App\Modules\Governance\Models\SystemSetting;
 use App\Modules\Hrd\Enums\AttendanceStatus;
 use App\Modules\Hrd\Models\AttendanceRecord;
 use App\Modules\Hrd\Models\AttendanceSchedule;
@@ -80,6 +81,8 @@ class AutomatedScoringEngineTest extends TestCase
             QcMasterSeeder::class,
             IeMasterSeeder::class,
         ]);
+
+        SystemSetting::setBoolean('enable_smv_module', true);
 
         $this->superAdmin = User::factory()->create(['email' => 'sa.scoring@ptyhs.com', 'is_active' => true]);
         $this->superAdmin->assignRole(RoleName::SUPER_ADMIN->value);

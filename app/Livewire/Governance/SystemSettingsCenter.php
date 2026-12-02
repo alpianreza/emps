@@ -33,6 +33,8 @@ class SystemSettingsCenter extends Component
 
     public bool $require_complete_data_for_permanent = true;
 
+    public bool $enable_smv_module = false;
+
     public string $settings_reason = '';
 
     // User management tab
@@ -66,6 +68,7 @@ class SystemSettingsCenter extends Component
         $this->min_tenure_months_for_permanent = (int) SystemSetting::getValue('min_tenure_months_for_kartap', 24);
         $this->contract_expiry_warning_days = (int) SystemSetting::getValue('contract_expiry_warning_days', 60);
         $this->require_complete_data_for_permanent = (bool) SystemSetting::getValue('require_complete_data_for_kartap', true);
+        $this->enable_smv_module = SystemSetting::isSmvEnabled();
     }
 
     public function saveSettings(SystemSettingsService $service): void
@@ -82,6 +85,7 @@ class SystemSettingsCenter extends Component
             'min_tenure_months_for_permanent' => ['required', 'integer', 'min:1', 'max:120'],
             'contract_expiry_warning_days' => ['required', 'integer', 'min:7', 'max:180'],
             'require_complete_data_for_permanent' => ['required', 'boolean'],
+            'enable_smv_module' => ['required', 'boolean'],
             'settings_reason' => ['required', 'string', 'min:5', 'max:300'],
         ], [
             'settings_reason.required' => 'Alasan perubahan pengaturan wajib diisi untuk Jejak Audit.',
@@ -97,6 +101,7 @@ class SystemSettingsCenter extends Component
             'min_tenure_months_for_kartap' => $validated['min_tenure_months_for_permanent'],
             'contract_expiry_warning_days' => $validated['contract_expiry_warning_days'],
             'require_complete_data_for_kartap' => $validated['require_complete_data_for_permanent'],
+            'enable_smv_module' => $validated['enable_smv_module'],
         ], $validated['settings_reason']);
 
         $this->settings_reason = '';

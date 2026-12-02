@@ -1017,8 +1017,20 @@
                                     </div>
                                 </div>
                                 <p class="text-[11px] text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2">
-                                    Prinsip Evidence-Based: dihitung langsung dari <strong>Earned SMV ÷ Jam Kerja Aktual</strong> tanpa pencatatan downtime manual.
+                                    @if (\App\Modules\Governance\Models\SystemSetting::isSmvEnabled())
+                                        Prinsip Evidence-Based: dihitung langsung dari <strong>Earned SMV ÷ Jam Kerja Aktual</strong> tanpa pencatatan downtime manual.
+                                    @else
+                                        Prinsip Evidence-Based (Mode Per-Line Non-SMV): membandingkan <strong>Output per Orang-Jam Aktual Line</strong> terhadap standar target Line pada hari hadir operator.
+                                    @endif
                                 </p>
+                            </div>
+                        @elseif ($formulaIndicatorCode === 'PROD-CST')
+                            <div>
+                                <label class="block text-xs font-medium text-slate-700 mb-1">Ambang Pencapaian Target Harian Line (%)</label>
+                                <div class="flex items-center gap-2">
+                                    <input type="number" min="50" max="100" wire:model.live="rule_consistency_threshold" class="w-24 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono bg-white">
+                                    <span class="text-xs text-slate-500">% (hari dengan pencapaian ≥ ambang ini dihitung konsisten)</span>
+                                </div>
                             </div>
                         @elseif ($new_formula_type === 'skill_based')
                             <div class="flex flex-wrap gap-2">

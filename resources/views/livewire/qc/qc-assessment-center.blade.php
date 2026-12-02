@@ -2,9 +2,20 @@
     <!-- Header -->
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-            <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Penilaian Quality Control (QC) Berbasis Inspeksi Aktual</h1>
+            <div class="flex items-center gap-2 flex-wrap">
+                <h1 class="text-2xl font-semibold tracking-tight text-slate-900">
+                    {{ $smvEnabled ? 'Penilaian Quality Control (QC) Berbasis Inspeksi Aktual' : 'Penilaian Quality Control (QC) per Line' }}
+                </h1>
+                <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold {{ $smvEnabled ? 'bg-blue-50 text-blue-700' : 'bg-emerald-50 text-emerald-700' }}">
+                    {{ $smvEnabled ? 'Mode Individual (SMV)' : 'Mode Per-Line Non-SMV' }}
+                </span>
+            </div>
             <p class="mt-1 text-sm text-slate-500">
-                Kalkulasi otomatis 3 indikator kualitas aktual (Defect 50%, First Pass Yield 30%, Rework 20%) — histori defect &amp; root cause disimpan untuk laporan analisis kualitas tanpa atribusi dugaan penyebab pada skor individu.
+                @if ($smvEnabled)
+                    Kalkulasi otomatis 3 indikator kualitas aktual (Defect 50%, First Pass Yield 30%, Rework 20%) — histori defect &amp; root cause disimpan untuk laporan analisis kualitas tanpa atribusi dugaan penyebab pada skor individu.
+                @else
+                    Kalkulasi otomatis 3 indikator kualitas aktual per Line murni dari inspeksi Tim QC (Defect 50%, First Pass Yield 30%, Rework 20%) — ditarik ke tiap operator sesuai hari hadir di absensi HRD.
+                @endif
             </p>
         </div>
 
@@ -17,13 +28,17 @@
     <!-- Summary KPI Cards -->
     <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div class="bg-white rounded-xl border border-slate-200 p-4">
-            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Rata-rata Skor QC ({{ $selectedMonth }})</p>
+            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">
+                {{ $smvEnabled ? "Rata-rata Skor QC ({$selectedMonth})" : "Rata-rata Skor QC Line ({$selectedMonth})" }}
+            </p>
             <p class="mt-2 text-3xl font-semibold text-slate-900 tabular-nums">{{ $avgQcScore !== null ? $avgQcScore : '—' }}</p>
-            <p class="mt-1 text-xs text-slate-500">Otomatis dari 3 indikator inspeksi aktual</p>
+            <p class="mt-1 text-xs text-slate-500">
+                {{ $smvEnabled ? 'Otomatis dari 3 indikator inspeksi aktual' : "{$activeLinesWithQc} dari ".count($lineQcSummaries).' line terinspeksi QC' }}
+            </p>
         </div>
 
         <div class="bg-white rounded-xl border border-slate-200 p-4">
-            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Kelengkapan Inspeksi QC</p>
+            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Kelengkapan Inspeksi Operator</p>
             <p class="mt-2 text-3xl font-semibold text-slate-900 tabular-nums">{{ $completeCount }} <span class="text-base font-normal text-slate-400">/ {{ $completeCount + $pendingCount }}</span></p>
             <p class="mt-1 text-xs {{ $pendingCount > 0 ? 'text-amber-700' : 'text-emerald-700' }}">
                 {{ $pendingCount > 0 ? "{$pendingCount} operator berstatus PENDING ASSESSMENT" : '100% operator terinspeksi QC' }}
@@ -33,29 +48,49 @@
         <div class="bg-white rounded-xl border border-slate-200 p-4">
             <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Total Defect Aktual (Periode)</p>
             <p class="mt-2 text-3xl font-semibold text-slate-900 tabular-nums">
-                <span class="text-slate-900">{{ $totalActualDefects }}</span>
+                <span class="text-slate-900">{{ number_format($totalActualDefects) }}</span>
                 <span class="text-sm font-normal text-slate-400">pcs</span>
             </p>
-            <p class="mt-1 text-xs text-slate-500">Skor menggunakan defect aktual; root cause untuk laporan kualitas</p>
+            <p class="mt-1 text-xs text-slate-500">Murni dari hasil pemeriksaan Tim QC (tanpa self-detected)</p>
         </div>
 
-        <div class="bg-white rounded-xl border border-slate-200 p-4">
-            <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Catatan Investigasi Kualitas</p>
-            <p class="mt-2 text-3xl font-semibold {{ $openInvestigations > 0 ? 'text-amber-700' : 'text-slate-900' }} tabular-nums">{{ $openInvestigations }}</p>
-            <p class="mt-1 text-xs text-slate-500">Untuk laporan akar masalah kualitas &amp; koreksi salah catat</p>
-        </div>
+        @if ($smvEnabled)
+            <div class="bg-white rounded-xl border border-slate-200 p-4">
+                <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Catatan Investigasi Kualitas</p>
+                <p class="mt-2 text-3xl font-semibold {{ $openInvestigations > 0 ? 'text-amber-700' : 'text-slate-900' }} tabular-nums">{{ $openInvestigations }}</p>
+                <p class="mt-1 text-xs text-slate-500">Untuk laporan akar masalah kualitas &amp; koreksi salah catat</p>
+            </div>
+        @else
+            <div class="bg-white rounded-xl border border-slate-200 p-4">
+                <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Total Unit Diperiksa QC</p>
+                <p class="mt-2 text-3xl font-semibold text-slate-900 tabular-nums">
+                    {{ number_format($totalLineInspectedQty) }} <span class="text-sm font-normal text-slate-400">pcs</span>
+                </p>
+                <p class="mt-1 text-xs text-slate-500">Akumulasi inspeksi QC Endline / Inline seluruh line</p>
+            </div>
+        @endif
     </div>
 
     <!-- Navigation Tabs & Action Bar -->
     <div class="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-1.5">
-                @foreach ([
-                    'scores' => 'Skor Otomatis QC',
-                    'inspections' => 'Log Inspeksi QC',
-                    'defects' => 'Defect & Investigasi Root Cause',
-                    'reference' => 'Klasifikasi & 6 Root Cause',
-                ] as $key => $label)
+                @php
+                    $qcTabs = $smvEnabled
+                        ? [
+                            'scores' => 'Skor Otomatis QC',
+                            'inspections' => 'Log Inspeksi QC',
+                            'defects' => 'Defect & Investigasi Root Cause',
+                            'reference' => 'Klasifikasi & 6 Root Cause',
+                        ]
+                        : [
+                            'lines' => 'Ringkasan QC per Line',
+                            'scores' => 'Skor Operator (dari Line)',
+                            'inspections' => 'Log Inspeksi QC Line',
+                            'reference' => 'Klasifikasi Defect',
+                        ];
+                @endphp
+                @foreach ($qcTabs as $key => $label)
                     <button
                         type="button"
                         wire:click="setTab('{{ $key }}')"
@@ -67,9 +102,15 @@
             </div>
 
             @can('qc.manage')
-                <button type="button" wire:click="openInspectionModal" class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap">
-                    <x-lucide-plus class="w-3.5 h-3.5" /> Catat Inspeksi QC
-                </button>
+                @if ($smvEnabled)
+                    <button type="button" wire:click="openInspectionModal" class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap">
+                        <x-lucide-plus class="w-3.5 h-3.5" /> Catat Inspeksi QC
+                    </button>
+                @else
+                    <button type="button" wire:click="openLineInspectionModal" class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap">
+                        <x-lucide-plus class="w-3.5 h-3.5" /> Catat Inspeksi QC Line
+                    </button>
+                @endif
             @endcan
         </div>
 
@@ -77,14 +118,14 @@
             <div class="flex flex-wrap items-center gap-2.5 pt-2.5 border-t border-slate-100">
                 <div class="flex items-center rounded-lg border border-slate-300 bg-white px-2.5 w-full sm:w-72">
                     <x-lucide-search class="w-3.5 h-3.5 text-slate-400 mr-1.5 shrink-0" />
-                    <input type="text" wire:model.live.debounce.250ms="search" placeholder="Cari nama atau NIK YHS..." class="w-full py-1.5 text-xs bg-transparent border-0 focus:outline-none">
+                    <input type="text" wire:model.live.debounce.250ms="search" placeholder="{{ $smvEnabled ? 'Cari nama atau NIK YHS...' : 'Cari nama line, NIK YHS, operator, style...' }}" class="w-full py-1.5 text-xs bg-transparent border-0 focus:outline-none">
                 </div>
 
                 @if ($activeTab !== 'defects')
                     <select wire:model.live="filterDepartmentId" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white">
-                        <option value="">Semua Departemen Produksi</option>
-                        @foreach ($prodDepartments as $dept)
-                            <option value="{{ $dept->id }}">{{ $dept->name }}</option>
+                        <option value="">{{ $smvEnabled ? 'Semua Departemen Produksi' : 'Semua Line / Departemen Produksi' }}</option>
+                        @foreach (($smvEnabled ? $prodDepartments : $prodLines) as $dept)
+                            <option value="{{ $dept->id }}">{{ $dept->name }} ({{ $dept->code }})</option>
                         @endforeach
                     </select>
                 @else
@@ -104,6 +145,84 @@
             </div>
         @endif
     </div>
+
+    <!-- TAB 0 (Non-SMV Mode): Per-Line QC Summary -->
+    @if (! $smvEnabled && $activeTab === 'lines')
+        <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
+            <div class="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                <span>Bobot QC Line: Persentase Defect Aktual 50% · First Pass Yield 30% · Persentase Rework 20%</span>
+                <span class="font-mono font-medium text-slate-700">{{ $selectedMonth }}</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="min-w-full divide-y divide-slate-200 text-xs">
+                    <thead class="bg-slate-50">
+                        <tr>
+                            <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Line / Departemen</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Hari QC</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Diperiksa / Defect / Rework</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">DEF (50%)</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">FPY (30%)</th>
+                            <th class="px-2 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">RWK (20%)</th>
+                            <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-700">Skor QC</th>
+                            @can('qc.manage')
+                                <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Aksi</th>
+                            @endcan
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        @forelse ($lineQcSummaries as $item)
+                            @php
+                                $dept = $item['department'];
+                                $sum = $item['summary'];
+                            @endphp
+                            <tr class="hover:bg-slate-50/70">
+                                <td class="px-3 py-2.5">
+                                    <p class="font-semibold text-slate-900">{{ $dept->name }}</p>
+                                    <p class="text-[11px] text-slate-500 font-mono">{{ $dept->code }} · {{ $item['active_employees'] }} org aktif</p>
+                                </td>
+                                <td class="px-2 py-2.5 text-right font-mono tabular-nums text-slate-700">{{ $sum['inspected_days_count'] }} hr</td>
+                                <td class="px-2 py-2.5 text-right font-mono tabular-nums text-slate-800">
+                                    @if ($sum['has_data'])
+                                        <strong>{{ number_format($sum['total_inspected_qty']) }}</strong>
+                                        <span class="text-red-700">/ {{ number_format($sum['actual_defect_qty']) }}d</span>
+                                        <span class="text-amber-700">/ {{ number_format($sum['actual_rework_qty']) }}r</span>
+                                    @else
+                                        <span class="text-slate-400">—</span>
+                                    @endif
+                                </td>
+                                <td class="px-2 py-2.5 text-right font-mono tabular-nums text-slate-700">{{ $sum['defect_score'] ?? '—' }}</td>
+                                <td class="px-2 py-2.5 text-right font-mono tabular-nums text-slate-700">{{ $sum['fpy_score'] ?? '—' }}</td>
+                                <td class="px-2 py-2.5 text-right font-mono tabular-nums text-slate-700">{{ $sum['rework_score'] ?? '—' }}</td>
+                                <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                                    @if ($sum['has_data'] && $sum['total_score'] !== null)
+                                        @php $qsc = (float) $sum['total_score']; @endphp
+                                        <span class="inline-flex items-center rounded-full px-2.5 py-0.5 font-mono text-xs font-semibold ring-1 ring-inset tabular-nums {{ $qsc >= 90 ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/20' : ($qsc >= 80 ? 'bg-blue-50 text-blue-700 ring-blue-600/20' : 'bg-amber-50 text-amber-700 ring-amber-600/20') }}">
+                                            {{ $sum['total_score'] }}
+                                        </span>
+                                    @else
+                                        <span class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+                                            Belum Inspeksi
+                                        </span>
+                                    @endif
+                                </td>
+                                @can('qc.manage')
+                                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                                        <button type="button" wire:click="openLineInspectionModal({{ $dept->id }})" class="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer">
+                                            <x-lucide-plus class="w-3 h-3" /> Input QC
+                                        </button>
+                                    </td>
+                                @endcan
+                            </tr>
+                        @empty
+                            <tr>
+                                <td colspan="8" class="px-4 py-10 text-center text-sm text-slate-500">Tidak ada line produksi ditemukan.</td>
+                            </tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    @endif
 
     <!-- TAB 1: Automated 3-Indicator Evidence-Based QC Scores -->
     @if ($activeTab === 'scores')
@@ -180,8 +299,62 @@
         </div>
     @endif
 
-    <!-- TAB 2: Inspection Logs -->
-    @if ($activeTab === 'inspections' && $inspections)
+    <!-- TAB 2: Inspection Logs (Line Mode vs SMV Mode) -->
+    @if ($activeTab === 'inspections' && ! $smvEnabled && $lineInspections)
+        <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
+            <div class="overflow-x-auto">
+                <table class="min-w-full divide-y divide-slate-200 text-xs">
+                    <thead class="bg-slate-50">
+                        <tr>
+                            <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Tanggal</th>
+                            <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Line / Departemen</th>
+                            <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Tahap &amp; Style</th>
+                            <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Diperiksa</th>
+                            <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Defect / FPY</th>
+                            <th class="px-3 py-2.5 text-right font-semibold uppercase tracking-wider text-slate-500">Rework</th>
+                            <th class="px-3 py-2.5 text-left font-semibold uppercase tracking-wider text-slate-500">Catatan QC</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        @forelse ($lineInspections as $li)
+                            <tr class="hover:bg-slate-50/60">
+                                <td class="px-3 py-2.5 whitespace-nowrap font-mono tabular-nums text-slate-700">{{ $li->inspection_date->format('d M Y') }}</td>
+                                <td class="px-3 py-2.5">
+                                    <p class="font-semibold text-slate-900">{{ $li->department?->name }}</p>
+                                    <p class="text-[11px] font-mono text-slate-500">{{ $li->department?->code }}</p>
+                                </td>
+                                <td class="px-3 py-2.5">
+                                    <span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium bg-slate-100 text-slate-700">{{ $li->stageLabel() }}</span>
+                                    <p class="mt-0.5 text-[11px] font-mono text-slate-500">{{ $li->order?->style_code ?? ($li->style_code ?: '—') }}</p>
+                                </td>
+                                <td class="px-3 py-2.5 text-right font-mono tabular-nums text-slate-900 font-semibold">{{ number_format($li->inspection_qty) }}</td>
+                                <td class="px-3 py-2.5 text-right font-mono tabular-nums">
+                                    <span class="{{ $li->defect_qty > 0 ? 'text-red-700 font-semibold' : 'text-emerald-700 font-semibold' }}">{{ number_format($li->defect_qty) }} ({{ $li->defectRatePercentage() }}%)</span>
+                                    <span class="block text-[10px] text-slate-500">FPY {{ $li->firstPassYieldPercentage() }}%</span>
+                                </td>
+                                <td class="px-3 py-2.5 text-right font-mono tabular-nums {{ $li->rework_qty > 0 ? 'text-amber-700 font-semibold' : 'text-slate-400' }}">{{ number_format($li->rework_qty) }}</td>
+                                <td class="px-3 py-2.5 text-slate-600 max-w-xs">
+                                    @if ($li->defectCategory)
+                                        <span class="inline-flex rounded px-1.5 py-0.5 text-[10px] font-medium bg-amber-50 text-amber-800 mr-1">{{ $li->defectCategory->name }}</span>
+                                    @endif
+                                    <span>{{ $li->notes ?: '—' }}</span>
+                                </td>
+                            </tr>
+                        @empty
+                            <tr>
+                                <td colspan="7" class="px-4 py-10 text-center text-sm text-slate-500">Belum ada catatan inspeksi QC line pada periode {{ $selectedMonth }}.</td>
+                            </tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+            @if ($lineInspections->hasPages())
+                <div class="px-4 py-3 border-t border-slate-200">{{ $lineInspections->links() }}</div>
+            @endif
+        </div>
+    @endif
+
+    @if ($activeTab === 'inspections' && $smvEnabled && $inspections)
         <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
             <div class="overflow-x-auto">
                 <table class="min-w-full divide-y divide-slate-200 text-xs">
@@ -396,19 +569,122 @@
                     </div>
 
                     @if ($dEv['is_complete'])
-                        <div class="rounded-lg bg-slate-50 border border-slate-200 p-4">
-                            <h4 class="font-semibold uppercase tracking-wider text-slate-500 mb-2">Ringkasan Hasil Inspeksi QC (Murni dari Tim QC)</h4>
+                        <div class="rounded-lg bg-slate-50 border border-slate-200 p-4 space-y-3">
+                            <h4 class="font-semibold uppercase tracking-wider text-slate-500">Ringkasan Hasil Inspeksi QC (Murni dari Tim QC)</h4>
                             <dl class="grid grid-cols-2 gap-2 text-slate-700">
                                 <div>Total Unit Diinspeksi: <strong class="font-mono">{{ number_format($dEv['metrics']['total_inspected_qty']) }} pcs</strong></div>
                                 <div>Lolos Pertama Kali (FPY): <strong class="font-mono text-emerald-700">{{ number_format($dEv['metrics']['actual_fpy_qty']) }} pcs</strong></div>
                                 <div>Total Defect Aktual QC: <strong class="font-mono text-red-700">{{ number_format($dEv['metrics']['actual_defect_qty']) }} pcs ({{ $dEv['metrics']['actual_defect_rate_pct'] }}%)</strong></div>
                                 <div>Total Rework Aktual QC: <strong class="font-mono text-amber-700">{{ number_format($dEv['metrics']['actual_rework_qty']) }} pcs ({{ $dEv['metrics']['actual_rework_rate_pct'] }}%)</strong></div>
                                 <div>Jumlah Sesi Inspeksi: <strong class="font-mono">{{ $dEv['metrics']['inspections_count'] }} kali</strong></div>
-                                <div>Defect Dibatalkan (Salah Catat): <strong class="font-mono text-slate-600">{{ $dEv['metrics']['dismissed_defect_qty'] }} pcs</strong></div>
+                                @if (($dEv['metrics']['scoring_mode'] ?? 'individual_smv') === 'line_non_smv')
+                                    <div>Hari Hadir HRD: <strong class="font-mono">{{ $dEv['metrics']['attended_days_count'] ?? 0 }} hari</strong></div>
+                                @else
+                                    <div>Defect Dibatalkan (Salah Catat): <strong class="font-mono text-slate-600">{{ $dEv['metrics']['dismissed_defect_qty'] ?? 0 }} pcs</strong></div>
+                                @endif
                             </dl>
+                            @if (! empty($dEv['metrics']['line_breakdown']))
+                                <div class="pt-2 border-t border-slate-200 space-y-1">
+                                    <p class="text-[11px] font-semibold text-slate-600">Proporsi Line Inspeksi QC:</p>
+                                    @foreach ($dEv['metrics']['line_breakdown'] as $lb)
+                                        <p class="text-[11px] text-slate-700">
+                                            • <strong>{{ $lb['department_name'] }}</strong>: {{ $lb['matched_days'] }} hari hadir ({{ number_format($lb['inspected_qty']) }} diperiksa, {{ number_format($lb['defect_qty']) }} defect, {{ number_format($lb['rework_qty']) }} rework)
+                                        </p>
+                                    @endforeach
+                                </div>
+                            @endif
                         </div>
                     @endif
                 </div>
+            </div>
+        </div>
+    @endif
+
+    <!-- MODAL: Record Daily Line QC Inspection (Non-SMV Mode) -->
+    @if ($showLineInspectionModal)
+        <div class="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 flex items-center justify-center p-4" wire:click.self="$set('showLineInspectionModal', false)">
+            <div class="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-xl overflow-hidden my-8">
+                <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+                    <div>
+                        <h3 class="text-base font-semibold text-slate-900">Catat Inspeksi QC Harian Line</h3>
+                        <p class="text-xs text-slate-500">Murni hasil pemeriksaan Tim QC per Line — tanpa atribusi kesalahan individu &amp; tanpa self-detected.</p>
+                    </div>
+                    <button type="button" wire:click="$set('showLineInspectionModal', false)" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"><x-lucide-x class="w-4 h-4" /></button>
+                </div>
+                <form wire:submit="saveLineInspection" class="p-6 space-y-4">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-xs font-medium text-slate-700 mb-1">Line / Departemen Diperiksa *</label>
+                            <select wire:model="lqc_department_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                                <option value="">-- Pilih Line --</option>
+                                @foreach ($prodLines as $line)
+                                    <option value="{{ $line->id }}">{{ $line->name }} ({{ $line->code }})</option>
+                                @endforeach
+                            </select>
+                            @error('lqc_department_id') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-700 mb-1">Tanggal Inspeksi *</label>
+                            <input type="date" wire:model="lqc_date" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                            @error('lqc_date') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-700 mb-1">Tahap Pemeriksaan QC *</label>
+                            <select wire:model="lqc_stage" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                                <option value="endline">QC Endline (Utama)</option>
+                                <option value="inline">QC Inline</option>
+                                <option value="final_aql">Final AQL</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-700 mb-1">Total Pcs Diperiksa QC *</label>
+                            <input type="number" min="1" wire:model.live="lqc_inspection_qty" placeholder="Misal: 500" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono">
+                            @error('lqc_inspection_qty') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-700 mb-1">Total Defect Aktual (pcs) *</label>
+                            <input type="number" min="0" wire:model.live="lqc_defect_qty" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono">
+                            @error('lqc_defect_qty') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-700 mb-1">Total Rework Aktual (pcs) *</label>
+                            <input type="number" min="0" wire:model.live="lqc_rework_qty" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono">
+                            @error('lqc_rework_qty') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-700 mb-1">Kategori Defect Dominan (Opsional)</label>
+                            <select wire:model="lqc_defect_category_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                                <option value="">-- Tanpa Kategori Khusus --</option>
+                                @foreach ($defectCategories as $dc)
+                                    <option value="{{ $dc->id }}">{{ $dc->code }} — {{ $dc->name }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-700 mb-1">Kode Style (Opsional)</label>
+                            <input type="text" wire:model="lqc_style_code" placeholder="Misal: STY-JKT-01" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase">
+                        </div>
+                    </div>
+
+                    @if ($lineQcModalPreview)
+                        <div class="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                            <span>Pratinjau Inspeksi QC:</span>
+                            <span class="font-mono font-semibold tabular-nums">
+                                Defect {{ $lineQcModalPreview['defect_pct'] }}% · FPY {{ $lineQcModalPreview['fpy_pct'] }}% · Rework {{ $lineQcModalPreview['rework_pct'] }}%
+                            </span>
+                        </div>
+                    @endif
+
+                    <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Catatan QC</label>
+                        <input type="text" wire:model="lqc_notes" placeholder="Opsional..." class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                    </div>
+
+                    <div class="pt-4 border-t border-slate-200 flex justify-end gap-2">
+                        <button type="button" wire:click="$set('showLineInspectionModal', false)" class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 cursor-pointer">Batal</button>
+                        <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 cursor-pointer">Simpan Inspeksi QC</button>
+                    </div>
+                </form>
             </div>
         </div>
     @endif

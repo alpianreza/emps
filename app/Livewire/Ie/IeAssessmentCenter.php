@@ -5,6 +5,7 @@ namespace App\Livewire\Ie;
 use App\Livewire\Concerns\HasEmployeePicker;
 use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Models\Employee;
+use App\Modules\Governance\Models\SystemSetting;
 use App\Modules\Ie\Enums\SkillLevel;
 use App\Modules\Ie\Enums\SkillType;
 use App\Modules\Ie\Enums\VerificationStatus;
@@ -125,7 +126,11 @@ class IeAssessmentCenter extends Component
 
     public function setTab(string $tab): void
     {
-        if (in_array($tab, ['scores', 'matrix', 'assessments', 'efficiency', 'standards'], true)) {
+        $allowed = SystemSetting::isSmvEnabled()
+            ? ['scores', 'matrix', 'assessments', 'efficiency', 'standards']
+            : ['scores', 'matrix', 'assessments', 'standards'];
+
+        if (in_array($tab, $allowed, true)) {
             $this->activeTab = $tab;
             $this->resetPage();
         }
@@ -533,7 +538,12 @@ class IeAssessmentCenter extends Component
                 ->paginate(15)
             : null;
 
-        $efficiencyRecords = $this->activeTab === 'efficiency'
+        $smvEnabled = SystemSetting::isSmvEnabled();
+        if (! $smvEnabled && $this->activeTab === 'efficiency') {
+            $this->activeTab = 'scores';
+        }
+
+        $efficiencyRecords = ($smvEnabled && $this->activeTab === 'efficiency')
             ? EfficiencyRecord::query()
                 ->with(['employee.section', 'recordedByUser'])
                 ->whereDate('period_date', '>=', $periodStart->toDateString())
@@ -545,7 +555,7 @@ class IeAssessmentCenter extends Component
                 ->paginate(15)
             : null;
 
-        $smvStandards = $this->activeTab === 'standards'
+        $smvStandards = ($smvEnabled && $this->activeTab === 'standards')
             ? SmvStandard::query()
                 ->with(['operation.section', 'approvedByUser'])
                 ->orderByDesc('is_current')
@@ -555,6 +565,7 @@ class IeAssessmentCenter extends Component
             : collect();
 
         return view('livewire.ie.ie-assessment-center', [
+            'smvEnabled' => $smvEnabled,
             'evaluatedRows' => $evaluatedRows,
             'employeesPaginator' => $employeesPaginator,
             'completeCount' => $completeCount,

@@ -6,6 +6,7 @@ use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Models\Employee;
 use App\Modules\FiveS\Models\FiveSAudit;
 use App\Modules\FiveS\Services\FiveSScoringService;
+use App\Modules\Governance\Models\SystemSetting;
 use App\Modules\Governance\Services\AuditLogService;
 use App\Modules\Hrd\Models\AttendanceRecord;
 use App\Modules\Hrd\Services\HrdScoringService;
@@ -71,7 +72,7 @@ class AutomatedScoringEngine
             ]);
         }
 
-        $type = $data['period_type'] instanceof PeriodType
+        $type = ($data['period_type'] ?? null) instanceof PeriodType
             ? $data['period_type']
             : PeriodType::from((string) ($data['period_type'] ?? PeriodType::MONTHLY->value));
 
@@ -300,6 +301,7 @@ class AutomatedScoringEngine
         $calculatedAt = now();
         $formulaVersions = [
             '_meta' => [
+                'scoring_mode' => SystemSetting::isSmvEnabled() ? 'individual_smv' : 'line_non_smv',
                 'profile_code' => $profile?->code,
                 'profile_version' => $profile?->version,
                 'period_code' => $period->code,

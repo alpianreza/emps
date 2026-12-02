@@ -4,10 +4,12 @@ namespace App\Modules\Qc\Services;
 
 use App\Modules\Employee\Models\Employee;
 use App\Modules\Governance\Services\AuditLogService;
+use App\Modules\Organization\Models\Department;
 use App\Modules\Qc\Enums\InvestigationStatus;
 use App\Modules\Qc\Models\DefectCategory;
 use App\Modules\Qc\Models\DefectRecord;
 use App\Modules\Qc\Models\DefectRootCause;
+use App\Modules\Qc\Models\LineQcInspection;
 use App\Modules\Qc\Models\QcInspection;
 use App\Modules\Qc\Models\ReworkRecord;
 use App\Modules\Scoring\Services\PeriodLockGuard;
@@ -281,6 +283,79 @@ class QcService
             );
 
             return $defect->fresh(['rootCause', 'category', 'investigatedByUser']);
+        });
+    }
+
+    /**
+     * Record a daily QC Line Inspection (Mode Per-Line Non-SMV).
+     * Strictly recorded by QC Inspectors — zero operator self-detection and zero individual blame attribution.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function recordLineQcInspection(array $data, ?int $actorId = null): LineQcInspection
+    {
+        $actorId ??= Auth::id();
+        $date = Carbon::parse((string) $data['inspection_date'])->toDateString();
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($date, 'inspection_date');
+
+        $department = Department::query()->findOrFail((int) $data['department_id']);
+        $inspectionQty = (int) $data['inspection_qty'];
+        $defectQty = (int) ($data['defect_qty'] ?? 0);
+        $reworkQty = (int) ($data['rework_qty'] ?? 0);
+        $stage = (string) ($data['stage'] ?? 'endline');
+
+        if ($inspectionQty <= 0) {
+            throw ValidationException::withMessages([
+                'inspection_qty' => 'Jumlah unit diperiksa QC harus lebih besar dari 0.',
+            ]);
+        }
+        if ($defectQty < 0 || $reworkQty < 0) {
+            throw ValidationException::withMessages([
+                'defect_qty' => 'Jumlah defect dan rework tidak boleh negatif.',
+            ]);
+        }
+        if ($defectQty > $inspectionQty) {
+            throw ValidationException::withMessages([
+                'defect_qty' => "Jumlah defect ({$defectQty}) tidak boleh melebihi jumlah diperiksa ({$inspectionQty}).",
+            ]);
+        }
+        if ($reworkQty > $inspectionQty) {
+            throw ValidationException::withMessages([
+                'rework_qty' => "Jumlah rework ({$reworkQty}) tidak boleh melebihi jumlah diperiksa ({$inspectionQty}).",
+            ]);
+        }
+        if (! in_array($stage, ['inline', 'endline', 'final_aql'], true)) {
+            $stage = 'endline';
+        }
+
+        return DB::transaction(function () use ($department, $data, $date, $stage, $inspectionQty, $defectQty, $reworkQty, $actorId): LineQcInspection {
+            $inspection = LineQcInspection::query()->create([
+                'department_id' => $department->id,
+                'section_id' => ! empty($data['section_id']) ? (int) $data['section_id'] : null,
+                'production_order_id' => ! empty($data['production_order_id']) ? (int) $data['production_order_id'] : null,
+                'style_code' => ! empty($data['style_code']) ? strtoupper(trim((string) $data['style_code'])) : null,
+                'inspection_date' => $date,
+                'stage' => $stage,
+                'inspection_qty' => $inspectionQty,
+                'defect_qty' => $defectQty,
+                'rework_qty' => $reworkQty,
+                'defect_category_id' => ! empty($data['defect_category_id']) ? (int) $data['defect_category_id'] : null,
+                'inspector_id' => $actorId,
+                'notes' => ! empty($data['notes']) ? trim((string) $data['notes']) : null,
+            ]);
+
+            $this->auditLogService->record(
+                action: 'line_qc_inspection_recorded',
+                auditable: $inspection,
+                newValues: $inspection->only([
+                    'department_id', 'inspection_date', 'stage', 'inspection_qty',
+                    'defect_qty', 'rework_qty', 'defect_category_id', 'style_code',
+                ]),
+                reason: ! empty($data['notes']) ? (string) $data['notes'] : "Pencatatan inspeksi QC harian line {$department->name}",
+                userId: $actorId,
+            );
+
+            return $inspection->load(['department', 'order', 'defectCategory', 'inspector']);
         });
     }
 }

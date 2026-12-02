@@ -97,6 +97,27 @@
                 </label>
             </div>
 
+            <!-- Mode Penilaian Produksi & QC (Saklar Modul SMV Reversibel) -->
+            <div>
+                <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                    <h2 class="text-sm font-semibold text-slate-900">Mode Penilaian Produksi &amp; Modul SMV</h2>
+                    <span class="inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold {{ $enable_smv_module ? 'bg-blue-50 text-blue-700' : 'bg-emerald-50 text-emerald-700' }}">
+                        {{ $enable_smv_module ? 'Mode SMV Individual Aktif' : 'Mode Per-Line (Non-SMV) Aktif' }}
+                    </span>
+                </div>
+                <div class="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+                    <label class="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer">
+                        <input type="checkbox" wire:model.live="enable_smv_module" class="mt-0.5 rounded border-slate-300">
+                        <span>
+                            <strong class="font-semibold text-slate-900">Aktifkan Modul SMV (Standard Minute Value) &amp; Pencatatan Produksi per Operator</strong>
+                            <span class="block text-[11px] text-slate-600 mt-1 leading-relaxed">
+                                Jika <strong>nonaktif (direkomendasikan saat belum menerapkan SMV)</strong>, penilaian <strong>Produksi (25%) &amp; QC (20%)</strong> berjalan dalam <strong>Mode Per-Line Non-SMV</strong> (Target Line 45%, Produktivitas Manpower 35%, Konsistensi Target 20% + QC Endline per Line), ditarik ke tiap operator sesuai hari hadir di absensi HRD. Semua tabel &amp; histori SMV tetap tersimpan aman dan dapat diaktifkan kembali sewaktu-waktu.
+                            </span>
+                        </span>
+                    </label>
+                </div>
+            </div>
+
             <!-- Alasan Audit -->
             <div class="pt-4 border-t border-slate-200 space-y-3">
                 <div>

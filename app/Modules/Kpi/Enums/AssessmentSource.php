@@ -2,6 +2,8 @@
 
 namespace App\Modules\Kpi\Enums;
 
+use App\Modules\Governance\Models\SystemSetting;
+
 enum AssessmentSource: string
 {
     case HRD = 'hrd';
@@ -37,10 +39,16 @@ enum AssessmentSource: string
 
     public function plainDescription(): string
     {
+        $smvEnabled = SystemSetting::isSmvEnabled();
+
         return match ($this) {
             self::HRD => 'Kehadiran fingerprint, ketepatan waktu, disiplin SP, pelatihan, dan berkas.',
-            self::PRODUCTION => 'Target produksi, produktivitas kerja aktual (SMV), dan rework produksi (tanpa downtime/fleksibilitas).',
-            self::QC => 'Persentase defect aktual, First Pass Yield, dan rework berdasarkan hasil inspeksi QC aktual.',
+            self::PRODUCTION => $smvEnabled
+                ? 'Target produksi, produktivitas kerja aktual (SMV), dan rework produksi (tanpa downtime/fleksibilitas).'
+                : 'Hasil kolektif per Line pada hari hadir: target produksi line, produktivitas manpower, dan konsistensi target harian.',
+            self::QC => $smvEnabled
+                ? 'Persentase defect aktual, First Pass Yield, dan rework berdasarkan hasil inspeksi QC aktual.'
+                : 'Kualitas output per Line murni dari inspeksi QC (defect aktual, First Pass Yield, rework) pada hari hadir.',
             self::IE => 'Evaluasi kompetensi berkala (Level L0–L4): standar kompetensi, penguasaan mesin, dan operasi.',
             self::HSE => 'Penggunaan APD, kepatuhan SOP, checklist keselamatan 6-item, dan pelanggaran K3 terverifikasi.',
             self::FIVE_S => 'Kerapihan dan kebersihan area kerja individu berdasarkan 5 pilar 5R (Ringkas, Rapi, Resik, Rawat, Rajin).',

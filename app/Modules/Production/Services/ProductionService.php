@@ -4,11 +4,13 @@ namespace App\Modules\Production\Services;
 
 use App\Modules\Employee\Models\Employee;
 use App\Modules\Governance\Services\AuditLogService;
+use App\Modules\Organization\Models\Department;
 use App\Modules\Organization\Models\Section;
 use App\Modules\Production\Enums\DowntimeCategory;
 use App\Modules\Production\Enums\OperationDifficulty;
 use App\Modules\Production\Enums\ProductionOrderStatus;
 use App\Modules\Production\Models\DowntimeRecord;
+use App\Modules\Production\Models\LineProductionRecord;
 use App\Modules\Production\Models\ProductionOperation;
 use App\Modules\Production\Models\ProductionOrder;
 use App\Modules\Production\Models\ProductionRecord;
@@ -365,6 +367,90 @@ class ProductionService
             );
 
             return $record->load(['order', 'operation', 'target']);
+        });
+    }
+
+    /**
+     * Record daily Line / Department production output (Mode Per-Line Non-SMV).
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function recordLineProduction(array $data, ?int $actorId = null): LineProductionRecord
+    {
+        $actorId ??= Auth::id();
+        $date = Carbon::parse((string) $data['record_date'])->toDateString();
+        ($this->periodLockGuard ?? new PeriodLockGuard)->assertDateNotLocked($date, 'record_date');
+
+        $department = Department::query()->findOrFail((int) $data['department_id']);
+        $targetOutput = (int) $data['target_output'];
+        $actualOutput = (int) $data['actual_output'];
+        $stdManpower = (int) $data['standard_manpower'];
+        $actManpower = (int) $data['actual_manpower'];
+        $stdMinutes = (int) ($data['standard_working_minutes'] ?? 480);
+        $actMinutes = (int) ($data['actual_working_minutes'] ?? 480);
+        $reworkQty = (int) ($data['rework_qty'] ?? 0);
+
+        if ($targetOutput <= 0) {
+            throw ValidationException::withMessages([
+                'target_output' => 'Target produksi line harus lebih besar dari 0 pcs.',
+            ]);
+        }
+        if ($actualOutput < 0 || $reworkQty < 0) {
+            throw ValidationException::withMessages([
+                'actual_output' => 'Realisasi output dan rework tidak boleh bernilai negatif.',
+            ]);
+        }
+        if ($stdManpower <= 0 || $actManpower <= 0) {
+            throw ValidationException::withMessages([
+                'actual_manpower' => 'Jumlah manpower standar dan hadir aktual harus lebih besar dari 0.',
+            ]);
+        }
+        if ($stdMinutes <= 0 || $actMinutes <= 0 || $actMinutes > 960) {
+            throw ValidationException::withMessages([
+                'actual_working_minutes' => 'Jam kerja aktual line harus antara 1 hingga 960 menit.',
+            ]);
+        }
+
+        return DB::transaction(function () use (
+            $department, $data, $date, $targetOutput, $actualOutput,
+            $stdManpower, $actManpower, $stdMinutes, $actMinutes, $reworkQty, $actorId
+        ): LineProductionRecord {
+            $orderId = ! empty($data['production_order_id']) ? (int) $data['production_order_id'] : null;
+            $styleCode = ! empty($data['style_code']) ? strtoupper(trim((string) $data['style_code'])) : null;
+
+            $record = LineProductionRecord::query()->create([
+                'department_id' => $department->id,
+                'section_id' => ! empty($data['section_id']) ? (int) $data['section_id'] : null,
+                'production_order_id' => $orderId,
+                'style_code' => $styleCode,
+                'record_date' => $date,
+                'target_output' => $targetOutput,
+                'actual_output' => $actualOutput,
+                'standard_manpower' => $stdManpower,
+                'actual_manpower' => $actManpower,
+                'standard_working_minutes' => $stdMinutes,
+                'actual_working_minutes' => $actMinutes,
+                'rework_qty' => $reworkQty,
+                'notes' => ! empty($data['notes']) ? trim((string) $data['notes']) : null,
+                'recorded_by' => $actorId,
+            ]);
+
+            if ($orderId !== null && $actualOutput > 0) {
+                ProductionOrder::query()->whereKey($orderId)->increment('completed_qty', $actualOutput);
+            }
+
+            $this->auditLogService->record(
+                action: 'line_production_recorded',
+                auditable: $record,
+                newValues: $record->only([
+                    'department_id', 'record_date', 'target_output', 'actual_output',
+                    'standard_manpower', 'actual_manpower', 'standard_working_minutes', 'actual_working_minutes', 'style_code',
+                ]),
+                reason: ! empty($data['notes']) ? (string) $data['notes'] : "Pencatatan output harian line {$department->name} (Non-SMV)",
+                userId: $actorId,
+            );
+
+            return $record->load(['department', 'order']);
         });
     }
 }

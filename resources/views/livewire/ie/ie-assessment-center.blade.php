@@ -47,13 +47,23 @@
     <div class="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-1.5">
-                @foreach ([
-                    'scores' => 'Skor Otomatis IE',
-                    'matrix' => 'Skill Matrix (L0–L4)',
-                    'assessments' => 'Riwayat & Verifikasi',
-                    'efficiency' => 'Efisiensi SMV',
-                    'standards' => 'Master Skill & SMV',
-                ] as $key => $label)
+                @php
+                    $ieTabs = $smvEnabled
+                        ? [
+                            'scores' => 'Skor Otomatis IE',
+                            'matrix' => 'Skill Matrix (L0–L4)',
+                            'assessments' => 'Riwayat & Verifikasi',
+                            'efficiency' => 'Efisiensi SMV',
+                            'standards' => 'Master Skill & SMV',
+                        ]
+                        : [
+                            'scores' => 'Skor Otomatis IE',
+                            'matrix' => 'Skill Matrix (L0–L4)',
+                            'assessments' => 'Riwayat & Verifikasi',
+                            'standards' => 'Master Kategori Skill',
+                        ];
+                @endphp
+                @foreach ($ieTabs as $key => $label)
                     <button
                         type="button"
                         wire:click="setTab('{{ $key }}')"
@@ -71,7 +81,7 @@
 
             <div class="flex flex-wrap items-center gap-2 shrink-0">
                 @can('ie.manage')
-                    @if ($activeTab === 'efficiency')
+                    @if ($smvEnabled && $activeTab === 'efficiency')
                         <button type="button" wire:click="syncProductionEfficiency" class="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 cursor-pointer whitespace-nowrap">
                             <x-lucide-refresh-cw class="w-3.5 h-3.5" /> Sinkron dari Produksi
                         </button>
@@ -79,12 +89,14 @@
                             <x-lucide-plus class="w-3.5 h-3.5" /> Catat Efisiensi
                         </button>
                     @elseif ($activeTab === 'standards')
-                        <button type="button" wire:click="openSkillCatModal" class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap">
+                        <button type="button" wire:click="openSkillCatModal" class="inline-flex items-center gap-1.5 rounded-lg {{ $smvEnabled ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50' : 'bg-slate-900 text-white hover:bg-slate-800' }} px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap">
                             <x-lucide-plus class="w-3.5 h-3.5" /> Tambah Skill
                         </button>
-                        <button type="button" wire:click="openSmvModal" class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap">
-                            <x-lucide-clock class="w-3.5 h-3.5" /> Publikasi SMV
-                        </button>
+                        @if ($smvEnabled)
+                            <button type="button" wire:click="openSmvModal" class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap">
+                                <x-lucide-clock class="w-3.5 h-3.5" /> Publikasi SMV
+                            </button>
+                        @endif
                     @else
                         <button type="button" wire:click="openAssessmentModal" class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap">
                             <x-lucide-plus class="w-3.5 h-3.5" /> Catat Asesmen Skill
@@ -367,38 +379,40 @@
         </div>
     @endif
 
-    <!-- TAB 5: Master Skill Categories & Versioned SMV Standards -->
+    <!-- TAB 5: Master Skill Categories (& Versioned SMV Standards when SMV enabled) -->
     @if ($activeTab === 'standards')
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
-                <div class="px-4 py-3 border-b border-slate-200">
-                    <h3 class="text-sm font-semibold text-slate-900">Standar SMV Berversi ({{ $smvStandards->count() }})</h3>
-                    <p class="text-[11px] text-slate-500">Standar waktu baku GSD / time study per operasi &amp; style garmen</p>
-                </div>
-                <div class="divide-y divide-slate-100">
-                    @forelse ($smvStandards as $std)
-                        <div class="px-4 py-3 flex items-center justify-between gap-3 text-xs">
-                            <div>
-                                <p class="font-medium text-slate-900">
-                                    <span class="font-mono text-slate-500 mr-1">{{ $std->operation->operation_code }}</span>
-                                    {{ $std->operation->operation_name }}
-                                </p>
-                                <p class="text-[11px] text-slate-500 font-mono">
-                                    Style: {{ $std->style_code }} · v{{ $std->version }} · Efektif {{ $std->effective_date->format('d M Y') }}
-                                </p>
+        <div class="grid grid-cols-1 {{ $smvEnabled ? 'lg:grid-cols-2' : '' }} gap-6">
+            @if ($smvEnabled)
+                <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                    <div class="px-4 py-3 border-b border-slate-200">
+                        <h3 class="text-sm font-semibold text-slate-900">Standar SMV Berversi ({{ $smvStandards->count() }})</h3>
+                        <p class="text-[11px] text-slate-500">Standar waktu baku GSD / time study per operasi &amp; style garmen</p>
+                    </div>
+                    <div class="divide-y divide-slate-100">
+                        @forelse ($smvStandards as $std)
+                            <div class="px-4 py-3 flex items-center justify-between gap-3 text-xs">
+                                <div>
+                                    <p class="font-medium text-slate-900">
+                                        <span class="font-mono text-slate-500 mr-1">{{ $std->operation->operation_code }}</span>
+                                        {{ $std->operation->operation_name }}
+                                    </p>
+                                    <p class="text-[11px] text-slate-500 font-mono">
+                                        Style: {{ $std->style_code }} · v{{ $std->version }} · Efektif {{ $std->effective_date->format('d M Y') }}
+                                    </p>
+                                </div>
+                                <div class="text-right shrink-0">
+                                    <span class="font-mono font-semibold text-slate-900">{{ number_format((float) $std->smv_minutes, 4) }} mnt</span>
+                                    @if ($std->is_current)
+                                        <span class="block text-[10px] font-semibold text-emerald-700">Aktif</span>
+                                    @endif
+                                </div>
                             </div>
-                            <div class="text-right shrink-0">
-                                <span class="font-mono font-semibold text-slate-900">{{ number_format((float) $std->smv_minutes, 4) }} mnt</span>
-                                @if ($std->is_current)
-                                    <span class="block text-[10px] font-semibold text-emerald-700">Aktif</span>
-                                @endif
-                            </div>
-                        </div>
-                    @empty
-                        <div class="px-4 py-8 text-center text-xs text-slate-500">Belum ada standar SMV.</div>
-                    @endforelse
+                        @empty
+                            <div class="px-4 py-8 text-center text-xs text-slate-500">Belum ada standar SMV.</div>
+                        @endforelse
+                    </div>
                 </div>
-            </div>
+            @endif
 
             <div class="bg-white rounded-xl border border-slate-200 overflow-hidden">
                 <div class="px-4 py-3 border-b border-slate-200">

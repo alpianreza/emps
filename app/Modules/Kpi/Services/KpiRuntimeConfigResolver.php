@@ -2,6 +2,7 @@
 
 namespace App\Modules\Kpi\Services;
 
+use App\Modules\Governance\Models\SystemSetting;
 use App\Modules\Kpi\Enums\AssessmentSource;
 use App\Modules\Kpi\Enums\FormulaType;
 use App\Modules\Kpi\Models\AssessmentFormula;
@@ -243,12 +244,82 @@ class KpiRuntimeConfigResolver
     ];
 
     /**
-     * Return canonical indicator definitions for a non-HRD source module.
+     * Canonical simplified Line-Based Non-SMV registry (active when enable_smv_module = false).
+     * - Production (25%): PROD-TGT (45%), PROD-PRD (35% manpower productivity), PROD-CST (20% target consistency)
+     * - QC (20%):         QC-DEF (50%), QC-FPY (30%), QC-RWK (20%) from actual Line QC inspections on attended days
+     *
+     * @var array<string, array<string, array{
+     *   name: string,
+     *   weight: string,
+     *   formula_type: string,
+     *   formula_expression: string,
+     *   parameters: array<string, mixed>,
+     *   column?: string
+     * }>>
+     */
+    private const LINE_NON_SMV_REGISTRY = [
+        'production' => [
+            'PROD-TGT' => [
+                'name' => 'Pencapaian Target Produksi Line',
+                'weight' => '45.00',
+                'formula_type' => FormulaType::TARGET_ACHIEVEMENT->value,
+                'formula_expression' => 'min(cap_max, (total_line_actual_output / total_line_target_output) * 100)',
+                'parameters' => ['cap_max' => 100],
+            ],
+            'PROD-PRD' => [
+                'name' => 'Produktivitas Manpower Line',
+                'weight' => '35.00',
+                'formula_type' => FormulaType::PRODUCTIVITY->value,
+                'formula_expression' => 'min(cap_max, avg_daily_manpower_productivity_pct)',
+                'parameters' => ['cap_max' => 100],
+            ],
+            'PROD-CST' => [
+                'name' => 'Konsistensi Pencapaian Target Line',
+                'weight' => '20.00',
+                'formula_type' => FormulaType::PERCENTAGE->value,
+                'formula_expression' => '(achieved_target_days / active_attended_line_days) * 100',
+                'parameters' => ['consistency_threshold_pct' => 95],
+            ],
+        ],
+        'qc' => [
+            'QC-DEF' => [
+                'name' => 'Persentase Defect Aktual Line',
+                'weight' => '50.00',
+                'formula_type' => FormulaType::DEFECT_RATE->value,
+                'formula_expression' => 'max(0, 100 - ((line_actual_defect_qty / line_total_inspected_qty) * 100 * penalty_multiplier))',
+                'parameters' => ['penalty_multiplier' => 12],
+            ],
+            'QC-FPY' => [
+                'name' => 'First Pass Yield Aktual Line',
+                'weight' => '30.00',
+                'formula_type' => FormulaType::PERCENTAGE->value,
+                'formula_expression' => '((line_total_inspected_qty - line_actual_defect_qty) / line_total_inspected_qty) * 100',
+                'parameters' => [],
+            ],
+            'QC-RWK' => [
+                'name' => 'Persentase Rework Aktual Line',
+                'weight' => '20.00',
+                'formula_type' => FormulaType::DEFECT_RATE->value,
+                'formula_expression' => 'max(0, 100 - ((line_actual_rework_qty / line_total_inspected_qty) * 100 * penalty_multiplier))',
+                'parameters' => ['penalty_multiplier' => 10],
+            ],
+        ],
+    ];
+
+    /**
+     * Return canonical indicator definitions for a non-HRD source module,
+     * automatically respecting the reversible enable_smv_module feature flag.
      *
      * @return array<string, array<string, mixed>>
      */
-    public static function canonicalRegistryFor(AssessmentSource $source): array
+    public static function canonicalRegistryFor(AssessmentSource $source, ?bool $smvEnabled = null): array
     {
+        $useSmv = $smvEnabled ?? SystemSetting::isSmvEnabled();
+
+        if (! $useSmv && isset(self::LINE_NON_SMV_REGISTRY[$source->value])) {
+            return self::LINE_NON_SMV_REGISTRY[$source->value];
+        }
+
         return self::CANONICAL_REGISTRY[$source->value] ?? [];
     }
 
@@ -257,9 +328,17 @@ class KpiRuntimeConfigResolver
      *
      * @return list<string>
      */
-    public static function retiredCodesFor(AssessmentSource $source): array
+    public static function retiredCodesFor(AssessmentSource $source, ?bool $smvEnabled = null): array
     {
-        return self::RETIRED_CODES[$source->value] ?? [];
+        $useSmv = $smvEnabled ?? SystemSetting::isSmvEnabled();
+        $base = self::RETIRED_CODES[$source->value] ?? [];
+
+        if ($source === AssessmentSource::PRODUCTION) {
+            // In Non-SMV Line mode, PROD-RWK is inactive (replaced by PROD-CST); in SMV mode, PROD-CST is inactive.
+            $base[] = $useSmv ? 'PROD-CST' : 'PROD-RWK';
+        }
+
+        return $base;
     }
 
     /**
@@ -299,7 +378,7 @@ class KpiRuntimeConfigResolver
             ? $asOfDate->toDateString()
             : Carbon::parse($asOfDate)->toDateString();
 
-        $canonical = self::CANONICAL_REGISTRY[$source->value] ?? [];
+        $canonical = self::canonicalRegistryFor($source);
         if ($canonical === []) {
             return [
                 'is_valid' => false,
@@ -324,8 +403,8 @@ class KpiRuntimeConfigResolver
                 ->keyBy('code');
         }
 
-        // Detect whether the DB profile still carries retired pre-simplification indicators
-        $retiredList = self::RETIRED_CODES[$source->value] ?? [];
+        // Detect whether the DB profile still carries retired / opposite-mode indicators
+        $retiredList = self::retiredCodesFor($source);
         $hasRetiredIndicators = false;
         foreach ($retiredList as $retiredCode) {
             if ($profileIndicators->has($retiredCode)) {

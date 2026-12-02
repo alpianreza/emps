@@ -82,4 +82,32 @@ class SystemSetting extends Model
             default => $entry['value'],
         };
     }
+
+    /**
+     * Reversible feature flag controlling SMV-based individual scoring vs Line-based Non-SMV scoring.
+     * Defaults to false (Line-based Non-SMV active) when unset.
+     */
+    public static function isSmvEnabled(): bool
+    {
+        return (bool) static::getValue('enable_smv_module', false);
+    }
+
+    public static function setBoolean(
+        string $key,
+        bool $value,
+        string $group = 'assessment',
+        string $description = '',
+    ): void {
+        static::query()->updateOrCreate(
+            ['key' => $key],
+            [
+                'group' => $group,
+                'value' => $value ? 'true' : 'false',
+                'value_type' => 'boolean',
+                'description' => $description !== '' ? $description : $key,
+            ]
+        );
+
+        static::clearCache();
+    }
 }

@@ -2,6 +2,7 @@
 
 namespace App\Modules\Kpi\Services;
 
+use App\Modules\Governance\Models\SystemSetting;
 use App\Modules\Governance\Services\AuditLogService;
 use App\Modules\Kpi\Enums\AssessmentSource;
 use App\Modules\Kpi\Enums\FormulaType;
@@ -118,6 +119,54 @@ class KpiSimplifiedProfileSyncService
             'data_source' => 'five_s_audits (attribution=individual)',
         ],
     ];
+
+    /**
+     * Mode Per-Line Non-SMV indicator metadata overrides (used when enable_smv_module = false).
+     *
+     * @var array<string, array{description: string, data_source: string}>
+     */
+    private const LINE_NON_SMV_METADATA = [
+        'PROD-TGT' => [
+            'description' => 'Pencapaian output aktual Line (pcs) terhadap target harian Line pada hari hadir operator.',
+            'data_source' => 'line_production_records + attendance_records',
+        ],
+        'PROD-PRD' => [
+            'description' => 'Produktivitas manpower Line (output per orang-jam aktual dibanding standar target Line pada hari hadir).',
+            'data_source' => 'line_production_records + attendance_records',
+        ],
+        'PROD-CST' => [
+            'description' => 'Konsistensi pencapaian target harian Line (persentase hari hadir saat Line mencapai ≥ 95% target harian).',
+            'data_source' => 'line_production_records + attendance_records',
+        ],
+        'QC-DEF' => [
+            'description' => 'Persentase defect aktual Line murni dari inspeksi Tim QC pada hari hadir operator (tanpa atribusi dugaan).',
+            'data_source' => 'line_qc_inspections + attendance_records',
+        ],
+        'QC-FPY' => [
+            'description' => 'Persentase produk Line lolos inspeksi QC pertama kali (First Pass Yield) pada hari hadir operator.',
+            'data_source' => 'line_qc_inspections + attendance_records',
+        ],
+        'QC-RWK' => [
+            'description' => 'Persentase rework aktual Line dari total produk diperiksa Tim QC pada hari hadir operator.',
+            'data_source' => 'line_qc_inspections + attendance_records',
+        ],
+    ];
+
+    /**
+     * @param  array<string, mixed>  $spec
+     * @return array{description: string, data_source: string}
+     */
+    private function resolveIndicatorMetadata(string $code, array $spec, AssessmentSource $source): array
+    {
+        if (! SystemSetting::isSmvEnabled() && isset(self::LINE_NON_SMV_METADATA[$code])) {
+            return self::LINE_NON_SMV_METADATA[$code];
+        }
+
+        return self::INDICATOR_METADATA[$code] ?? [
+            'description' => (string) $spec['name'],
+            'data_source' => $source->value,
+        ];
+    }
 
     public function __construct(
         private readonly KpiConfigurationService $kpiConfigurationService,
@@ -307,10 +356,7 @@ class KpiSimplifiedProfileSyncService
 
                 // 2. Create or align each canonical indicator in this source module
                 foreach ($canonical as $code => $spec) {
-                    $meta = self::INDICATOR_METADATA[$code] ?? [
-                        'description' => (string) $spec['name'],
-                        'data_source' => $source->value,
-                    ];
+                    $meta = $this->resolveIndicatorMetadata($code, $spec, $source);
 
                     /** @var AssessmentIndicator|null $existing */
                     $existing = $existingByModule->firstWhere('code', $code);
@@ -448,10 +494,7 @@ class KpiSimplifiedProfileSyncService
             }
 
             foreach ($canonical as $code => $spec) {
-                $meta = self::INDICATOR_METADATA[$code] ?? [
-                    'description' => (string) $spec['name'],
-                    'data_source' => $source->value,
-                ];
+                $meta = $this->resolveIndicatorMetadata($code, $spec, $source);
 
                 /** @var AssessmentIndicator|null $existing */
                 $existing = $existingByModule->firstWhere('code', $code);

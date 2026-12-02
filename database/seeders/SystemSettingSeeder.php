@@ -16,6 +16,7 @@ class SystemSettingSeeder extends Seeder
             ['group' => 'assessment', 'key' => 'historical_weight_latest_12m', 'value' => '50', 'value_type' => 'integer', 'description' => 'Bobot historis 12 bulan terakhir (%)'],
             ['group' => 'assessment', 'key' => 'historical_weight_prev_12m', 'value' => '30', 'value_type' => 'integer', 'description' => 'Bobot historis 12 bulan sebelumnya (%)'],
             ['group' => 'assessment', 'key' => 'historical_weight_earlier', 'value' => '20', 'value_type' => 'integer', 'description' => 'Bobot historis periode lebih awal (%)'],
+            ['group' => 'assessment', 'key' => 'enable_smv_module', 'value' => 'false', 'value_type' => 'boolean', 'description' => 'Aktifkan modul SMV (Standard Minute Value) & input produksi per operator; nonaktifkan untuk mode Penilaian per Line (Non-SMV)'],
             ['group' => 'permanent_employment', 'key' => 'min_tenure_months_for_kartap', 'value' => '24', 'value_type' => 'integer', 'description' => 'Masa kerja minimum (bulan) untuk kelayakan rekomendasi pengangkatan karyawan tetap (PKWTT)'],
             ['group' => 'permanent_employment', 'key' => 'contract_expiry_warning_days', 'value' => '60', 'value_type' => 'integer', 'description' => 'Ambang hari peringatan kontrak PKWT mendekati berakhir'],
             ['group' => 'governance', 'key' => 'require_complete_data_for_kartap', 'value' => 'true', 'value_type' => 'boolean', 'description' => 'Blokir rekomendasi pengangkatan karyawan tetap apabila data sumber wajib belum lengkap'],

@@ -11,6 +11,7 @@ use App\Modules\FiveS\Enums\FiveSPillar;
 use App\Modules\FiveS\Services\FiveSScoringService;
 use App\Modules\FiveS\Services\FiveSService;
 use App\Modules\Governance\Enums\RoleName;
+use App\Modules\Governance\Models\SystemSetting;
 use App\Modules\Hse\Enums\AttributionScope;
 use App\Modules\Hse\Services\HseScoringService;
 use App\Modules\Hse\Services\HseService;
@@ -66,6 +67,8 @@ class KpiRuntimeIntegrationTest extends TestCase
             KpiTemplateSeeder::class,
             QcMasterSeeder::class,
         ]);
+
+        SystemSetting::setBoolean('enable_smv_module', true);
 
         $this->admin = User::factory()->create(['email' => 'kpi.unit@ptyhs.com', 'is_active' => true]);
         $this->admin->assignRole(RoleName::SUPER_ADMIN->value);

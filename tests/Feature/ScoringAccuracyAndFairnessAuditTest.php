@@ -10,6 +10,7 @@ use App\Modules\Employee\Services\EmployeeService;
 use App\Modules\FiveS\Enums\FiveSPillar;
 use App\Modules\FiveS\Services\FiveSService;
 use App\Modules\Governance\Enums\RoleName;
+use App\Modules\Governance\Models\SystemSetting;
 use App\Modules\Hrd\Enums\AttendanceStatus;
 use App\Modules\Hrd\Enums\TrainingCategory;
 use App\Modules\Hrd\Enums\TrainingCompletionStatus;
@@ -108,6 +109,8 @@ class ScoringAccuracyAndFairnessAuditTest extends TestCase
             QcMasterSeeder::class,
             IeMasterSeeder::class,
         ]);
+
+        SystemSetting::setBoolean('enable_smv_module', true);
 
         $this->admin = User::factory()->create(['email' => 'audit.reg@ptyhs.com', 'is_active' => true]);
         $this->admin->assignRole(RoleName::SUPER_ADMIN->value);

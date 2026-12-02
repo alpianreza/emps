@@ -5,6 +5,7 @@ namespace App\Modules\Governance\Services;
 use App\Models\User;
 use App\Modules\Governance\Enums\RoleName;
 use App\Modules\Governance\Models\SystemSetting;
+use App\Modules\Kpi\Services\KpiSimplifiedProfileSyncService;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -13,6 +14,7 @@ class SystemSettingsService
 {
     public function __construct(
         private readonly AuditLogService $auditLogService,
+        private readonly ?KpiSimplifiedProfileSyncService $kpiSyncService = null,
     ) {}
 
     /**
@@ -36,8 +38,21 @@ class SystemSettingsService
             $oldSnapshot = [];
             $newSnapshot = [];
 
+            $smvModeChanged = false;
+
             foreach ($values as $key => $val) {
                 $setting = SystemSetting::query()->where('key', $key)->first();
+                if (! $setting && $key === 'enable_smv_module') {
+                    $setting = SystemSetting::query()->create([
+                        'group' => 'assessment',
+                        'key' => 'enable_smv_module',
+                        'value' => 'false',
+                        'value_type' => 'boolean',
+                        'description' => 'Aktifkan modul SMV (Standard Minute Value) & input produksi per operator; nonaktifkan untuk mode Penilaian per Line (Non-SMV)',
+                        'updated_by' => Auth::id(),
+                    ]);
+                }
+
                 if (! $setting) {
                     continue;
                 }
@@ -53,6 +68,10 @@ class SystemSettingsService
                         'value' => $formatted,
                         'updated_by' => Auth::id(),
                     ]);
+
+                    if ($key === 'enable_smv_module') {
+                        $smvModeChanged = true;
+                    }
                 }
             }
 
@@ -63,6 +82,18 @@ class SystemSettingsService
                     $oldSnapshot,
                     $newSnapshot,
                     $reason
+                );
+            }
+
+            if ($smvModeChanged) {
+                SystemSetting::clearCache();
+                $syncService = $this->kpiSyncService ?? app(KpiSimplifiedProfileSyncService::class);
+                $syncService->syncProfiles(
+                    dryRun: false,
+                    profileCodes: [],
+                    syncAllModulesOnSupport: false,
+                    effectiveDate: now()->toDateString(),
+                    actorId: Auth::id(),
                 );
             }
         });
