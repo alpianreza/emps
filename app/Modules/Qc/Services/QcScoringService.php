@@ -138,14 +138,21 @@ class QcScoringService
         $nonOperatorReworkQty = (int) $reworks->where('affects_operator_score', false)->sum('rework_qty');
 
         // 1. Defect Rate (35%): max(0, 100 - (WeightedOperatorDefect / TotalInspected * 100 * 12))
-        $operatorDefectRatePct = $this->percentage($weightedOperatorDefectQty, (string) $totalInspectedQty);
-        $defectPenalty = bcmul($operatorDefectRatePct, self::DEFECT_PENALTY_FACTOR, 4);
-        $defectScore = $this->clampScore(bcsub('100.0000', $defectPenalty, 4));
+        // Keep 6-decimal precision on the rate before multiplying by penalty factor to avoid rounding amplification.
+        $rawOperatorDefectRatePct = $totalInspectedQty > 0
+            ? bcdiv(bcmul($weightedOperatorDefectQty, '100', 8), (string) $totalInspectedQty, 6)
+            : '0.000000';
+        $operatorDefectRatePct = $this->round2($rawOperatorDefectRatePct);
+        $defectPenalty = bcmul($rawOperatorDefectRatePct, self::DEFECT_PENALTY_FACTOR, 6);
+        $defectScore = $this->clampScore(bcsub('100.000000', $defectPenalty, 6));
 
         // 2. Rework Rate (20%): max(0, 100 - (OperatorRework / TotalInspected * 100 * 10))
-        $operatorReworkRatePct = $this->percentage((string) $operatorReworkQty, (string) $totalInspectedQty);
-        $reworkPenalty = bcmul($operatorReworkRatePct, self::REWORK_PENALTY_FACTOR, 4);
-        $reworkScore = $this->clampScore(bcsub('100.0000', $reworkPenalty, 4));
+        $rawOperatorReworkRatePct = $totalInspectedQty > 0
+            ? bcdiv(bcmul((string) $operatorReworkQty, '100', 8), (string) $totalInspectedQty, 6)
+            : '0.000000';
+        $operatorReworkRatePct = $this->round2($rawOperatorReworkRatePct);
+        $reworkPenalty = bcmul($rawOperatorReworkRatePct, self::REWORK_PENALTY_FACTOR, 6);
+        $reworkScore = $this->clampScore(bcsub('100.000000', $reworkPenalty, 6));
 
         // 3. Repeated Defect (15%): max(0, 100 - (RepeatedOperatorEvents * 15))
         $repeatPenalty = bcmul((string) $repeatedOperatorEvents, self::REPEATED_DEFECT_PENALTY, 4);
@@ -247,10 +254,10 @@ class QcScoringService
 
     private function clampScore(string $value): string
     {
-        if (bccomp($value, '0.00', 4) < 0) {
+        if (bccomp($value, '0.000000', 6) < 0) {
             return '0.00';
         }
-        if (bccomp($value, '100.00', 4) > 0) {
+        if (bccomp($value, '100.000000', 6) > 0) {
             return '100.00';
         }
 

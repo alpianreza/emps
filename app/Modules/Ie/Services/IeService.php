@@ -405,22 +405,38 @@ class IeService
                 $earnedTotal = bcadd($earnedTotal, (string) $r->earned_standard_minutes, 4);
             }
 
+            $recordDates = $records->pluck('record_date')
+                ->map(static fn ($d): string => $d->toDateString())
+                ->unique()
+                ->values()
+                ->all();
+
             $workingHours = WorkingHour::query()
                 ->where('employee_id', $employee->id)
-                ->whereDate('work_date', '>=', $start)
-                ->whereDate('work_date', '<=', $end)
-                ->get();
+                ->whereIn('work_date', $recordDates)
+                ->get()
+                ->keyBy(static fn (WorkingHour $wh): string => $wh->work_date->toDateString());
 
             $nonOpDowntime = (int) DowntimeRecord::query()
-                ->where('employee_id', $employee->id)
                 ->where('attributable_to_operator', false)
-                ->whereDate('record_date', '>=', $start)
-                ->whereDate('record_date', '<=', $end)
+                ->whereIn('record_date', $recordDates)
+                ->where(function ($q) use ($employee): void {
+                    $q->where('employee_id', $employee->id);
+                    if ($employee->section_id !== null) {
+                        $q->orWhere(function ($secQ) use ($employee): void {
+                            $secQ->whereNull('employee_id')
+                                ->where('section_id', $employee->section_id);
+                        });
+                    }
+                })
                 ->sum('downtime_minutes');
 
-            $effectiveMinutes = $workingHours->isNotEmpty()
-                ? (int) $workingHours->sum('effective_working_minutes')
-                : ($records->pluck('record_date')->unique()->count() * 480);
+            $effectiveMinutes = 0;
+            foreach ($recordDates as $dateKey) {
+                /** @var WorkingHour|null $wh */
+                $wh = $workingHours->get($dateKey);
+                $effectiveMinutes += $wh ? ($wh->effective_working_minutes + $wh->overtime_minutes) : 480;
+            }
 
             $availableMinutes = max(1, $effectiveMinutes - $nonOpDowntime);
 

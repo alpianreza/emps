@@ -112,24 +112,42 @@ class IeScoringService
             ];
         }
 
-        // Latest verified skill state per skill_category_id as of $periodEnd
+        // Latest verified skill state per skill_category_id before $start and at $end
+        // Computing net delta (endLevel - startLevel) per skill prevents double-counting if multiple
+        // pending assessments for the same skill were created before verification.
         /** @var array<int, SkillAssessment> $skillsAtEnd */
         $skillsAtEnd = [];
+        /** @var array<int, int> $levelBeforeStart */
+        $levelBeforeStart = [];
+        /** @var array<int, bool> $assessedInPeriod */
+        $assessedInPeriod = [];
+
+        foreach ($verifiedAssessments as $assessment) {
+            $catId = (int) $assessment->skill_category_id;
+            $skillsAtEnd[$catId] = $assessment;
+
+            if ($assessment->assessment_date->lt($start)) {
+                $levelBeforeStart[$catId] = $assessment->new_level->value;
+            } elseif ($assessment->assessment_date->between($start, $end)) {
+                if (! array_key_exists($catId, $levelBeforeStart)) {
+                    $levelBeforeStart[$catId] = $assessment->previous_level->value;
+                }
+                $assessedInPeriod[$catId] = true;
+            }
+        }
+
         $periodLevelDelta = 0;
         $periodUpgradesCount = 0;
         $periodDowngradesCount = 0;
-
-        foreach ($verifiedAssessments as $assessment) {
-            $skillsAtEnd[$assessment->skill_category_id] = $assessment;
-
-            if ($assessment->assessment_date->between($start, $end)) {
-                $delta = $assessment->new_level->value - $assessment->previous_level->value;
-                $periodLevelDelta += $delta;
-                if ($delta > 0) {
-                    $periodUpgradesCount++;
-                } elseif ($delta < 0) {
-                    $periodDowngradesCount++;
-                }
+        foreach (array_keys($assessedInPeriod) as $catId) {
+            $startLv = $levelBeforeStart[$catId] ?? 0;
+            $endLv = $skillsAtEnd[$catId]->new_level->value;
+            $delta = $endLv - $startLv;
+            $periodLevelDelta += $delta;
+            if ($delta > 0) {
+                $periodUpgradesCount++;
+            } elseif ($delta < 0) {
+                $periodDowngradesCount++;
             }
         }
 

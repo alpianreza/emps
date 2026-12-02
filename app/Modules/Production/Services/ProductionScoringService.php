@@ -102,11 +102,13 @@ class ProductionScoringService
             ->whereDate('record_date', '>=', $start->toDateString())
             ->whereDate('record_date', '<=', $end->toDateString())
             ->where(function ($q) use ($employee): void {
-                $q->where('employee_id', $employee->id)
-                    ->orWhere(function ($secQ) use ($employee): void {
+                $q->where('employee_id', $employee->id);
+                if ($employee->section_id !== null) {
+                    $q->orWhere(function ($secQ) use ($employee): void {
                         $secQ->whereNull('employee_id')
                             ->where('section_id', $employee->section_id);
                     });
+                }
             })
             ->whereIn('record_date', $recordDates)
             ->get();
@@ -114,12 +116,21 @@ class ProductionScoringService
         $nonOperatorDowntimeMin = (int) $downtimes->where('attributable_to_operator', false)->sum('downtime_minutes');
         $operatorDowntimeMin = (int) $downtimes->where('attributable_to_operator', true)->sum('downtime_minutes');
 
-        // Sum effective working minutes across all active production dates
+        $nonOpDowntimeByDate = [];
+        foreach ($downtimes->where('attributable_to_operator', false) as $dt) {
+            $dKey = $dt->record_date->toDateString();
+            $nonOpDowntimeByDate[$dKey] = ($nonOpDowntimeByDate[$dKey] ?? 0) + (int) $dt->downtime_minutes;
+        }
+
+        // Sum effective working minutes across all active production dates and track per-date net available minutes
         $effectiveWorkingMinutes = 0;
+        $availableMinutesByDate = [];
         foreach ($recordDates as $dateKey) {
             /** @var WorkingHour|null $wh */
             $wh = $workingHours->get($dateKey);
-            $effectiveWorkingMinutes += $wh ? ($wh->effective_working_minutes + $wh->overtime_minutes) : 480;
+            $dayEffective = $wh ? ($wh->effective_working_minutes + $wh->overtime_minutes) : 480;
+            $effectiveWorkingMinutes += $dayEffective;
+            $availableMinutesByDate[$dateKey] = max(1, $dayEffective - ($nonOpDowntimeByDate[$dateKey] ?? 0));
         }
 
         // Available Working Minutes excludes non-operator downtime (machine breakdown, material wait, power outage)
@@ -135,22 +146,38 @@ class ProductionScoringService
         $onTimeCount = 0;
         $distinctOperationIds = [];
 
-        foreach ($records as $rec) {
-            $totalActualOutput += $rec->actual_output;
-            $totalReworkQty += $rec->rework_qty;
-            $earnedStandardMinutes = bcadd($earnedStandardMinutes, (string) $rec->earned_standard_minutes, 4);
+        $recordsByDate = $records->groupBy(static fn (ProductionRecord $r): string => $r->record_date->toDateString());
+        foreach ($recordsByDate as $dateKey => $dayRecords) {
+            $dayRawTargetSmv = '0.0000';
 
-            // SMV-calibrated target minutes ensure multi-style / multi-operation fairness
-            $recTargetSmv = bcmul((string) $rec->adjusted_target_snapshot, (string) $rec->smv_applied, 4);
-            $targetStandardMinutes = bcadd($targetStandardMinutes, $recTargetSmv, 4);
+            foreach ($dayRecords as $rec) {
+                $totalActualOutput += $rec->actual_output;
+                $totalReworkQty += $rec->rework_qty;
+                $earnedStandardMinutes = bcadd($earnedStandardMinutes, (string) $rec->earned_standard_minutes, 4);
 
-            if ($rec->sop_compliance_flag) {
-                $sopCompliantCount++;
+                // SMV-calibrated target minutes ensure multi-style / multi-operation fairness
+                $recTargetSmv = bcmul((string) $rec->adjusted_target_snapshot, (string) $rec->smv_applied, 4);
+                $dayRawTargetSmv = bcadd($dayRawTargetSmv, $recTargetSmv, 4);
+
+                if ($rec->sop_compliance_flag) {
+                    $sopCompliantCount++;
+                }
+                if ($rec->order_completed_on_time) {
+                    $onTimeCount++;
+                }
+                if ($rec->actual_output > 0) {
+                    $distinctOperationIds[$rec->operation_id] = true;
+                }
             }
-            if ($rec->order_completed_on_time) {
-                $onTimeCount++;
+
+            // Prevent same-day multi-operation double-counted full-day targets & protect against post-output logged non-op downtime
+            $dayAvailStr = number_format((float) ($availableMinutesByDate[$dateKey] ?? 480), 4, '.', '');
+            $hasNonOpDowntime = ($nonOpDowntimeByDate[$dateKey] ?? 0) > 0;
+            if (($dayRecords->count() > 1 || $hasNonOpDowntime) && bccomp($dayRawTargetSmv, $dayAvailStr, 4) > 0) {
+                $dayRawTargetSmv = $dayAvailStr;
             }
-            $distinctOperationIds[$rec->operation_id] = true;
+
+            $targetStandardMinutes = bcadd($targetStandardMinutes, $dayRawTargetSmv, 4);
         }
 
         $recordsCount = $records->count();
@@ -173,11 +200,17 @@ class ProductionScoringService
         $jobCompletionScore = $this->percentage((string) $onTimeCount, (string) $recordsCount);
 
         // 5. Rework Rate (10%): max(0, 100 - (rework_qty / actual_output * 100 * 8))
-        $reworkRatePct = $totalActualOutput > 0
-            ? $this->percentage((string) $totalReworkQty, (string) $totalActualOutput)
-            : '0.00';
-        $reworkPenalty = bcmul($reworkRatePct, self::REWORK_PENALTY_FACTOR, 4);
-        $reworkScore = $this->clampScore(bcsub('100.0000', $reworkPenalty, 4));
+        // Compute rate at 6-decimal precision before multiplying by penalty factor to avoid rounding amplification.
+        // Zero output never awards a phantom 100% rework score (especially when rework_qty > 0).
+        if ($totalActualOutput > 0) {
+            $rawReworkRatePct = bcdiv(bcmul((string) $totalReworkQty, '100', 8), (string) $totalActualOutput, 6);
+            $reworkRatePct = $this->round2($rawReworkRatePct);
+            $reworkPenalty = bcmul($rawReworkRatePct, self::REWORK_PENALTY_FACTOR, 6);
+            $reworkScore = $this->clampScore(bcsub('100.000000', $reworkPenalty, 6));
+        } else {
+            $reworkRatePct = $totalReworkQty > 0 ? '100.00' : '0.00';
+            $reworkScore = '0.00';
+        }
 
         // 6. SOP Compliance (10%)
         $sopScore = $this->percentage((string) $sopCompliantCount, (string) $recordsCount);
@@ -271,10 +304,10 @@ class ProductionScoringService
 
     private function clampScore(string $value): string
     {
-        if (bccomp($value, '0.00', 4) < 0) {
+        if (bccomp($value, '0.000000', 6) < 0) {
             return '0.00';
         }
-        if (bccomp($value, '100.00', 4) > 0) {
+        if (bccomp($value, '100.000000', 6) > 0) {
             return '100.00';
         }
 

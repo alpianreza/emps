@@ -243,25 +243,28 @@ class ProductionService
                 ->whereDate('record_date', $date)
                 ->where('attributable_to_operator', false)
                 ->where(function ($q) use ($employee): void {
-                    $q->where('employee_id', $employee->id)
-                        ->orWhere(function ($secQ) use ($employee): void {
+                    $q->where('employee_id', $employee->id);
+                    if ($employee->section_id !== null) {
+                        $q->orWhere(function ($secQ) use ($employee): void {
                             $secQ->whereNull('employee_id')
                                 ->where('section_id', $employee->section_id);
                         });
+                    }
                 })
                 ->sum('downtime_minutes');
 
-            $availableMinutes = max(30, $wh->effective_working_minutes - $nonOpDowntime);
+            $totalWorkingMinutes = $wh->effective_working_minutes + $wh->overtime_minutes;
+            $availableMinutes = max(1, $totalWorkingMinutes - $nonOpDowntime);
 
             // Earned Standard Minutes = Actual Output × SMV Applied (bcmath exact)
             $earnedMinutes = bcmul((string) $actualOutput, $smvApplied, 4);
 
-            // Adjusted Target Snapshot calibrated to available working minutes & SMV
+            // Adjusted Target Snapshot calibrated to available working minutes (including overtime) & SMV
             $adjustedTarget = isset($data['adjusted_target_qty']) && $data['adjusted_target_qty'] !== ''
                 ? number_format((float) $data['adjusted_target_qty'], 2, '.', '')
                 : bcdiv((string) $availableMinutes, $smvApplied, 2);
 
-            $baseTargetQty = max(1, (int) round((float) bcdiv((string) $wh->effective_working_minutes, $smvApplied, 2)));
+            $baseTargetQty = max(1, (int) round((float) bcdiv((string) $totalWorkingMinutes, $smvApplied, 2)));
 
             $target = ProductionTarget::query()->create([
                 'production_order_id' => $order->id,

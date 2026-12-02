@@ -45,10 +45,19 @@ class QcService
 
         $totalDefectQty = 0;
         foreach ($defects as $d) {
-            $totalDefectQty += (int) ($d['defect_qty'] ?? 0);
+            $qty = (int) ($d['defect_qty'] ?? 0);
+            $rwk = (int) ($d['rework_qty'] ?? 0);
+            if ($qty < 0 || $rwk < 0) {
+                throw ValidationException::withMessages([
+                    'defect_qty' => 'Kuantitas defect dan rework tidak boleh bernilai negatif.',
+                ]);
+            }
+            $totalDefectQty += $qty;
         }
-        if ($totalDefectQty === 0 && isset($inspectionData['defect_qty'])) {
-            $totalDefectQty = (int) $inspectionData['defect_qty'];
+        if ($totalDefectQty === 0 && isset($inspectionData['defect_qty']) && (int) $inspectionData['defect_qty'] > 0) {
+            throw ValidationException::withMessages([
+                'defect_qty' => 'Setiap temuan defect wajib dilengkapi klasifikasi kategori dan root cause agar atribusi skor akurat.',
+            ]);
         }
 
         if ($totalDefectQty > $inspectionQty) {
@@ -58,7 +67,7 @@ class QcService
         }
 
         $passedFirstPass = isset($inspectionData['passed_first_pass_qty'])
-            ? (int) $inspectionData['passed_first_pass_qty']
+            ? max(0, (int) $inspectionData['passed_first_pass_qty'])
             : max(0, $inspectionQty - $totalDefectQty);
 
         return DB::transaction(function () use ($employee, $inspectionData, $defects, $inspectionQty, $totalDefectQty, $passedFirstPass, $actorId): QcInspection {
@@ -72,7 +81,7 @@ class QcService
                 'inspection_qty' => $inspectionQty,
                 'passed_first_pass_qty' => $passedFirstPass,
                 'defect_qty' => $totalDefectQty,
-                'self_detected_qty' => (int) ($inspectionData['self_detected_qty'] ?? 0),
+                'self_detected_qty' => max(0, (int) ($inspectionData['self_detected_qty'] ?? 0)),
                 'quality_compliance_flag' => (bool) ($inspectionData['quality_compliance_flag'] ?? true),
                 'inspector_id' => $actorId,
                 'is_locked' => false,

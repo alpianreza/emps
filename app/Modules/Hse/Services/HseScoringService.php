@@ -118,7 +118,14 @@ class HseScoringService
             ->get();
 
         $assignedHseTrainings = $hseTrainings->where('completion_status', '!=', TrainingCompletionStatus::EXCUSED)->count();
-        $completedHseTrainings = $hseTrainings->where('completion_status', TrainingCompletionStatus::COMPLETED)->count();
+        // Point-in-time protection: only count training as completed in this period if completed_date <= $end
+        $completedHseTrainings = $hseTrainings->filter(static function (TrainingRecord $t) use ($end): bool {
+            if ($t->completion_status !== TrainingCompletionStatus::COMPLETED) {
+                return false;
+            }
+
+            return $t->completed_date === null || $t->completed_date->copy()->startOfDay()->lte($end);
+        })->count();
 
         // 1. PPE Compliance (30%)
         $ppeScore = $this->percentage((string) $ppeCompliantCount, (string) $inspCount);

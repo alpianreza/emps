@@ -475,10 +475,28 @@ class KpiConfigurationService
             }
         }
 
-        // Priority 3: Job family template
+        // Priority 3: Exact Department profile (takes precedence over generic job_family fallback)
+        if ($departmentId) {
+            $byDept = (clone $baseQuery)
+                ->where('department_id', $departmentId)
+                ->whereNull('section_id')
+                ->whereNull('position_id')
+                ->orderByDesc('effective_date')
+                ->first();
+            if ($byDept) {
+                return $byDept;
+            }
+        }
+
+        // Priority 4: Job family template (supports both canonical and Masterlist job_family aliases)
         if ($jobFamily) {
+            $familyCandidates = array_values(array_unique(array_filter([
+                $jobFamily,
+                $this->normalizeJobFamilyAlias($jobFamily),
+            ])));
+
             $byFamily = (clone $baseQuery)
-                ->where('job_family', $jobFamily)
+                ->whereIn('job_family', $familyCandidates)
                 ->orderByDesc('effective_date')
                 ->first();
             if ($byFamily) {
@@ -486,13 +504,26 @@ class KpiConfigurationService
             }
         }
 
-        // Priority 4: Department fallback
-        return (clone $baseQuery)
-            ->where('department_id', $departmentId)
-            ->whereNull('section_id')
-            ->whereNull('position_id')
-            ->orderByDesc('effective_date')
-            ->first();
+        return null;
+    }
+
+    private function normalizeJobFamilyAlias(string $jobFamily): ?string
+    {
+        return match (strtolower(trim($jobFamily))) {
+            'production_sewing' => 'sewing',
+            'production_cutting' => 'cutting',
+            'production_finishing' => 'finishing',
+            'production_packing' => 'packing',
+            'maintenance_tech' => 'maintenance',
+            'admin_staff' => 'administration',
+            'hrd_staff' => 'hrd',
+            'qc_inspector' => 'qc',
+            'ie_staff' => 'ie',
+            'warehouse_staff' => 'warehouse',
+            'sample_maker' => 'sample_room',
+            'general_affairs' => 'driver',
+            default => null,
+        };
     }
 
     /**
