@@ -13,6 +13,7 @@ use App\Modules\Organization\Models\Department;
 use App\Modules\Organization\Models\Position;
 use App\Modules\Organization\Models\Section;
 use Illuminate\Contracts\View\View;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -27,6 +28,8 @@ class KpiManager extends Component
     public ?int $selectedProfileId = null;
 
     public string $sourceFilter = '';
+
+    public bool $showArchivedIndicators = false;
 
     // Profile Modal
     public bool $showProfileModal = false;
@@ -132,10 +135,6 @@ class KpiManager extends Component
 
     public string $rule_penalty_multiplier = '12';
 
-    public bool $rule_operator_only = true;
-
-    public bool $rule_exclude_downtime = true;
-
     public string $rule_grace_minutes = '5';
 
     public string $rule_sp1_penalty = '15';
@@ -186,7 +185,7 @@ class KpiManager extends Component
                 'hrd' => ['weight_pct' => '25.00', 'is_required' => true],
                 'production' => ['weight_pct' => '35.00', 'is_required' => true],
                 'qc' => ['weight_pct' => '15.00', 'is_required' => true],
-                'ie' => ['weight_pct' => '5.00', 'is_required' => false],
+                'ie' => ['weight_pct' => '5.00', 'is_required' => true],
                 'hse' => ['weight_pct' => '10.00', 'is_required' => true],
                 'five_s' => ['weight_pct' => '10.00', 'is_required' => true],
             ],
@@ -205,6 +204,13 @@ class KpiManager extends Component
         }
     }
 
+    public static function formatPct(float|int|string $value): string
+    {
+        $formatted = number_format((float) $value, 2, '.', '');
+
+        return rtrim(rtrim($formatted, '0'), '.');
+    }
+
     public static function humanizeDataSource(string $raw): string
     {
         $map = [
@@ -214,21 +220,22 @@ class KpiManager extends Component
             'attendance_records' => 'Rekap Absensi Fingerprint',
             'disciplinary_records (status=active)' => 'Catatan Surat Peringatan (SP Aktif)',
             'disciplinary_records' => 'Catatan Disiplin & Peraturan Perusahaan',
-            'training_records (category=hse)' => 'Catatan Pelatihan K3 / HSE',
+            'training_records (category=hse)' => 'Catatan Pelatihan K3 / HSE (Arsip Lama)',
             'training_records' => 'Catatan Pelatihan Wajib Karyawan',
             'employee_documents' => 'Kelengkapan Berkas Master Karyawan',
             'employee_contracts + employee_documents' => 'Arsip Kontrak PKWT/PKWTT & Dokumen',
             'production_records + production_targets' => 'Laporan Output & Target Harian',
-            'production_records + working_hours + downtime_records' => 'Laporan Output, Jam Kerja & Downtime',
-            'production_records + working_hours' => 'Laporan Output & Jam Kerja Efektif',
-            'production_records.sop_compliance_flag' => 'Checklist Kepatuhan SOP Harian',
+            'production_records + working_hours + downtime_records' => 'Laporan Output & Jam Kerja (Arsip Lama + Downtime)',
+            'production_records + working_hours' => 'Laporan Output & Jam Kerja Aktual',
+            'production_records.sop_compliance_flag' => 'Checklist Kepatuhan SOP Harian (Arsip Lama)',
             'production_records' => 'Laporan Output Produksi Harian',
-            'qc_inspections + defect_records (root_cause=operator)' => 'Inspeksi QC & Cacat Penyebab Operator',
-            'qc_inspections + defect_records' => 'Inspeksi QC & Catatan Cacat',
+            'qc_inspections + defect_records (root_cause=operator)' => 'Inspeksi QC & Defect (Arsip Lama: Atribusi Operator)',
+            'qc_inspections + defect_records' => 'Hasil Inspeksi QC & Catatan Defect Aktual',
             'qc_inspections' => 'Catatan Inspeksi QC Harian',
             'qc_audit_verification' => 'Hasil Audit Verifikasi QA / SPV QC',
-            'defect_records (root_cause=operator)' => 'Catatan Cacat Penyebab Operator (QC)',
-            'defect_records' => 'Catatan Defect & Root Cause (QC)',
+            'defect_records (root_cause=operator)' => 'Catatan Defect QC (Arsip Lama: Atribusi Operator)',
+            'defect_records' => 'Catatan Defect Hasil Inspeksi QC',
+            'rework_records + qc_inspections' => 'Catatan Rework & Hasil Inspeksi QC',
             'rework_records + production_records' => 'Catatan Perbaikan Ulang (Rework)',
             'rework_records' => 'Catatan Perbaikan Ulang (Rework)',
             'employee_skills + skill_assessments' => 'Asesmen Skill Matrix Terverifikasi (IE)',
@@ -236,11 +243,13 @@ class KpiManager extends Component
             'efficiency_records' => 'Catatan Efisiensi SMV & Line Balancing',
             'smv_standards' => 'Master Standar SMV Style (IE)',
             'safety_inspections (individual)' => 'Inspeksi K3 Individu (APD & SOP)',
-            'safety_inspections' => 'Catatan Inspeksi & Laporan Bahaya K3',
-            'safety_violations + safety_inspections' => 'Log Pelanggaran & Penutupan Temuan K3',
+            'safety_inspections.checklist_results (6 items)' => 'Checklist Keselamatan Kerja (6 Item Terverifikasi)',
+            'safety_inspections' => 'Catatan Inspeksi Keselamatan Kerja (K3)',
+            'safety_violations (status=verified)' => 'Log Pelanggaran K3 Terverifikasi',
+            'safety_violations + safety_inspections' => 'Log Pelanggaran & Inspeksi K3',
             'safety_violations' => 'Log Pelanggaran Keselamatan Kerja (K3)',
             'five_s_audits (attribution=individual)' => 'Audit 5R Area Kerja Individu',
-            'five_s_audits + audit_findings' => 'Audit 5R Individu & Tindak Lanjut Temuan',
+            'five_s_audits + audit_findings' => 'Audit 5R Individu (Arsip Lama + Temuan)',
             'cutting_qc_logs' => 'Log Cek Akurasi Potong Cutting',
             'cutting_marker_records' => 'Laporan Efisiensi Marker & Kain',
             'cutting_bundling_checks' => 'Pengecekan Bundling Panel Cutting',
@@ -255,6 +264,24 @@ class KpiManager extends Component
             'maintenance_work_orders' => 'Log Work Order Perbaikan Mesin (MTTR)',
             'preventive_maintenance_logs' => 'Jadwal & Realisasi Preventive Maintenance',
             'downtime_records (category=machine_breakdown)' => 'Log Machine Breakdown / Downtime Mesin',
+            'production_orders + ppic_schedules' => 'Jadwal Induk & Realisasi Produksi (PPIC)',
+            'ppic_material_readiness' => 'Status Kesiapan Kain & Trim (PPIC)',
+            'ppic_wip_audits' => 'Audit Stok WIP & Alokasi (PPIC)',
+            'ppic_compliance_logs' => 'Log Kepatuhan Jadwal PPIC',
+            'qa_audit_records' => 'Hasil Audit Teknis & Buyer (QA)',
+            'qa_capa_records' => 'Catatan Penyelesaian CAPA (QA)',
+            'qa_sop_checks' => 'Verifikasi SOP Mutu & Kalibrasi (QA)',
+            'purchasing_po_logs' => 'Log Purchase Order & Pengiriman Supplier',
+            'purchasing_cost_records' => 'Catatan Harga Pembelian vs Budget',
+            'purchasing_audits' => 'Audit Akurasi & Kelengkapan Dokumen PO',
+            'engineering_uptime_logs' => 'Log Uptime Listrik & Fasilitas Pabrik',
+            'engineering_projects' => 'Realisasi Proyek Instalasi & Modifikasi',
+            'engineering_energy_logs' => 'Log Efisiensi Konsumsi Energi Listrik',
+            'engineering_inspections' => 'Uji Kelayakan Teknis Fasilitas',
+            'utility_operation_logs' => 'Log Operasional Boiler & Kompresor',
+            'utility_env_logs' => 'Uji Baku Mutu WWTP / IPAL & Lingkungan',
+            'utility_incident_logs' => 'Log Respons Gangguan Utilitas',
+            'utility_consumption_logs' => 'Log Pemakaian Air & Bahan Bakar Boiler',
             'sample_approvals' => 'Status Approval Sampel Buyer',
             'sample_orders' => 'Log Tenggat Pengiriman Sampel',
             'sample_qc_checks' => 'Pengecekan Ukuran & Pola Techpack',
@@ -282,6 +309,7 @@ class KpiManager extends Component
     {
         $this->selectedProfileId = $profileId;
         $this->sourceFilter = '';
+        $this->showArchivedIndicators = false;
         $this->showWeightHistoryDrawer = false;
         $this->historyIndicatorId = null;
     }
@@ -628,6 +656,14 @@ class KpiManager extends Component
         if (str_starts_with($property, 'rule_')) {
             $this->syncVisualRuleToJson();
         }
+
+        if (preg_match('/^weightInputs\.([a-z_]+)\.weight_pct$/', $property, $matches) === 1) {
+            $sourceKey = $matches[1];
+            $val = $this->weightInputs[$sourceKey]['weight_pct'] ?? '0';
+            if (is_numeric($val) && (float) $val <= 0.0) {
+                $this->weightInputs[$sourceKey]['is_required'] = false;
+            }
+        }
     }
 
     /**
@@ -638,8 +674,6 @@ class KpiManager extends Component
         $this->rule_cap_max = (string) ($params['cap_max'] ?? '100');
         $this->rule_target_min = isset($params['target_min']) ? (string) $params['target_min'] : '';
         $this->rule_penalty_multiplier = (string) ($params['penalty_multiplier'] ?? '12');
-        $this->rule_operator_only = (bool) ($params['operator_only'] ?? true);
-        $this->rule_exclude_downtime = (bool) ($params['exclude_non_operator_downtime'] ?? true);
         $this->rule_grace_minutes = (string) ($params['grace_minutes'] ?? '5');
         $this->rule_sp1_penalty = (string) ($params['sp1_penalty'] ?? '15');
         $this->rule_sp2_penalty = (string) ($params['sp2_penalty'] ?? '30');
@@ -660,7 +694,6 @@ class KpiManager extends Component
             $mult = max(1, (int) $this->rule_penalty_multiplier);
             $params = [
                 'penalty_multiplier' => $mult,
-                'operator_only' => $this->rule_operator_only,
             ];
             if (preg_match('/\*\s*\d+\)\)$/', $this->new_formula_expression)) {
                 $this->new_formula_expression = (string) preg_replace('/\*\s*\d+\)\)$/', "* {$mult}))", $this->new_formula_expression);
@@ -668,7 +701,6 @@ class KpiManager extends Component
         } elseif ($this->new_formula_type === FormulaType::PRODUCTIVITY->value) {
             $params = [
                 'cap_max' => max(1, (int) $this->rule_cap_max),
-                'exclude_non_operator_downtime' => $this->rule_exclude_downtime,
             ];
         } elseif ($this->new_formula_type === FormulaType::TARGET_ACHIEVEMENT->value) {
             $params = ['cap_max' => max(1, (int) $this->rule_cap_max)];
@@ -718,16 +750,16 @@ class KpiManager extends Component
     {
         return match ($type) {
             FormulaType::TARGET_ACHIEVEMENT->value => [
-                'expression' => '(actual_output / adjusted_target) * 100',
+                'expression' => 'min(cap_max, (earned_standard_minutes / target_standard_minutes) * 100)',
                 'params' => ['cap_max' => 100],
             ],
             FormulaType::DEFECT_RATE->value => [
-                'expression' => 'max(0, 100 - (operator_defect_qty / inspection_qty * 100 * 12))',
-                'params' => ['penalty_multiplier' => 12, 'operator_only' => true],
+                'expression' => 'max(0, 100 - ((actual_defect_qty / total_inspected_qty) * 100 * penalty_multiplier))',
+                'params' => ['penalty_multiplier' => 12],
             ],
             FormulaType::PRODUCTIVITY->value => [
-                'expression' => '(earned_standard_minutes / available_working_minutes) * 100',
-                'params' => ['cap_max' => 100, 'exclude_non_operator_downtime' => true],
+                'expression' => 'min(cap_max, (earned_standard_minutes / actual_working_minutes) * 100)',
+                'params' => ['cap_max' => 100],
             ],
             FormulaType::SKILL_BASED->value => [
                 'expression' => 'avg(verified_skill_scores_L0_to_L4)',
@@ -761,10 +793,11 @@ class KpiManager extends Component
             $s5 = max(0, 100 - (5 * $mult));
 
             return [
-                'Cacat 0% → Skor sempurna 100',
-                "Cacat 1% → 100 − (1 × {$mult}) = Skor {$s1}",
-                "Cacat 2% → 100 − (2 × {$mult}) = Skor {$s2}",
-                "Cacat 5% → 100 − (5 × {$mult}) = Skor {$s5}",
+                'Cacat / rework aktual 0% → Skor sempurna 100',
+                "Cacat / rework aktual 1% → 100 − (1 × {$mult}) = Skor {$s1}",
+                "Cacat / rework aktual 2% → 100 − (2 × {$mult}) = Skor {$s2}",
+                "Cacat / rework aktual 5% → 100 − (5 × {$mult}) = Skor {$s5}",
+                'Berbasis data aktual hasil inspeksi / produksi (tanpa atribusi dugaan penyebab)',
             ];
         }
 
@@ -787,7 +820,7 @@ class KpiManager extends Component
                 $cr = max(0, (int) $this->rule_critical_penalty);
 
                 return [
-                    'Tanpa pelanggaran K3 → Skor 100',
+                    'Tanpa pelanggaran K3 terverifikasi → Skor 100',
                     '1 Pelanggaran Ringan → Skor '.max(0, 100 - $m)." (-{$m})",
                     '1 Pelanggaran Sedang → Skor '.max(0, 100 - $mj)." (-{$mj})",
                     '1 Pelanggaran Kritis → Skor '.max(0, 100 - $cr)." (-{$cr})",
@@ -819,10 +852,8 @@ class KpiManager extends Component
 
         if ($this->new_formula_type === FormulaType::PRODUCTIVITY->value) {
             return [
-                "Efisiensi kerja 95% dari jam efektif → Skor 95 (maks. {$cap})",
-                $this->rule_exclude_downtime
-                    ? 'Downtime mesin, listrik, & tunggu bahan TIDAK memotong skor operator'
-                    : 'Seluruh downtime dihitung dalam total jam kerja',
+                "Produktivitas kerja aktual 95% (Earned SMV ÷ Jam Kerja Aktual) → Skor 95 (maks. {$cap})",
+                'Berbasis data produksi & jam kerja aktual tercatat (tanpa pengurangan downtime manual)',
             ];
         }
 
@@ -852,6 +883,21 @@ class KpiManager extends Component
             ];
         }
 
+        if ($code === 'HSE-CHK') {
+            return [
+                '6 dari 6 item checklist K3 terpenuhi → Skor 100',
+                '5 dari 6 item terpenuhi → Skor 83.33 · 4 dari 6 item → Skor 66.67',
+            ];
+        }
+
+        if (str_starts_with($code, '5R-')) {
+            return [
+                '4 dari 4 item checklist pilar 5R terpenuhi → Skor 100',
+                '3 dari 4 item terpenuhi → Skor 75.00 · 2 dari 4 item → Skor 50.00',
+                'Temuan audit 5R disimpan sebagai catatan tindak lanjut (tidak memotong skor individu)',
+            ];
+        }
+
         $lines = [
             "Realisasi 100% sesuai target → Skor 100 (batas maksimal {$cap})",
             'Realisasi 90% dari target → Skor 90.00',
@@ -862,6 +908,97 @@ class KpiManager extends Component
         }
 
         return $lines;
+    }
+
+    /**
+     * Live preview of the active indicator weight sum inside the selected module while editing/creating an indicator.
+     *
+     * @return array{other_sum: string, projected_sum: string, is_exact_100: bool}
+     */
+    public function indicatorModuleWeightPreview(): array
+    {
+        if (! $this->selectedProfileId || $this->ind_source_module === '') {
+            return ['other_sum' => '0.00', 'projected_sum' => '0.00', 'is_exact_100' => false];
+        }
+
+        $otherSum = '0.00';
+        $others = AssessmentIndicator::query()
+            ->where('assessment_profile_id', $this->selectedProfileId)
+            ->where('source_module', $this->ind_source_module)
+            ->where('is_active', true)
+            ->when($this->editingIndicatorId, fn ($q) => $q->where('id', '!=', $this->editingIndicatorId))
+            ->get(['weight_pct']);
+
+        foreach ($others as $row) {
+            $otherSum = bcadd($otherSum, number_format((float) $row->weight_pct, 2, '.', ''), 2);
+        }
+
+        $currentWeight = ($this->ind_is_active && is_numeric($this->ind_weight_pct) && (float) $this->ind_weight_pct > 0)
+            ? number_format((float) $this->ind_weight_pct, 2, '.', '')
+            : '0.00';
+
+        $projected = bcadd($otherSum, $currentWeight, 2);
+
+        return [
+            'other_sum' => $otherSum,
+            'projected_sum' => $projected,
+            'is_exact_100' => bccomp($projected, '100.00', 2) === 0,
+        ];
+    }
+
+    /**
+     * Order indicators in canonical module sequence (HRD -> Production -> QC -> IE -> HSE -> 5R),
+     * keeping 5R pillars in Ringkas -> Rapi -> Resik -> Rawat -> Rajin order and other modules by weight descending.
+     *
+     * @param  Collection<int, AssessmentIndicator>  $items
+     * @return Collection<int, AssessmentIndicator>
+     */
+    private static function sortIndicatorsCanonically(Collection $items): Collection
+    {
+        $moduleOrder = [
+            AssessmentSource::HRD->value => 1,
+            AssessmentSource::PRODUCTION->value => 2,
+            AssessmentSource::QC->value => 3,
+            AssessmentSource::IE->value => 4,
+            AssessmentSource::HSE->value => 5,
+            AssessmentSource::FIVE_S->value => 6,
+        ];
+
+        $fiveROrder = [
+            '5R-RINGKAS' => 1,
+            '5R-RAPI' => 2,
+            '5R-RESIK' => 3,
+            '5R-RAWAT' => 4,
+            '5R-RAJIN' => 5,
+            '5S-SEIRI' => 6,
+            '5S-SEITON' => 7,
+            '5S-SEISO' => 8,
+            '5S-SEIKETSU' => 9,
+            '5S-SHITSUKE' => 10,
+        ];
+
+        return $items->sort(static function (AssessmentIndicator $a, AssessmentIndicator $b) use ($moduleOrder, $fiveROrder): int {
+            $modA = $moduleOrder[$a->source_module->value] ?? 99;
+            $modB = $moduleOrder[$b->source_module->value] ?? 99;
+            if ($modA !== $modB) {
+                return $modA <=> $modB;
+            }
+
+            if ($a->source_module === AssessmentSource::FIVE_S) {
+                $posA = $fiveROrder[strtoupper($a->code)] ?? 99;
+                $posB = $fiveROrder[strtoupper($b->code)] ?? 99;
+                if ($posA !== $posB) {
+                    return $posA <=> $posB;
+                }
+            }
+
+            $wCmp = (float) $b->weight_pct <=> (float) $a->weight_pct;
+            if ($wCmp !== 0) {
+                return $wCmp;
+            }
+
+            return strcmp($a->code, $b->code);
+        })->values();
     }
 
     public function publishNewFormula(KpiConfigurationService $kpiService): void
@@ -933,7 +1070,7 @@ class KpiManager extends Component
 
         $allProfiles = AssessmentProfile::query()
             ->with(['department', 'section', 'position'])
-            ->withCount('indicators')
+            ->withCount(['activeIndicators as indicators_count'])
             ->when($this->profileSearch !== '', function ($q): void {
                 $term = '%'.trim($this->profileSearch).'%';
                 $q->where(function ($sub) use ($term): void {
@@ -996,22 +1133,62 @@ class KpiManager extends Component
                 ->with(['currentFormula', 'applicablePosition'])
                 ->withCount('formulas')
                 ->where('assessment_profile_id', $selectedProfile->id)
-                ->orderBy('source_module')
-                ->orderBy('code')
                 ->get()
             : collect();
 
+        $activeProfileIndicators = self::sortIndicatorsCanonically(
+            $allProfileIndicators->filter(static fn (AssessmentIndicator $i): bool => $i->is_active)
+        );
+        $archivedProfileIndicators = self::sortIndicatorsCanonically(
+            $allProfileIndicators->filter(static fn (AssessmentIndicator $i): bool => ! $i->is_active)
+        );
+
         $indicatorCountsBySource = [];
+        $indicatorWeightSumsBySource = [];
+        $unbalancedModules = [];
         foreach (AssessmentSource::cases() as $src) {
-            $indicatorCountsBySource[$src->value] = $allProfileIndicators
-                ->filter(static fn (AssessmentIndicator $i): bool => $i->source_module === $src)
-                ->count();
+            $modItems = $activeProfileIndicators
+                ->filter(static fn (AssessmentIndicator $i): bool => $i->source_module === $src);
+            $indicatorCountsBySource[$src->value] = $modItems->count();
+
+            $sum = '0.00';
+            foreach ($modItems as $item) {
+                $sum = bcadd($sum, number_format((float) $item->weight_pct, 2, '.', ''), 2);
+            }
+            $indicatorWeightSumsBySource[$src->value] = $sum;
+
+            if ($modItems->isNotEmpty() && bccomp($sum, '100.00', 2) !== 0) {
+                $unbalancedModules[$src->value] = [
+                    'label' => $src->shortLabel(),
+                    'sum' => $sum,
+                ];
+            }
         }
 
         $activeSourceFilter = $this->sourceFilter;
         $indicators = $activeSourceFilter !== ''
-            ? $allProfileIndicators->filter(static fn (AssessmentIndicator $i): bool => $i->source_module->value === $activeSourceFilter)->values()
-            : $allProfileIndicators;
+            ? $activeProfileIndicators->filter(static fn (AssessmentIndicator $i): bool => $i->source_module->value === $activeSourceFilter)->values()
+            : $activeProfileIndicators;
+
+        $groupedIndicators = [];
+        foreach (AssessmentSource::cases() as $src) {
+            if ($activeSourceFilter !== '' && $activeSourceFilter !== $src->value) {
+                continue;
+            }
+            $modItems = $indicators->filter(static fn (AssessmentIndicator $i): bool => $i->source_module === $src)->values();
+            if ($modItems->isNotEmpty()) {
+                $groupedIndicators[] = [
+                    'source' => $src,
+                    'items' => $modItems,
+                    'weight_sum' => $indicatorWeightSumsBySource[$src->value] ?? '0.00',
+                    'is_balanced' => bccomp($indicatorWeightSumsBySource[$src->value] ?? '0.00', '100.00', 2) === 0,
+                ];
+            }
+        }
+
+        $archivedIndicators = $activeSourceFilter !== ''
+            ? $archivedProfileIndicators->filter(static fn (AssessmentIndicator $i): bool => $i->source_module->value === $activeSourceFilter)->values()
+            : $archivedProfileIndicators;
 
         $historyIndicator = $this->historyIndicatorId
             ? AssessmentIndicator::query()->with(['formulas.createdByUser'])->find($this->historyIndicatorId)
@@ -1043,8 +1220,13 @@ class KpiManager extends Component
             'extraProfilesCount' => $extraProfiles->count(),
             'selectedProfile' => $selectedProfile,
             'indicators' => $indicators,
-            'allIndicatorsCount' => $allProfileIndicators->count(),
+            'groupedIndicators' => $groupedIndicators,
+            'allIndicatorsCount' => $activeProfileIndicators->count(),
+            'archivedIndicators' => $archivedIndicators,
+            'archivedIndicatorsCount' => $archivedProfileIndicators->count(),
             'indicatorCountsBySource' => $indicatorCountsBySource,
+            'indicatorWeightSumsBySource' => $indicatorWeightSumsBySource,
+            'unbalancedModules' => $unbalancedModules,
             'historyIndicator' => $historyIndicator,
             'weightHistoryByVersion' => $weightHistoryByVersion,
             'sources' => AssessmentSource::cases(),
@@ -1054,6 +1236,7 @@ class KpiManager extends Component
             'profPositions' => $profPositions,
             'profilePositions' => $profilePositions,
             'liveWeightSum' => $this->showWeightModal ? $this->weightInputsTotal() : '100.00',
+            'indicatorModulePreview' => $this->showIndicatorModal ? $this->indicatorModuleWeightPreview() : null,
             'formulaPreviewLines' => $this->showFormulaModal ? $this->formulaPreviewExamples() : [],
         ])->layout('layouts.app', [
             'title' => 'Konfigurasi KPI & Penilaian',

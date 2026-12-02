@@ -136,9 +136,10 @@
                     $weightsBySource = [];
                     foreach ($sources as $s) {
                         $wObj = $selectedProfile->activeWeights->firstWhere('source_module', $s);
+                        $wPct = $wObj ? (float) $wObj->weight_pct : 0.0;
                         $weightsBySource[$s->value] = [
-                            'pct' => $wObj ? (float) $wObj->weight_pct : 0.0,
-                            'pct_str' => $wObj ? number_format((float) $wObj->weight_pct, 0) : '0',
+                            'pct' => $wPct,
+                            'pct_str' => \App\Livewire\Kpi\KpiManager::formatPct($wPct),
                             'required' => $wObj ? (bool) $wObj->is_required : false,
                         ];
                     }
@@ -221,23 +222,29 @@
                     <div>
                         <div class="h-3.5 w-full rounded-full bg-slate-100 overflow-hidden flex gap-0.5">
                             @foreach ($sources as $src)
-                                @php $pctVal = $weightsBySource[$src->value]['pct']; @endphp
+                                @php
+                                    $pctVal = $weightsBySource[$src->value]['pct'];
+                                    $pctStr = $weightsBySource[$src->value]['pct_str'];
+                                @endphp
                                 @if ($pctVal > 0)
                                     <div
                                         class="h-full {{ $src->barColorClass() }} transition-all"
                                         style="width: {{ $pctVal }}%"
-                                        title="{{ $src->shortLabel() }}: {{ number_format($pctVal, 0) }}%"
+                                        title="{{ $src->shortLabel() }}: {{ $pctStr }}%"
                                     ></div>
                                 @endif
                             @endforeach
                         </div>
                         <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
                             @foreach ($sources as $src)
-                                @php $pctVal = $weightsBySource[$src->value]['pct']; @endphp
+                                @php
+                                    $pctVal = $weightsBySource[$src->value]['pct'];
+                                    $pctStr = $weightsBySource[$src->value]['pct_str'];
+                                @endphp
                                 @if ($pctVal > 0)
                                     <span class="inline-flex items-center gap-1.5">
                                         <span class="h-2.5 w-2.5 rounded-sm {{ $src->barColorClass() }}"></span>
-                                        <span>{{ $src->shortLabel() }} <strong>{{ number_format($pctVal, 0) }}%</strong></span>
+                                        <span>{{ $src->shortLabel() }} <strong>{{ $pctStr }}%</strong></span>
                                     </span>
                                 @endif
                             @endforeach
@@ -250,6 +257,7 @@
                             @php
                                 $info = $weightsBySource[$src->value];
                                 $isUnused = $info['pct'] <= 0;
+                                $srcIndCount = $indicatorCountsBySource[$src->value] ?? 0;
                             @endphp
                             <div class="rounded-xl border p-3.5 transition {{ $isUnused ? 'border-slate-200/70 bg-slate-50/40 opacity-70' : 'border-slate-200 bg-white hover:border-slate-300' }}">
                                 <div class="flex items-start justify-between gap-2">
@@ -258,12 +266,19 @@
                                         <span class="text-xs font-semibold text-slate-900 truncate">{{ $src->shortLabel() }}</span>
                                     </div>
                                     <span class="text-[10px] font-medium px-2 py-0.5 rounded-full shrink-0 {{ $isUnused ? 'bg-slate-100 text-slate-500' : ($info['required'] ? 'bg-blue-50 text-blue-700' : 'bg-amber-50 text-amber-700') }}">
-                                        {{ $isUnused ? 'Tidak Dinilai' : ($info['required'] ? 'Wajib' : 'Opsional') }}
+                                        {{ $isUnused ? 'Tidak Dinilai' : ($info['required'] ? 'Wajib' : 'Opsional (>0%)') }}
                                     </span>
                                 </div>
-                                <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums {{ $isUnused ? 'text-slate-400' : 'text-slate-900' }}">
-                                    {{ number_format($info['pct'], 0) }}%
-                                </p>
+                                <div class="mt-2 flex items-baseline justify-between gap-2">
+                                    <p class="text-2xl font-bold tracking-tight tabular-nums {{ $isUnused ? 'text-slate-400' : 'text-slate-900' }}">
+                                        {{ $info['pct_str'] }}%
+                                    </p>
+                                    @if (! $isUnused)
+                                        <span class="text-[11px] text-slate-500 tabular-nums">
+                                            {{ $srcIndCount > 0 ? "{$srcIndCount} indikator aktif" : 'Standar sistem' }}
+                                        </span>
+                                    @endif
+                                </div>
                                 <p class="mt-1 text-[11px] text-slate-500 leading-snug">
                                     {{ $src->plainDescription() }}
                                 </p>
@@ -281,27 +296,54 @@
                     </div>
                 </div>
 
-                <!-- Card 2: Plain-Language Indicators & Formulas -->
+                <!-- Card 2: Plain-Language Active Indicators & Formulas (Grouped by Module) -->
                 <div class="bg-white rounded-xl border border-slate-200/90 overflow-hidden">
                     <div class="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div>
-                            <h3 class="text-sm font-semibold text-slate-900">2. Rincian Aspek yang Dinilai ({{ $allIndicatorsCount }} Indikator)</h3>
+                            <h3 class="text-sm font-semibold text-slate-900">2. Rincian Aspek yang Dinilai ({{ $allIndicatorsCount }} Indikator Aktif)</h3>
                             <p class="text-xs text-slate-500 mt-0.5">
-                                Setiap indikator dihitung otomatis dari data operasional harian — tidak ada input skor subjektif.
+                                Setiap indikator dihitung otomatis dari data operasional aktual — indikator lama yang telah diganti tersimpan aman di arsip.
                             </p>
                         </div>
-                        @can('kpi.manage')
-                            <button
-                                type="button"
-                                wire:click="openIndicatorModal()"
-                                class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer shrink-0 self-start whitespace-nowrap"
-                            >
-                                <x-lucide-plus class="w-3.5 h-3.5" /> Tambah Indikator
-                            </button>
-                        @endcan
+                        <div class="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+                            @if ($archivedIndicatorsCount > 0)
+                                <button
+                                    type="button"
+                                    wire:click="$toggle('showArchivedIndicators')"
+                                    class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition cursor-pointer whitespace-nowrap {{ $showArchivedIndicators ? 'border-slate-800 bg-slate-100 text-slate-900' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50' }}"
+                                >
+                                    <x-lucide-archive class="w-3.5 h-3.5" />
+                                    <span>{{ $showArchivedIndicators ? 'Sembunyikan Arsip' : "Arsip Lama ({$archivedIndicatorsCount})" }}</span>
+                                </button>
+                            @endif
+                            @can('kpi.manage')
+                                <button
+                                    type="button"
+                                    wire:click="openIndicatorModal()"
+                                    class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                                >
+                                    <x-lucide-plus class="w-3.5 h-3.5" /> Tambah Indikator
+                                </button>
+                            @endcan
+                        </div>
                     </div>
 
-                    <!-- Source Filter Pills with Counts -->
+                    @if (! empty($unbalancedModules))
+                        <div class="px-5 py-2.5 bg-amber-50 border-b border-amber-200 flex items-start gap-2 text-xs text-amber-900">
+                            <x-lucide-alert-triangle class="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                            <div>
+                                <span class="font-semibold">Total bobot internal modul belum 100%:</span>
+                                @foreach ($unbalancedModules as $modKey => $modWarn)
+                                    <span class="inline-flex items-center gap-1 ml-1 px-1.5 py-0.5 rounded bg-amber-100 font-medium">
+                                        {{ $modWarn['label'] }} ({{ \App\Livewire\Kpi\KpiManager::formatPct($modWarn['sum']) }}%)
+                                    </span>
+                                @endforeach
+                                — sesuaikan bobot indikator aktif di modul tersebut agar tepat 100%.
+                            </div>
+                        </div>
+                    @endif
+
+                    <!-- Source Filter Pills with Active Counts -->
                     <div class="px-5 py-3 bg-slate-50/70 border-b border-slate-100 flex items-center gap-1.5 overflow-x-auto">
                         <button
                             type="button"
@@ -314,125 +356,228 @@
                             @php
                                 $srcCnt = $indicatorCountsBySource[$src->value] ?? 0;
                                 $srcWeight = $weightsBySource[$src->value]['pct'];
+                                $isModUnbalanced = isset($unbalancedModules[$src->value]);
                             @endphp
                             @if ($srcCnt > 0 || $srcWeight > 0)
                                 <button
                                     type="button"
                                     wire:click="$set('sourceFilter', '{{ $src->value }}')"
-                                    class="rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap transition cursor-pointer {{ $sourceFilter === $src->value ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100' }}"
+                                    class="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap transition cursor-pointer {{ $sourceFilter === $src->value ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100' }}"
                                 >
-                                    {{ $src->shortLabel() }} ({{ $srcCnt }})
+                                    <span>{{ $src->shortLabel() }} ({{ $srcCnt }})</span>
+                                    @if ($isModUnbalanced)
+                                        <span class="h-1.5 w-1.5 rounded-full bg-amber-500" title="Total bobot internal modul belum 100%"></span>
+                                    @endif
                                 </button>
                             @endif
                         @endforeach
                     </div>
 
-                    <div class="divide-y divide-slate-100">
-                        @forelse ($indicators as $ind)
+                    <!-- Grouped Active Indicators -->
+                    <div>
+                        @forelse ($groupedIndicators as $group)
                             @php
-                                $srcW = $weightsBySource[$ind->source_module->value]['pct'] ?? 0.0;
-                                $indW = (float) $ind->weight_pct;
-                                $effectivePct = ($srcW * $indW) / 100.0;
-                                $humanSource = \App\Livewire\Kpi\KpiManager::humanizeDataSource((string) $ind->data_source);
+                                $groupSrc = $group['source'];
+                                $groupSrcWeight = $weightsBySource[$groupSrc->value]['pct'] ?? 0.0;
+                                $groupSrcWeightStr = $weightsBySource[$groupSrc->value]['pct_str'] ?? '0';
+                                $groupSumStr = \App\Livewire\Kpi\KpiManager::formatPct($group['weight_sum']);
                             @endphp
-                            <div class="px-5 py-4 hover:bg-slate-50/60 transition" x-data="{ showFormula: false }">
-                                <div class="flex flex-col md:flex-row md:items-start justify-between gap-4">
-                                    <!-- Left: Human Name, Explanation & Plain Data Source -->
-                                    <div class="min-w-0 flex-1 space-y-1">
-                                        <div class="flex items-center gap-2 flex-wrap">
-                                            <span class="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset {{ $ind->source_module->badgeClasses() }}">
-                                                {{ $ind->source_module->shortLabel() }}
-                                            </span>
-                                            <span class="text-sm font-semibold text-slate-900">{{ $ind->name }}</span>
-                                            <span class="font-mono text-[10px] text-slate-400">{{ $ind->code }}</span>
-                                        </div>
-
-                                        @if ($ind->description)
-                                            <p class="text-xs text-slate-600 leading-relaxed">{{ $ind->description }}</p>
-                                        @endif
-
-                                        <div class="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
-                                            <span class="inline-flex items-center gap-1">
-                                                <x-lucide-database class="w-3 h-3 text-slate-400 shrink-0" />
-                                                <span>Data: <strong class="font-medium text-slate-700">{{ $humanSource }}</strong></span>
-                                            </span>
-                                            @if ($ind->currentFormula)
-                                                <span class="inline-flex items-center gap-1">
-                                                    <x-lucide-calculator class="w-3 h-3 text-slate-400 shrink-0" />
-                                                    <span>Metode: <strong class="font-medium text-slate-700">{{ $ind->currentFormula->formula_type->label() }}</strong></span>
-                                                </span>
-                                                <button
-                                                    type="button"
-                                                    @click="showFormula = !showFormula"
-                                                    class="text-blue-700 hover:underline font-medium cursor-pointer"
-                                                >
-                                                    <span x-text="showFormula ? 'Sembunyikan rumus' : 'Lihat rumus teknis'"></span>
-                                                </button>
-                                            @endif
-                                        </div>
-
-                                        @if ($ind->currentFormula)
-                                            <div x-show="showFormula" x-cloak class="mt-2 rounded-lg bg-slate-900 text-emerald-300 px-3 py-2 text-[11px] font-mono overflow-x-auto">
-                                                <span class="text-slate-400 select-none">v{{ $ind->currentFormula->version }} · </span>{{ $ind->currentFormula->formula_expression }}
-                                            </div>
-                                        @endif
+                            <div class="border-b border-slate-200 last:border-b-0">
+                                <!-- Module Group Header Strip -->
+                                <div class="px-5 py-2.5 bg-slate-50/90 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                                    <div class="flex items-center gap-2 min-w-0">
+                                        <span class="h-2.5 w-2.5 rounded-full shrink-0 {{ $groupSrc->barColorClass() }}"></span>
+                                        <span class="text-xs font-semibold text-slate-900">{{ $groupSrc->shortLabel() }}</span>
+                                        <span class="text-[11px] text-slate-500">
+                                            · Porsi Nilai Akhir:
+                                            <strong class="text-slate-800">{{ $groupSrcWeight > 0 ? "{$groupSrcWeightStr}%" : '0% (Tidak Dinilai)' }}</strong>
+                                        </span>
                                     </div>
+                                    <div class="flex items-center gap-2 shrink-0 text-[11px]">
+                                        <span class="text-slate-500">{{ $group['items']->count() }} indikator</span>
+                                        <span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold tabular-nums {{ $group['is_balanced'] ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20' : 'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/25' }}">
+                                            Total Modul: {{ $groupSumStr }}% {{ $group['is_balanced'] ? '✓' : '≠ 100%' }}
+                                        </span>
+                                    </div>
+                                </div>
 
-                                    <!-- Right: Weight, Effective Contribution & Actions -->
-                                    <div class="flex items-center md:flex-col md:items-end justify-between gap-2 shrink-0">
-                                        <div class="text-left md:text-right">
-                                            <p class="text-sm font-bold font-mono text-slate-900 tabular-nums">
-                                                {{ number_format($indW, 0) }}%
-                                                <span class="text-[11px] font-sans font-normal text-slate-500">di {{ $ind->source_module->shortLabel() }}</span>
-                                            </p>
-                                            @if ($srcW > 0)
-                                                <p class="text-[11px] text-emerald-700 font-medium tabular-nums">
-                                                    ≈ {{ number_format($effectivePct, 1) }}% dari Nilai Akhir
-                                                </p>
-                                            @else
-                                                <p class="text-[11px] text-slate-400">Tidak dihitung (sumber 0%)</p>
-                                            @endif
+                                <div class="divide-y divide-slate-100">
+                                    @foreach ($group['items'] as $ind)
+                                        @php
+                                            $srcW = $groupSrcWeight;
+                                            $indW = (float) $ind->weight_pct;
+                                            $indWStr = \App\Livewire\Kpi\KpiManager::formatPct($indW);
+                                            $effectivePct = ($srcW * $indW) / 100.0;
+                                            $effectivePctStr = \App\Livewire\Kpi\KpiManager::formatPct($effectivePct);
+                                            $humanSource = \App\Livewire\Kpi\KpiManager::humanizeDataSource((string) $ind->data_source);
+                                        @endphp
+                                        <div class="px-5 py-4 hover:bg-slate-50/60 transition" x-data="{ showFormula: false }">
+                                            <div class="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                                                <!-- Left: Human Name, Explanation & Plain Data Source -->
+                                                <div class="min-w-0 flex-1 space-y-1">
+                                                    <div class="flex items-center gap-2 flex-wrap">
+                                                        <span class="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset {{ $ind->source_module->badgeClasses() }}">
+                                                            {{ $ind->source_module->shortLabel() }}
+                                                        </span>
+                                                        <span class="text-sm font-semibold text-slate-900">{{ $ind->name }}</span>
+                                                        <span class="font-mono text-[10px] text-slate-400">{{ $ind->code }}</span>
+                                                        @if ($ind->applicablePosition)
+                                                            <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                                                Jabatan: {{ $ind->applicablePosition->name }}
+                                                            </span>
+                                                        @endif
+                                                    </div>
+
+                                                    @if ($ind->description)
+                                                        <p class="text-xs text-slate-600 leading-relaxed">{{ $ind->description }}</p>
+                                                    @endif
+
+                                                    <div class="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
+                                                        <span class="inline-flex items-center gap-1">
+                                                            <x-lucide-database class="w-3 h-3 text-slate-400 shrink-0" />
+                                                            <span>Data: <strong class="font-medium text-slate-700">{{ $humanSource }}</strong></span>
+                                                        </span>
+                                                        @if ($ind->currentFormula)
+                                                            <span class="inline-flex items-center gap-1">
+                                                                <x-lucide-calculator class="w-3 h-3 text-slate-400 shrink-0" />
+                                                                <span>Metode: <strong class="font-medium text-slate-700">{{ $ind->currentFormula->formula_type->label() }}</strong></span>
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                @click="showFormula = !showFormula"
+                                                                class="text-blue-700 hover:underline font-medium cursor-pointer"
+                                                            >
+                                                                <span x-text="showFormula ? 'Sembunyikan rumus' : 'Lihat rumus teknis'"></span>
+                                                            </button>
+                                                        @endif
+                                                    </div>
+
+                                                    @if ($ind->currentFormula)
+                                                        <div x-show="showFormula" x-cloak class="mt-2 rounded-lg bg-slate-900 text-emerald-300 px-3 py-2 text-[11px] font-mono overflow-x-auto">
+                                                            <span class="text-slate-400 select-none">v{{ $ind->currentFormula->version }} · </span>{{ $ind->currentFormula->formula_expression }}
+                                                        </div>
+                                                    @endif
+                                                </div>
+
+                                                <!-- Right: Weight, Effective Contribution & Actions -->
+                                                <div class="flex items-center md:flex-col md:items-end justify-between gap-2 shrink-0">
+                                                    <div class="text-left md:text-right">
+                                                        <p class="text-sm font-bold font-mono text-slate-900 tabular-nums">
+                                                            {{ $indWStr }}%
+                                                            <span class="text-[11px] font-sans font-normal text-slate-500">di {{ $ind->source_module->shortLabel() }}</span>
+                                                        </p>
+                                                        @if ($srcW > 0)
+                                                            <p class="text-[11px] text-emerald-700 font-medium tabular-nums">
+                                                                ≈ {{ $effectivePctStr }}% dari Nilai Akhir
+                                                            </p>
+                                                        @else
+                                                            <p class="text-[11px] text-slate-400">Tidak dihitung (sumber 0%)</p>
+                                                        @endif
+                                                    </div>
+
+                                                    <div class="inline-flex items-center gap-1.5">
+                                                        <button
+                                                            type="button"
+                                                            wire:click="openFormulaHistory({{ $ind->id }})"
+                                                            class="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                                            title="Lihat Riwayat Versi Rumus"
+                                                        >
+                                                            <x-lucide-history class="w-3 h-3" />
+                                                            <span>v{{ $ind->formulas_count }}</span>
+                                                        </button>
+                                                        @can('kpi.manage')
+                                                            <button
+                                                                type="button"
+                                                                wire:click="openFormulaModal({{ $ind->id }})"
+                                                                class="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 cursor-pointer"
+                                                                title="Atur Cara Penilaian Indikator Ini"
+                                                            >
+                                                                <x-lucide-sliders-horizontal class="w-3 h-3" />
+                                                                <span>Atur Aturan</span>
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                wire:click="openIndicatorModal({{ $ind->id }})"
+                                                                class="inline-flex items-center rounded-md border border-slate-200 p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                                                title="Edit Nama, Bobot & Status Indikator"
+                                                            >
+                                                                <x-lucide-pencil class="w-3.5 h-3.5" />
+                                                            </button>
+                                                        @endcan
+                                                    </div>
+                                                </div>
+                                            </div>
                                         </div>
+                                    @endforeach
+                                </div>
+                            </div>
+                        @empty
+                            <div class="px-5 py-10 text-center text-sm text-slate-500">
+                                @if ($sourceFilter !== '' && ($weightsBySource[$sourceFilter]['pct'] ?? 0) > 0)
+                                    Belum ada indikator khusus pada modul ini — sistem menggunakan standar penilaian bawaan atau Anda dapat menambahkan indikator.
+                                @else
+                                    Belum ada indikator aktif untuk filter sumber ini.
+                                @endif
+                            </div>
+                        @endforelse
+                    </div>
 
-                                        <div class="inline-flex items-center gap-1.5">
+                    <!-- Optional Non-Destructive Archived / Retired Indicators Section -->
+                    @if ($showArchivedIndicators && $archivedIndicators->isNotEmpty())
+                        <div class="border-t-2 border-slate-200 bg-slate-50/80">
+                            <div class="px-5 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+                                <div class="flex items-center gap-2">
+                                    <x-lucide-archive class="w-4 h-4 text-slate-500 shrink-0" />
+                                    <div>
+                                        <p class="text-xs font-semibold text-slate-700">Arsip Indikator Nonaktif ({{ $archivedIndicators->count() }})</p>
+                                        <p class="text-[11px] text-slate-500">Tidak digunakan pada penilaian baru — disimpan non-destruktif untuk audit trail &amp; riwayat formula lama.</p>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="divide-y divide-slate-200/70">
+                                @foreach ($archivedIndicators as $arch)
+                                    @php
+                                        $archWStr = \App\Livewire\Kpi\KpiManager::formatPct((float) $arch->weight_pct);
+                                        $archSource = \App\Livewire\Kpi\KpiManager::humanizeDataSource((string) $arch->data_source);
+                                    @endphp
+                                    <div class="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 opacity-80">
+                                        <div class="min-w-0 flex-1 space-y-0.5">
+                                            <div class="flex items-center gap-2 flex-wrap">
+                                                <span class="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold bg-slate-200 text-slate-600">
+                                                    Arsip Nonaktif
+                                                </span>
+                                                <span class="text-xs font-semibold text-slate-700 line-through decoration-slate-400">{{ $arch->name }}</span>
+                                                <span class="font-mono text-[10px] text-slate-400">{{ $arch->code }}</span>
+                                                <span class="text-[10px] text-slate-500">({{ $arch->source_module->shortLabel() }} · eks {{ $archWStr }}%)</span>
+                                            </div>
+                                            <p class="text-[11px] text-slate-500">Data lama: {{ $archSource }}</p>
+                                        </div>
+                                        <div class="inline-flex items-center gap-1.5 shrink-0">
                                             <button
                                                 type="button"
-                                                wire:click="openFormulaHistory({{ $ind->id }})"
-                                                class="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
-                                                title="Lihat Riwayat Versi Rumus"
+                                                wire:click="openFormulaHistory({{ $arch->id }})"
+                                                class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                                title="Lihat Riwayat Versi Rumus Lama"
                                             >
                                                 <x-lucide-history class="w-3 h-3" />
-                                                <span>v{{ $ind->formulas_count }}</span>
+                                                <span>Riwayat v{{ $arch->formulas_count }}</span>
                                             </button>
                                             @can('kpi.manage')
                                                 <button
                                                     type="button"
-                                                    wire:click="openFormulaModal({{ $ind->id }})"
-                                                    class="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 cursor-pointer"
-                                                    title="Atur Cara Penilaian Indikator Ini"
-                                                >
-                                                    <x-lucide-sliders-horizontal class="w-3 h-3" />
-                                                    <span>Atur Aturan</span>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    wire:click="openIndicatorModal({{ $ind->id }})"
-                                                    class="inline-flex items-center rounded-md border border-slate-200 p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                                                    title="Edit Nama & Bobot Indikator"
+                                                    wire:click="openIndicatorModal({{ $arch->id }})"
+                                                    class="inline-flex items-center rounded-md border border-slate-200 bg-white p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                                                    title="Edit / Aktifkan Kembali Indikator"
                                                 >
                                                     <x-lucide-pencil class="w-3.5 h-3.5" />
                                                 </button>
                                             @endcan
                                         </div>
                                     </div>
-                                </div>
+                                @endforeach
                             </div>
-                        @empty
-                            <div class="px-5 py-10 text-center text-sm text-slate-500">
-                                Belum ada indikator untuk filter sumber ini.
-                            </div>
-                        @endforelse
-                    </div>
+                        </div>
+                    @endif
                 </div>
             @endif
         </div>
@@ -543,28 +688,39 @@
 
                     <div class="space-y-2">
                         @foreach ($sources as $src)
-                            <div class="flex items-center justify-between gap-3 rounded-lg border border-slate-200 px-3.5 py-2.5 bg-white">
-                                <div class="min-w-0">
-                                    <p class="text-xs font-semibold text-slate-900">{{ $src->shortLabel() }}</p>
-                                    <p class="text-[11px] text-slate-500 truncate">{{ $src->plainDescription() }}</p>
-                                </div>
-                                <div class="flex items-center gap-3 shrink-0">
-                                    <label class="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
-                                        <input type="checkbox" wire:model="weightInputs.{{ $src->value }}.is_required" class="rounded border-slate-300">
-                                        <span>Wajib</span>
-                                    </label>
-                                    <div class="flex items-center gap-1">
-                                        <input
-                                            type="number"
-                                            step="0.01"
-                                            min="0"
-                                            max="100"
-                                            wire:model.live="weightInputs.{{ $src->value }}.weight_pct"
-                                            class="w-20 rounded-md border border-slate-300 px-2 py-1 text-right text-sm font-mono tabular-nums bg-white"
-                                        >
-                                        <span class="text-xs text-slate-500">%</span>
+                            @php
+                                $rowWeight = (float) ($weightInputs[$src->value]['weight_pct'] ?? 0);
+                                $rowRequired = (bool) ($weightInputs[$src->value]['is_required'] ?? false);
+                            @endphp
+                            <div class="rounded-lg border border-slate-200 px-3.5 py-2.5 bg-white space-y-1.5">
+                                <div class="flex items-center justify-between gap-3">
+                                    <div class="min-w-0">
+                                        <p class="text-xs font-semibold text-slate-900">{{ $src->shortLabel() }}</p>
+                                        <p class="text-[11px] text-slate-500 truncate">{{ $src->plainDescription() }}</p>
+                                    </div>
+                                    <div class="flex items-center gap-3 shrink-0">
+                                        <label class="inline-flex items-center gap-1.5 text-xs {{ $rowWeight <= 0 ? 'text-slate-400 cursor-not-allowed' : 'text-slate-600 cursor-pointer' }}">
+                                            <input type="checkbox" wire:model.live="weightInputs.{{ $src->value }}.is_required" class="rounded border-slate-300" @disabled($rowWeight <= 0)>
+                                            <span>Wajib</span>
+                                        </label>
+                                        <div class="flex items-center gap-1">
+                                            <input
+                                                type="number"
+                                                step="0.01"
+                                                min="0"
+                                                max="100"
+                                                wire:model.live="weightInputs.{{ $src->value }}.weight_pct"
+                                                class="w-20 rounded-md border border-slate-300 px-2 py-1 text-right text-sm font-mono tabular-nums bg-white"
+                                            >
+                                            <span class="text-xs text-slate-500">%</span>
+                                        </div>
                                     </div>
                                 </div>
+                                @if ($rowWeight > 0 && ! $rowRequired)
+                                    <p class="text-[11px] text-amber-700 bg-amber-50 border border-amber-200/80 rounded px-2.5 py-1">
+                                        Catatan: Sumber berbobot &gt;0% yang tidak dicentang Wajib tetap menahan skor ke PENDING jika datanya belum lengkap. Setel bobot 0% jika sumber ini tidak digunakan.
+                                    </p>
+                                @endif
                             </div>
                         @endforeach
                     </div>
@@ -611,7 +767,7 @@
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                         <div>
                             <label class="block text-xs font-medium text-slate-700 mb-1">Sumber Penilaian *</label>
-                            <select wire:model="ind_source_module" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" @disabled((bool) $editingIndicatorId)>
+                            <select wire:model.live="ind_source_module" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" @disabled((bool) $editingIndicatorId)>
                                 @foreach ($sources as $src)
                                     <option value="{{ $src->value }}">{{ $src->shortLabel() }}</option>
                                 @endforeach
@@ -624,10 +780,23 @@
                         </div>
                         <div>
                             <label class="block text-xs font-medium text-slate-700 mb-1">Bobot di Modul (%) *</label>
-                            <input type="number" step="0.01" wire:model="ind_weight_pct" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono">
+                            <input type="number" step="0.01" wire:model.live="ind_weight_pct" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono">
                             @error('ind_weight_pct') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
                         </div>
                     </div>
+
+                    @if ($indicatorModulePreview)
+                        <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3.5 py-2 text-xs {{ $indicatorModulePreview['is_exact_100'] ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-amber-50 text-amber-900 border border-amber-200' }}">
+                            <span>
+                                Total bobot aktif di modul ini setelah disimpan
+                                (indikator lain: {{ \App\Livewire\Kpi\KpiManager::formatPct($indicatorModulePreview['other_sum']) }}%):
+                            </span>
+                            <span class="font-mono font-semibold tabular-nums">
+                                {{ \App\Livewire\Kpi\KpiManager::formatPct($indicatorModulePreview['projected_sum']) }}%
+                                {{ $indicatorModulePreview['is_exact_100'] ? '✓ Pas 100%' : '(Idealnya tepat 100%)' }}
+                            </span>
+                        </div>
+                    @endif
 
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
@@ -714,9 +883,18 @@
                             @endif
                         </div>
                     @else
+                        <div class="rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+                            <label class="inline-flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer">
+                                <input type="checkbox" wire:model.live="ind_is_active" class="mt-0.5 rounded border-slate-300">
+                                <span>
+                                    <strong class="font-semibold">Indikator Aktif (masuk perhitungan skor)</strong>
+                                    <span class="block text-[11px] text-slate-500 mt-0.5">Hilangkan centang untuk mengarsipkan indikator secara aman tanpa menghapus histori penilaian lama.</span>
+                                </span>
+                            </label>
+                        </div>
                         <div>
                             <label class="block text-xs font-medium text-slate-700 mb-1">Alasan Perubahan (Catatan Audit) *</label>
-                            <input type="text" wire:model="ind_update_reason" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                            <input type="text" wire:model="ind_update_reason" placeholder="Contoh: Penyesuaian bobot internal modul agar tepat 100%" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
                             @error('ind_update_reason') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
                         </div>
                     @endif
@@ -769,18 +947,17 @@
                         <p class="text-xs font-semibold text-slate-800">Pengaturan Standar Nilai</p>
 
                         @if ($new_formula_type === 'defect_rate')
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                            <div class="space-y-2.5">
                                 <div>
-                                    <label class="block text-xs font-medium text-slate-700 mb-1">Potongan Poin per 1% Cacat</label>
+                                    <label class="block text-xs font-medium text-slate-700 mb-1">Potongan Poin per 1% Cacat / Rework Aktual</label>
                                     <div class="flex items-center gap-1.5">
                                         <input type="number" min="1" max="50" wire:model.live="rule_penalty_multiplier" class="w-24 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono bg-white">
-                                        <span class="text-xs text-slate-500">poin / 1% cacat</span>
+                                        <span class="text-xs text-slate-500">poin / 1% cacat aktual</span>
                                     </div>
                                 </div>
-                                <label class="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-4 sm:pt-5">
-                                    <input type="checkbox" wire:model.live="rule_operator_only" class="rounded border-slate-300">
-                                    <span>Hanya cacat akibat kelalaian operator</span>
-                                </label>
+                                <p class="text-[11px] text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                                    Prinsip Evidence-Based: dihitung dari total defect / rework aktual hasil inspeksi QC atau produksi tanpa atribusi dugaan penyebab.
+                                </p>
                             </div>
                         @elseif ($new_formula_type === 'threshold')
                             @if ($formulaIndicatorCode === 'HRD-DSP')
@@ -831,15 +1008,17 @@
                                 </div>
                             @endif
                         @elseif ($new_formula_type === 'productivity')
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                            <div class="space-y-2.5">
                                 <div>
                                     <label class="block text-xs font-medium text-slate-700 mb-1">Batas Nilai Maksimal</label>
-                                    <input type="number" min="100" max="120" wire:model.live="rule_cap_max" class="w-28 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono bg-white">
+                                    <div class="flex items-center gap-1.5">
+                                        <input type="number" min="100" max="120" wire:model.live="rule_cap_max" class="w-28 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono bg-white">
+                                        <span class="text-xs text-slate-500">poin</span>
+                                    </div>
                                 </div>
-                                <label class="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-4 sm:pt-5">
-                                    <input type="checkbox" wire:model.live="rule_exclude_downtime" class="rounded border-slate-300">
-                                    <span>Downtime mesin/listrik/bahan tidak memotong skor</span>
-                                </label>
+                                <p class="text-[11px] text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                                    Prinsip Evidence-Based: dihitung langsung dari <strong>Earned SMV ÷ Jam Kerja Aktual</strong> tanpa pencatatan downtime manual.
+                                </p>
                             </div>
                         @elseif ($new_formula_type === 'skill_based')
                             <div class="flex flex-wrap gap-2">
@@ -1003,7 +1182,7 @@
                                 @foreach ($rows as $r)
                                     <div class="rounded-md bg-white border border-slate-200 px-2.5 py-1.5 text-xs">
                                         <span class="text-slate-500 block text-[10px]">{{ $r->source_module->shortLabel() }}</span>
-                                        <span class="font-mono font-semibold text-slate-900">{{ number_format((float) $r->weight_pct, 0) }}%</span>
+                                        <span class="font-mono font-semibold text-slate-900">{{ \App\Livewire\Kpi\KpiManager::formatPct((float) $r->weight_pct) }}%</span>
                                     </div>
                                 @endforeach
                             </div>

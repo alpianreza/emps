@@ -162,8 +162,8 @@ class KpiTemplateSeeder extends Seeder
                 'weights' => $supportWeights,
                 'description' => 'Profil penilaian Warehouse (akurasi stok, picking, distribusi, produktivitas bongkar muat, manajemen rak).',
                 'indicators' => [
-                    ['qc', 'WH-STK', 'Stock Accuracy', 'Kesesuaian stok fisik cycle count terhadap catatan sistem', 'warehouse_stock_audits', '40.00', FormulaType::PERCENTAGE, '(matched_sku_items / audited_sku_items) * 100', []],
-                    ['qc', 'WH-PCK', 'Picking Accuracy', 'Ketepatan roll kain / aksesoris yang disiapkan sesuai issue slip', 'warehouse_picking_logs', '35.00', FormulaType::PERCENTAGE, '(accurate_picks / total_picks) * 100', []],
+                    ['qc', 'WH-STK', 'Stock Accuracy', 'Kesesuaian stok fisik cycle count terhadap catatan sistem', 'warehouse_stock_audits', '55.00', FormulaType::PERCENTAGE, '(matched_sku_items / audited_sku_items) * 100', []],
+                    ['qc', 'WH-PCK', 'Picking Accuracy', 'Ketepatan roll kain / aksesoris yang disiapkan sesuai issue slip', 'warehouse_picking_logs', '45.00', FormulaType::PERCENTAGE, '(accurate_picks / total_picks) * 100', []],
                     ['production', 'WH-DST', 'Distribution Accuracy', 'Ketepatan waktu dan tujuan distribusi material ke lini produksi', 'warehouse_dispatch_logs', '35.00', FormulaType::PERCENTAGE, '(ontime_accurate_dispatches / total_dispatches) * 100', []],
                     ['production', 'WH-PRD', 'Productivity', 'Volume penerimaan/pengeluaran material per jam kerja efektif', 'warehouse_activity_logs', '35.00', FormulaType::TARGET_ACHIEVEMENT, '(actual_handled_units / target_handled_units) * 100', []],
                     ['production', 'WH-STG', 'Storage Management', 'Kepatuhan FIFO/FEFO, bin labeling, dan tata letak penyimpanan', 'warehouse_storage_audits', '30.00', FormulaType::PERCENTAGE, '(compliant_locations / audited_locations) * 100', []],
@@ -180,10 +180,10 @@ class KpiTemplateSeeder extends Seeder
                 'description' => 'Profil penilaian Teknisi Maintenance (MTTR, efektivitas perbaikan, preventive maintenance, penurunan downtime).',
                 'indicators' => [
                     ['production', 'MTC-MTTR', 'MTTR (Mean Time To Repair)', 'Kecepatan rata-rata perbaikan mesin dibanding SLA target', 'maintenance_work_orders', '30.00', FormulaType::THRESHOLD, 'threshold_score(avg_repair_minutes, sla_minutes)', ['sla_minutes' => 30, 'max_penalty_minutes' => 120]],
-                    ['qc', 'MTC-EFF', 'Repair Effectiveness (No Repeat Breakdown)', 'Persentase perbaikan yang tidak mengalami kerusakan berulang dalam 7 hari', 'maintenance_work_orders', '50.00', FormulaType::PERCENTAGE, '(first_time_fix_orders / total_repair_orders) * 100', []],
+                    ['qc', 'MTC-EFF', 'Repair Effectiveness (No Repeat Breakdown)', 'Persentase perbaikan yang tidak mengalami kerusakan berulang dalam 7 hari', 'maintenance_work_orders', '100.00', FormulaType::PERCENTAGE, '(first_time_fix_orders / total_repair_orders) * 100', []],
                     ['production', 'MTC-PM', 'Preventive Maintenance Adherence', 'Realisasi jadwal perawatan berkala mesin sesuai rencana', 'preventive_maintenance_logs', '35.00', FormulaType::PERCENTAGE, '(completed_pm_tasks / scheduled_pm_tasks) * 100', []],
                     ['production', 'MTC-DWN', 'Downtime Reduction', 'Kontribusi pengendalian rasio machine downtime pada area tanggung jawab', 'downtime_records (category=machine_breakdown)', '35.00', FormulaType::DEFECT_RATE, 'max(0, 100 - (machine_downtime_pct * 10))', ['penalty_multiplier' => 10]],
-                    ['ie', 'MTC-TEC', 'Technical Competency', 'Penguasaan mekanikal/elektrikal berbagai tipe mesin garmen (L0–L4)', 'employee_skills + skill_assessments', '60.00', FormulaType::SKILL_BASED, 'avg(technical_skill_scores_L0_to_L4)', []],
+                    ['ie', 'MTC-TEC', 'Technical Competency', 'Penguasaan mekanikal/elektrikal berbagai tipe mesin garmen (L0–L4)', 'employee_skills + skill_assessments', '100.00', FormulaType::SKILL_BASED, 'avg(technical_skill_scores_L0_to_L4)', []],
                 ],
             ],
             // 9. PPIC
@@ -198,7 +198,7 @@ class KpiTemplateSeeder extends Seeder
                 'indicators' => [
                     ['production', 'PPIC-PLN', 'Plan Realization Accuracy', 'Kesesuaian realisasi produksi terhadap master production schedule', 'production_orders + ppic_schedules', '35.00', FormulaType::TARGET_ACHIEVEMENT, '(realized_schedule_qty / planned_schedule_qty) * 100', []],
                     ['production', 'PPIC-MAT', 'Material Availability Timeliness', 'Ketepatan ketersediaan kain & trim sebelum tanggal mulai cutting', 'ppic_material_readiness', '35.00', FormulaType::PERCENTAGE, '(ready_orders_on_time / total_scheduled_orders) * 100', []],
-                    ['qc', 'PPIC-INV', 'Inventory & WIP Control Accuracy', 'Akurasi pengendalian stok WIP dan pencegahan selisih alokasi', 'ppic_wip_audits', '50.00', FormulaType::PERCENTAGE, '(accurate_wip_records / audited_wip_records) * 100', []],
+                    ['qc', 'PPIC-INV', 'Inventory & WIP Control Accuracy', 'Akurasi pengendalian stok WIP dan pencegahan selisih alokasi', 'ppic_wip_audits', '100.00', FormulaType::PERCENTAGE, '(accurate_wip_records / audited_wip_records) * 100', []],
                     ['production', 'PPIC-SOP', 'Schedule Adherence & SOP', 'Kepatuhan prosedur revisi jadwal dan koordinasi lintas lini', 'ppic_compliance_logs', '30.00', FormulaType::PERCENTAGE, '(compliant_schedules / total_schedules) * 100', []],
                 ],
             ],
@@ -228,8 +228,8 @@ class KpiTemplateSeeder extends Seeder
                 'weights' => $supportWeights,
                 'description' => 'Profil penilaian QA (kepatuhan audit buyer, akurasi AQL, penutupan CAPA, pengendalian sistem mutu).',
                 'indicators' => [
-                    ['qc', 'QA-AUD', 'Buyer Audit Compliance', 'Skor kelulusan audit teknis & kualitas buyer', 'qa_audit_records', '40.00', FormulaType::PERCENTAGE, '(passed_audit_clauses / total_audit_clauses) * 100', []],
-                    ['qc', 'QA-AQL', 'Final AQL Inspection Pass Rate', 'Tingkat kelulusan inspeksi AQL sebelum shipment', 'qc_inspections', '35.00', FormulaType::PERCENTAGE, '(passed_aql_lots / inspected_aql_lots) * 100', []],
+                    ['qc', 'QA-AUD', 'Buyer Audit Compliance', 'Skor kelulusan audit teknis & kualitas buyer', 'qa_audit_records', '55.00', FormulaType::PERCENTAGE, '(passed_audit_clauses / total_audit_clauses) * 100', []],
+                    ['qc', 'QA-AQL', 'Final AQL Inspection Pass Rate', 'Tingkat kelulusan inspeksi AQL sebelum shipment', 'qc_inspections', '45.00', FormulaType::PERCENTAGE, '(passed_aql_lots / inspected_aql_lots) * 100', []],
                     ['production', 'QA-CAPA', 'CAPA Closure Timeliness', 'Ketepatan penyelesaian tindakan korektif & preventif (CAPA)', 'qa_capa_records', '50.00', FormulaType::PERCENTAGE, '(closed_on_time_capa / total_assigned_capa) * 100', []],
                     ['production', 'QA-SOP', 'Quality System SOP Compliance', 'Kepatuhan verifikasi standar mutu dan kalibrasi alat ukur', 'qa_sop_checks', '50.00', FormulaType::PERCENTAGE, '(compliant_verifications / total_verifications) * 100', []],
                 ],
@@ -262,7 +262,7 @@ class KpiTemplateSeeder extends Seeder
                 'indicators' => [
                     ['production', 'PUR-OTD', 'Supplier On-Time Delivery (OTD)', 'Persentase PO bahan/aksesoris diterima tepat waktu', 'purchasing_po_logs', '40.00', FormulaType::PERCENTAGE, '(ontime_po_deliveries / total_po_deliveries) * 100', []],
                     ['production', 'PUR-CST', 'Cost Variance Control', 'Kesesuaian realisasi harga pembelian terhadap budget standar', 'purchasing_cost_records', '35.00', FormulaType::THRESHOLD, 'threshold_score(cost_variance_pct, 0)', ['tolerance_pct' => 2]],
-                    ['qc', 'PUR-ACC', 'PO & Spec Accuracy', 'Ketepatan spesifikasi, kuantitas, dan kelengkapan dokumen PO', 'purchasing_audits', '60.00', FormulaType::PERCENTAGE, '(error_free_pos / total_issued_pos) * 100', []],
+                    ['qc', 'PUR-ACC', 'PO & Spec Accuracy', 'Ketepatan spesifikasi, kuantitas, dan kelengkapan dokumen PO', 'purchasing_audits', '100.00', FormulaType::PERCENTAGE, '(error_free_pos / total_issued_pos) * 100', []],
                     ['production', 'PUR-SLA', 'PR-to-PO Lead Time', 'Kepatuhan SLA penerbitan PO dari tanggal Purchase Request', 'purchasing_po_logs', '25.00', FormulaType::PERCENTAGE, '(po_within_sla / total_prs) * 100', []],
                 ],
             ],

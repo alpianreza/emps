@@ -11,6 +11,7 @@ use App\Modules\Employee\Enums\MovementType;
 use App\Modules\Employee\Services\EmployeeService;
 use App\Modules\Governance\Enums\RoleName;
 use App\Modules\Governance\Models\AuditLog;
+use App\Modules\Kpi\Enums\AssessmentSource;
 use App\Modules\Kpi\Enums\FormulaType;
 use App\Modules\Kpi\Models\AssessmentFormula;
 use App\Modules\Kpi\Models\AssessmentIndicator;
@@ -366,5 +367,100 @@ class OrganizationAndKpiConfigurationTest extends TestCase
             ->assertHasNoErrors();
 
         $this->assertEquals(2, $indicator->fresh()->version);
+    }
+
+    public function test_kpi_manager_hides_archived_legacy_indicators_by_default_and_uses_evidence_based_rule_builder(): void
+    {
+        $kpi = app(KpiConfigurationService::class);
+        $sewingProfile = AssessmentProfile::query()->where('code', 'KPI-SEWING')->firstOrFail();
+
+        // Simulate retired legacy v1 indicators archived via kpi:sync-simplified-5r
+        $legacyFiveS = $kpi->createIndicator($sewingProfile, [
+            'source_module' => AssessmentSource::FIVE_S,
+            'code' => '5S-SEIRI',
+            'name' => 'Seiri Legacy',
+            'data_source' => 'five_s_audits + audit_findings',
+            'weight_pct' => '20.00',
+            'effective_date' => '2023-01-01',
+            'is_active' => false,
+        ], [
+            'formula_type' => FormulaType::PERCENTAGE,
+            'formula_expression' => 'avg(seiri_score)',
+            'parameters_json' => [],
+            'effective_date' => '2023-01-01',
+            'change_notes' => 'Legacy v1',
+        ], $this->hrdManager->id);
+
+        $legacyHse = $kpi->createIndicator($sewingProfile, [
+            'source_module' => AssessmentSource::HSE,
+            'code' => 'HSE-HZR',
+            'name' => 'Hazard Reporting Legacy',
+            'data_source' => 'safety_inspections',
+            'weight_pct' => '10.00',
+            'effective_date' => '2023-01-01',
+            'is_active' => false,
+        ], [
+            'formula_type' => FormulaType::THRESHOLD,
+            'formula_expression' => 'clamp(80 + (10 * r), 0, 100)',
+            'parameters_json' => [],
+            'effective_date' => '2023-01-01',
+            'change_notes' => 'Legacy v1',
+        ], $this->hrdManager->id);
+
+        $sewDef = AssessmentIndicator::query()
+            ->where('assessment_profile_id', $sewingProfile->id)
+            ->where('code', 'SEW-DEF')
+            ->firstOrFail();
+
+        $sewEff = AssessmentIndicator::query()
+            ->where('assessment_profile_id', $sewingProfile->id)
+            ->where('code', 'SEW-EFF')
+            ->firstOrFail();
+
+        // 1. By default, retired/inactive indicators MUST NOT clutter the active list,
+        //    and counts reflect active indicators only (25 active on KPI-SEWING, 2 archived).
+        $component = Livewire::actingAs($this->hrdManager)
+            ->test(KpiManager::class)
+            ->call('selectProfile', $sewingProfile->id)
+            ->assertSee('25 Indikator Aktif')
+            ->assertSee('Arsip Lama (2)')
+            ->assertSee('5R-RINGKAS')
+            ->assertSee('Checklist Keselamatan Kerja (6 Item Terverifikasi)')
+            ->assertSee('Log Pelanggaran K3 Terverifikasi')
+            ->assertSee('Catatan Rework & Hasil Inspeksi QC')
+            ->assertDontSee('5S-SEIRI')
+            ->assertDontSee('HSE-HZR')
+            ->assertViewHas('unbalancedModules', []);
+
+        // 2. Toggling showArchivedIndicators reveals retired indicators clearly labeled as Arsip Nonaktif
+        $component
+            ->set('showArchivedIndicators', true)
+            ->assertSee('Arsip Indikator Nonaktif (2)')
+            ->assertSee('5S-SEIRI')
+            ->assertSee('HSE-HZR');
+
+        // 3. Visual Rule Builder for defect_rate & productivity MUST NOT contain obsolete operator-blame or downtime checkboxes
+        $component
+            ->call('openFormulaModal', $sewDef->id)
+            ->assertDontSee('Hanya cacat akibat kelalaian operator')
+            ->set('rule_penalty_multiplier', '15')
+            ->assertSet('new_parameters_json', json_encode(['penalty_multiplier' => 15], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+
+        $component
+            ->call('openFormulaModal', $sewEff->id)
+            ->assertDontSee('Downtime mesin/listrik/bahan tidak memotong skor')
+            ->set('rule_cap_max', '105')
+            ->assertSet('new_parameters_json', json_encode(['cap_max' => 105], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+
+        // 4. Support weight preset keeps every positive-weight source required (no P1 optional>0% trap)
+        $component
+            ->call('openWeightModal')
+            ->call('applyWeightPreset', 'support')
+            ->assertSet('weightInputs.ie.weight_pct', '5.00')
+            ->assertSet('weightInputs.ie.is_required', true);
+
+        // 5. Legacy records remain preserved non-destructively in DB
+        $this->assertNotNull($legacyFiveS->fresh());
+        $this->assertNotNull($legacyHse->fresh());
     }
 }
