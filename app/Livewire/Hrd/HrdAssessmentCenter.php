@@ -15,6 +15,7 @@ use App\Modules\Hrd\Models\AttendanceRecord;
 use App\Modules\Hrd\Models\DisciplinaryRecord;
 use App\Modules\Hrd\Models\LeaveRecord;
 use App\Modules\Hrd\Models\TrainingRecord;
+use App\Modules\Hrd\Services\DailyAbsenceExcelImportService;
 use App\Modules\Hrd\Services\HrdScoringService;
 use App\Modules\Hrd\Services\HrdService;
 use App\Modules\Organization\Models\Department;
@@ -80,6 +81,19 @@ class HrdAssessmentCenter extends Component
 
     /** @var array<string, mixed>|null */
     public ?array $importResult = null;
+
+    // Daily Absence Excel (.xlsx) Reconciliation Import Modal
+    public bool $showAbsenceExcelModal = false;
+
+    public $absence_excel_file = null;
+
+    public bool $absence_filter_selected_month = true;
+
+    /** @var array<string, mixed>|null */
+    public ?array $absencePreview = null;
+
+    /** @var array<string, mixed>|null */
+    public ?array $absenceImportResult = null;
 
     // Leave Modal
     public bool $showLeaveModal = false;
@@ -307,6 +321,78 @@ class HrdAssessmentCenter extends Component
         } else {
             $this->dispatch('toast', type: 'success', message: "Impor selesai: {$this->importResult['imported']} berhasil, {$this->importResult['skipped']} dilewati.");
         }
+    }
+
+    // --- Daily Absence Excel (.xlsx) Reconciliation Import ---
+    public function openAbsenceExcelModal(): void
+    {
+        abort_unless(Auth::user()?->can('hrd.manage'), 403);
+        $this->resetValidation();
+        $this->absence_excel_file = null;
+        $this->absence_filter_selected_month = true;
+        $this->absencePreview = null;
+        $this->absenceImportResult = null;
+        $this->showAbsenceExcelModal = true;
+    }
+
+    public function updatedAbsenceExcelFile(): void
+    {
+        $this->absencePreview = null;
+        $this->absenceImportResult = null;
+    }
+
+    public function updatedAbsenceFilterSelectedMonth(): void
+    {
+        $this->absencePreview = null;
+        $this->absenceImportResult = null;
+    }
+
+    public function previewAbsenceExcel(DailyAbsenceExcelImportService $importService): void
+    {
+        abort_unless(Auth::user()?->can('hrd.manage'), 403);
+
+        $this->validate([
+            'absence_excel_file' => ['required', 'file', 'mimes:xlsx,xls', 'max:15360'],
+        ], [
+            'absence_excel_file.required' => 'Pilih file Excel rekap absensi harian (.xlsx) terlebih dahulu.',
+            'absence_excel_file.mimes' => 'File harus berformat Excel (.xlsx atau .xls).',
+            'absence_excel_file.max' => 'Ukuran maksimal file Excel adalah 15 MB.',
+        ]);
+
+        $filterMonth = $this->absence_filter_selected_month ? $this->selectedMonth : null;
+        $this->absenceImportResult = null;
+        $this->absencePreview = $importService->previewUploadedFile($this->absence_excel_file, $filterMonth);
+    }
+
+    public function runAbsenceExcelImport(DailyAbsenceExcelImportService $importService): void
+    {
+        abort_unless(Auth::user()?->can('hrd.manage'), 403);
+
+        $this->validate([
+            'absence_excel_file' => ['required', 'file', 'mimes:xlsx,xls', 'max:15360'],
+        ], [
+            'absence_excel_file.required' => 'Pilih file Excel rekap absensi harian (.xlsx) terlebih dahulu.',
+            'absence_excel_file.mimes' => 'File harus berformat Excel (.xlsx atau .xls).',
+            'absence_excel_file.max' => 'Ukuran maksimal file Excel adalah 15 MB.',
+        ]);
+
+        $filterMonth = $this->absence_filter_selected_month ? $this->selectedMonth : null;
+        $result = $importService->importUploadedFile($this->absence_excel_file, $filterMonth, Auth::id());
+
+        $this->absenceImportResult = $result;
+        $this->absencePreview = null;
+        $this->absence_excel_file = null;
+
+        $written = number_format((int) ($result['records_to_write'] ?? 0));
+        $reconciled = number_format((int) ($result['reconciled_from_absent'] ?? 0));
+        $conflicts = (int) ($result['conflicts_count'] ?? 0);
+
+        $msg = "Rekonsiliasi rekap absensi selesai: {$written} catatan tersimpan ({$reconciled} dikoreksi dari Mangkir ke Sakit/Cuti).";
+        if ($conflicts > 0) {
+            $msg .= " {$conflicts} konflik fingerprint dipertahankan untuk dicek HRD.";
+        }
+
+        $this->dispatch('toast', type: 'success', message: $msg);
     }
 
     // --- Leave Management ---

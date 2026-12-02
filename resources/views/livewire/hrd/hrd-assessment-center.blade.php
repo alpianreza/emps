@@ -77,10 +77,16 @@
                         <button type="button" wire:click="openImportModal" class="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 cursor-pointer whitespace-nowrap">
                             <x-lucide-upload class="w-3.5 h-3.5" /> Impor Fingerprint CSV
                         </button>
+                        <button type="button" wire:click="openAbsenceExcelModal" class="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100 cursor-pointer whitespace-nowrap">
+                            <x-lucide-file-spreadsheet class="w-3.5 h-3.5" /> Impor Rekap Absen (.xlsx)
+                        </button>
                         <button type="button" wire:click="openAttendanceModal" class="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap">
                             <x-lucide-plus class="w-3.5 h-3.5" /> Catat Absensi
                         </button>
                     @elseif ($activeTab === 'leaves')
+                        <button type="button" wire:click="openAbsenceExcelModal" class="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100 cursor-pointer whitespace-nowrap">
+                            <x-lucide-file-spreadsheet class="w-3.5 h-3.5" /> Impor Rekap Absen (.xlsx)
+                        </button>
                         <button type="button" wire:click="openLeaveModal" class="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap">
                             <x-lucide-plus class="w-3.5 h-3.5" /> Catat Cuti / Sakit Resmi
                         </button>
@@ -264,9 +270,13 @@
                                     @endif
                                 </td>
                                 <td class="px-3 py-2.5 text-[11px] text-slate-500">
-                                    <span class="font-mono text-slate-600">{{ $log->fingerprint_device_id ?? $log->source }}</span>
+                                    @if ($log->source === 'hrd_absence_excel')
+                                        <span class="font-medium text-emerald-700">Rekap Absen HRD (XLSX)</span>
+                                    @else
+                                        <span class="font-mono text-slate-600">{{ $log->fingerprint_device_id ?? $log->source }}</span>
+                                    @endif
                                     @if ($log->notes)
-                                        <p class="text-[10px] text-slate-400 truncate max-w-[200px]" title="{{ $log->notes }}">{{ $log->notes }}</p>
+                                        <p class="text-[10px] text-slate-400 truncate max-w-[220px]" title="{{ $log->notes }}">{{ $log->notes }}</p>
                                     @endif
                                 </td>
                             </tr>
@@ -660,6 +670,235 @@
                         </button>
                     </div>
                 </form>
+            </div>
+        </div>
+    @endif
+
+    <!-- MODAL: Import Daily Absence Excel (.xlsx) Reconciliation -->
+    @if ($showAbsenceExcelModal)
+        @php
+            $absReport = $absenceImportResult ?? $absencePreview;
+            $isPreviewMode = $absenceImportResult === null && $absencePreview !== null;
+        @endphp
+        <div class="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 flex items-center justify-center p-4" wire:click.self="$set('showAbsenceExcelModal', false)">
+            <div class="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden my-6">
+                <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+                    <div>
+                        <h3 class="text-base font-semibold text-slate-900">Impor Rekap Absensi Harian HRD (.xlsx)</h3>
+                        <p class="text-xs text-slate-500 mt-0.5">Rekonsiliasi Alpa, Sakit, dan Cuti/Izin terhadap data Fingerprint (tanpa menimpa scan hadir).</p>
+                    </div>
+                    <button type="button" wire:click="$set('showAbsenceExcelModal', false)" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"><x-lucide-x class="w-4 h-4" /></button>
+                </div>
+
+                <div class="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+                    <div class="rounded-lg bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600 space-y-1.5">
+                        <p class="font-semibold text-slate-800">Aturan Rekonsiliasi Otomatis:</p>
+                        <ul class="list-disc pl-4 space-y-1">
+                            <li>Membaca otomatis semua sheet tanggal berformat <code class="font-mono text-slate-900">dd-mm-yyyy</code> (blok <strong>ALPA</strong>, <strong>SAKIT</strong> + diagnosa multi-baris, dan <strong>CUTI &amp; IZIN</strong>); sheet non-tanggal dan catatan bawah tabel diabaikan.</li>
+                            <li><strong>Sakit, Cuti Tahunan/Melahirkan/Khusus/Keguguran, dan Ijin</strong> dicatat resmi (<code class="font-mono text-slate-900">excused</code>) &amp; digabung otomatis ke tab <em>Cuti &amp; Sakit Resmi</em> tanpa mengurangi skor kehadiran.</li>
+                            <li><strong>Perlindungan Bukti Fingerprint:</strong> Jika karyawan memiliki bukti scan <em>Hadir/Terlambat</em> pada hari yang sama, data fingerprint <strong>dipertahankan</strong> dan baris ditampilkan sebagai peringatan konflik.</li>
+                        </ul>
+                    </div>
+
+                    <div class="space-y-3">
+                        <div>
+                            <label class="block text-xs font-medium text-slate-700 mb-1">Berkas Excel Rekap Absensi Harian (.xlsx / .xls, Maks. 15 MB) *</label>
+                            <input
+                                type="file"
+                                wire:model="absence_excel_file"
+                                accept=".xlsx,.xls"
+                                class="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-50 file:text-emerald-700 file:px-3 file:py-2 file:text-xs file:font-medium hover:file:bg-emerald-100"
+                            >
+                            <div wire:loading wire:target="absence_excel_file" class="mt-1 text-[11px] text-slate-500">Mengunggah berkas...</div>
+                            @error('absence_excel_file') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                        </div>
+
+                        <label class="inline-flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+                            <input type="checkbox" wire:model.live="absence_filter_selected_month" class="mt-0.5 rounded border-slate-300">
+                            <span>
+                                Hanya impor sheet tanggal pada periode terpilih (<strong class="font-mono">{{ $selectedMonth }}</strong>)
+                                <span class="block text-[11px] text-slate-500">Hilangkan centang jika ingin mengimpor seluruh sheet tanggal lintas bulan dalam workbook.</span>
+                            </span>
+                        </label>
+                    </div>
+
+                    @if ($absReport)
+                        <div class="rounded-xl border {{ $isPreviewMode ? 'border-blue-200 bg-blue-50/40' : 'border-emerald-200 bg-emerald-50/60' }} p-4 space-y-3 text-xs">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <p class="font-semibold {{ $isPreviewMode ? 'text-blue-900' : 'text-emerald-900' }}">
+                                        @if ($isPreviewMode)
+                                            Pratinjau (Dry-Run — Belum Disimpan)
+                                        @else
+                                            Rekonsiliasi &amp; Impor Berhasil Disimpan
+                                        @endif
+                                    </p>
+                                    <p class="text-[11px] {{ $isPreviewMode ? 'text-blue-700' : 'text-emerald-800' }}">
+                                        {{ count($absReport['processed_sheets']) }} sheet tanggal diproses
+                                        @if ($absReport['date_from'] && $absReport['date_to'])
+                                            (<span class="font-mono">{{ $absReport['date_from'] }}</span> s/d <span class="font-mono">{{ $absReport['date_to'] }}</span>)
+                                        @endif
+                                        · {{ number_format($absReport['matched_employees']) }} karyawan cocok
+                                    </p>
+                                </div>
+                                <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold font-mono {{ $isPreviewMode ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800' }}">
+                                    {{ number_format($absReport['records_to_write']) }} baris {{ $isPreviewMode ? 'siap disimpan' : 'tersimpan' }}
+                                </span>
+                            </div>
+
+                            <!-- 4-Block Summary -->
+                            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                <div class="rounded-lg bg-white border border-slate-200/80 p-2.5">
+                                    <p class="text-[10px] uppercase tracking-wider text-slate-500">Alpa</p>
+                                    <p class="mt-0.5 text-base font-semibold font-mono tabular-nums text-red-700">{{ number_format($absReport['counts_by_block']['ALPA'] ?? 0) }}</p>
+                                </div>
+                                <div class="rounded-lg bg-white border border-slate-200/80 p-2.5">
+                                    <p class="text-[10px] uppercase tracking-wider text-slate-500">Sakit</p>
+                                    <p class="mt-0.5 text-base font-semibold font-mono tabular-nums text-blue-700">{{ number_format($absReport['counts_by_block']['SAKIT'] ?? 0) }}</p>
+                                </div>
+                                <div class="rounded-lg bg-white border border-slate-200/80 p-2.5">
+                                    <p class="text-[10px] uppercase tracking-wider text-slate-500">Cuti &amp; Izin</p>
+                                    <p class="mt-0.5 text-base font-semibold font-mono tabular-nums text-emerald-700">{{ number_format($absReport['counts_by_block']['CUTI_IZIN'] ?? 0) }}</p>
+                                </div>
+                                <div class="rounded-lg bg-white border border-slate-200/80 p-2.5">
+                                    <p class="text-[10px] uppercase tracking-wider text-slate-500">Rentang Cuti</p>
+                                    <p class="mt-0.5 text-base font-semibold font-mono tabular-nums text-slate-900">{{ number_format($absReport['leave_spans_count'] ?? 0) }}</p>
+                                </div>
+                            </div>
+
+                            <!-- Reconciliation Impact Breakdown -->
+                            <div class="rounded-lg bg-white border border-slate-200/80 p-3 grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-slate-700">
+                                <span>Dikoreksi Mangkir → Sakit/Cuti: <strong class="font-mono text-emerald-700">{{ number_format($absReport['reconciled_from_absent']) }}</strong></span>
+                                <span>Dikonfirmasi Alpa: <strong class="font-mono text-slate-900">{{ number_format($absReport['confirmed_absent']) }}</strong></span>
+                                <span>Dibuat Baru (Tanpa Scan): <strong class="font-mono text-blue-700">{{ number_format($absReport['created_new']) }}</strong> ({{ number_format($absReport['schedules_to_create']) }} jadwal baru)</span>
+                                <span>Diperbarui / Sama: <strong class="font-mono text-slate-700">{{ number_format($absReport['updated_existing']) }}</strong></span>
+                                @if (! $isPreviewMode && ! empty($absReport['leave_sync']))
+                                    <span class="sm:col-span-2 pt-1 border-t border-slate-100 text-slate-600">
+                                        Sinkronisasi Tab Cuti &amp; Sakit Resmi:
+                                        <strong class="font-mono text-emerald-700">{{ $absReport['leave_sync']['created'] }}</strong> baru ·
+                                        <strong class="font-mono text-blue-700">{{ $absReport['leave_sync']['updated'] }}</strong> diperbarui ·
+                                        <strong class="font-mono text-slate-700">{{ $absReport['leave_sync']['unchanged'] }}</strong> tetap sama
+                                    </span>
+                                @endif
+                            </div>
+
+                            @if (! empty($absReport['counts_by_leave_label']))
+                                <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                    <span class="text-slate-500">Rincian Cuti/Izin:</span>
+                                    @foreach ($absReport['counts_by_leave_label'] as $lbl => $cnt)
+                                        <span class="inline-flex items-center rounded-md bg-white border border-slate-200 px-2 py-0.5 text-slate-700">
+                                            {{ $lbl }}: <strong class="ml-1 font-mono">{{ $cnt }}</strong>
+                                        </span>
+                                    @endforeach
+                                </div>
+                            @endif
+
+                            <!-- Sheet & Parser Info -->
+                            <div class="text-[11px] text-slate-600 space-y-0.5">
+                                @if (! empty($absReport['out_of_period_sheets']))
+                                    <p>
+                                        Sheet di luar periode <span class="font-mono">{{ $absReport['filter_month'] }}</span> (tidak diimpor):
+                                        @foreach ($absReport['out_of_period_sheets'] as $oos)
+                                            <span class="font-mono font-medium">{{ $oos['sheet'] }}</span> ({{ $oos['rows'] }} baris){{ ! $loop->last ? ', ' : '' }}
+                                        @endforeach
+                                    </p>
+                                @endif
+                                @if (! empty($absReport['ignored_sheets']))
+                                    <p>Sheet non-tanggal diabaikan: <span class="font-mono">{{ implode(', ', $absReport['ignored_sheets']) }}</span></p>
+                                @endif
+                                @if (($absReport['merged_multiline_diagnoses'] ?? 0) > 0)
+                                    <p>{{ $absReport['merged_multiline_diagnoses'] }} baris lanjutan diagnosa <em>Sakit</em> digabung otomatis.</p>
+                                @endif
+                            </div>
+
+                            <!-- Fingerprint Conflicts Table (Rule A1: Preserved & Flagged) -->
+                            @if (($absReport['conflicts_count'] ?? 0) > 0)
+                                <div class="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2">
+                                    <div class="flex items-start gap-2">
+                                        <x-lucide-alert-triangle class="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                                        <div>
+                                            <p class="font-semibold text-amber-900">
+                                                {{ $absReport['conflicts_count'] }} Konflik dengan Bukti Scan Fingerprint (Scan Dipertahankan)
+                                            </p>
+                                            <p class="text-[11px] text-amber-800">
+                                                Karyawan di bawah tercatat Alpa/Sakit/Cuti di Excel tetapi memiliki scan masuk/pulang di mesin fingerprint. Status fingerprint tidak ditimpa — silakan verifikasi manual bila diperlukan.
+                                            </p>
+                                        </div>
+                                    </div>
+                                    <div class="overflow-x-auto max-h-44 rounded-md border border-amber-200 bg-white">
+                                        <table class="min-w-full divide-y divide-amber-100 text-[11px]">
+                                            <thead class="bg-amber-50/70 sticky top-0">
+                                                <tr>
+                                                    <th class="px-2.5 py-1.5 text-left font-semibold text-amber-900">Tanggal</th>
+                                                    <th class="px-2.5 py-1.5 text-left font-semibold text-amber-900">Karyawan</th>
+                                                    <th class="px-2.5 py-1.5 text-left font-semibold text-amber-900">Di Excel</th>
+                                                    <th class="px-2.5 py-1.5 text-left font-semibold text-amber-900">Bukti Fingerprint</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody class="divide-y divide-slate-100">
+                                                @foreach ($absReport['conflicts'] as $cf)
+                                                    <tr>
+                                                        <td class="px-2.5 py-1.5 font-mono whitespace-nowrap text-slate-700">{{ $cf['date'] }}</td>
+                                                        <td class="px-2.5 py-1.5">
+                                                            <span class="font-medium text-slate-900">{{ $cf['employee_name'] }}</span>
+                                                            <span class="block font-mono text-[10px] text-slate-500">{{ $cf['employee_code'] }} · {{ $cf['department'] }}</span>
+                                                        </td>
+                                                        <td class="px-2.5 py-1.5 text-slate-700 max-w-[180px] truncate" title="{{ $cf['excel_detail'] }}">{{ $cf['excel_detail'] }}</td>
+                                                        <td class="px-2.5 py-1.5 whitespace-nowrap">
+                                                            <span class="font-medium text-emerald-700">{{ $cf['db_status_label'] }}</span>
+                                                            <span class="block font-mono text-[10px] text-slate-500">
+                                                                {{ $cf['clock_in'] ?? '—' }} – {{ $cf['clock_out'] ?? '—' }}
+                                                            </span>
+                                                        </td>
+                                                    </tr>
+                                                @endforeach
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            @endif
+
+                            @if (! empty($absReport['warnings']))
+                                <div class="rounded-lg border border-amber-200 bg-amber-50/80 p-2.5 text-[11px] text-amber-900 space-y-0.5">
+                                    <p class="font-semibold">Peringatan Tambahan:</p>
+                                    @foreach (array_slice($absReport['warnings'], 0, 8) as $warn)
+                                        <p>• {{ $warn }}</p>
+                                    @endforeach
+                                </div>
+                            @endif
+                        </div>
+                    @endif
+                </div>
+
+                <div class="px-6 py-4 border-t border-slate-200 bg-slate-50/50 flex flex-wrap items-center justify-end gap-2">
+                    <button type="button" wire:click="$set('showAbsenceExcelModal', false)" class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                        Tutup
+                    </button>
+
+                    <button
+                        type="button"
+                        wire:click="previewAbsenceExcel"
+                        wire:loading.attr="disabled"
+                        wire:target="absence_excel_file,previewAbsenceExcel,runAbsenceExcelImport"
+                        class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+                    >
+                        <span wire:loading.remove wire:target="previewAbsenceExcel">Pratinjau (Dry-Run)</span>
+                        <span wire:loading wire:target="previewAbsenceExcel">Membaca Excel...</span>
+                    </button>
+
+                    @if ($absencePreview !== null && ($absencePreview['records_to_write'] ?? 0) > 0)
+                        <button
+                            type="button"
+                            wire:click="runAbsenceExcelImport"
+                            wire:loading.attr="disabled"
+                            wire:target="absence_excel_file,previewAbsenceExcel,runAbsenceExcelImport"
+                            class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 cursor-pointer disabled:opacity-50"
+                        >
+                            <span wire:loading.remove wire:target="runAbsenceExcelImport">Konfirmasi &amp; Simpan Impor</span>
+                            <span wire:loading wire:target="runAbsenceExcelImport">Menyimpan Rekonsiliasi...</span>
+                        </button>
+                    @endif
+                </div>
             </div>
         </div>
     @endif
