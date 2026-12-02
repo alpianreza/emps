@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Production;
 
+use App\Livewire\Concerns\HasEmployeePicker;
 use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Models\Employee;
 use App\Modules\Organization\Models\Department;
@@ -24,6 +25,7 @@ use Livewire\WithPagination;
 
 class ProductionAssessmentCenter extends Component
 {
+    use HasEmployeePicker;
     use WithPagination;
 
     public string $activeTab = 'scores';
@@ -155,6 +157,7 @@ class ProductionAssessmentCenter extends Component
         abort_unless(Auth::user()?->can('production.manage'), 403);
         $this->resetValidation();
         $this->reset(['out_employee_id', 'out_order_id', 'out_operation_id', 'out_actual_output', 'out_notes']);
+        $this->resetEmployeePicker();
         $this->out_date = Carbon::parse($this->selectedMonth.'-15')->toDateString();
         $this->out_rework_qty = '0';
         $this->out_working_minutes = '480';
@@ -166,6 +169,7 @@ class ProductionAssessmentCenter extends Component
     public function saveOutput(ProductionService $prodService): void
     {
         abort_unless(Auth::user()?->can('production.manage'), 403);
+        $this->resolveEmployeeFromPickerQuery('out_employee_id');
 
         $validated = $this->validate([
             'out_employee_id' => ['required', 'exists:employees,id'],
@@ -291,6 +295,7 @@ class ProductionAssessmentCenter extends Component
         abort_unless(Auth::user()?->can('production.manage'), 403);
         $this->resetValidation();
         $this->reset(['dwn_employee_id', 'dwn_section_id', 'dwn_order_id', 'dwn_reason']);
+        $this->resetEmployeePicker();
         $this->dwn_date = Carbon::parse($this->selectedMonth.'-15')->toDateString();
         $this->dwn_minutes = '30';
         $this->dwn_category = DowntimeCategory::MACHINE_BREAKDOWN->value;
@@ -300,6 +305,7 @@ class ProductionAssessmentCenter extends Component
     public function saveDowntime(ProductionService $prodService): void
     {
         abort_unless(Auth::user()?->can('production.manage'), 403);
+        $this->resolveEmployeeFromPickerQuery('dwn_employee_id');
 
         $validated = $this->validate([
             'dwn_employee_id' => ['nullable', 'exists:employees,id'],
@@ -418,9 +424,11 @@ class ProductionAssessmentCenter extends Component
         }
 
         $anyModalOpen = $this->showOutputModal || $this->showDowntimeModal;
-        $prodEmployees = $anyModalOpen
-            ? (clone $baseEmpQuery)->orderBy('full_name')->limit(300)->get(['id', 'employee_code', 'full_name', 'department_id', 'section_id'])
-            : collect();
+        $pickerSelectedId = $this->showOutputModal
+            ? $this->out_employee_id
+            : ($this->showDowntimeModal ? $this->dwn_employee_id : '');
+        $pickerSuggestions = $this->searchEmployeesForPicker($anyModalOpen, $pickerSelectedId, $prodDeptIds);
+        $pickerSelectedLabel = $this->resolvePickerDisplayLabel($pickerSelectedId);
 
         $nonOpDowntimeTotal = (int) DowntimeRecord::query()
             ->whereDate('record_date', '>=', $periodStart->toDateString())
@@ -480,7 +488,8 @@ class ProductionAssessmentCenter extends Component
             'operations' => $operations,
             'downtimeLogs' => $downtimeLogs,
             'prodSections' => $prodSections,
-            'prodEmployees' => $prodEmployees,
+            'pickerSuggestions' => $pickerSuggestions,
+            'pickerSelectedLabel' => $pickerSelectedLabel,
             'difficultyLevels' => OperationDifficulty::cases(),
             'downtimeCategories' => DowntimeCategory::cases(),
         ])->layout('layouts.app', [

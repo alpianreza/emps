@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Hrd;
 
+use App\Livewire\Concerns\HasEmployeePicker;
 use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Models\Employee;
 use App\Modules\Hrd\Enums\AttendanceStatus;
@@ -27,6 +28,7 @@ use Livewire\WithPagination;
 
 class HrdAssessmentCenter extends Component
 {
+    use HasEmployeePicker;
     use WithFileUploads;
     use WithPagination;
 
@@ -231,6 +233,7 @@ class HrdAssessmentCenter extends Component
     {
         abort_unless(Auth::user()?->can('hrd.manage'), 403);
         $this->resetValidation();
+        $this->resetEmployeePicker();
         $this->att_employee_id = '';
         $this->att_date = Carbon::parse($this->selectedMonth.'-01')->toDateString();
         $this->att_clock_in = '07:25';
@@ -243,6 +246,7 @@ class HrdAssessmentCenter extends Component
     public function saveAttendance(HrdService $hrdService): void
     {
         abort_unless(Auth::user()?->can('hrd.manage'), 403);
+        $this->resolveEmployeeFromPickerQuery('att_employee_id');
 
         $validated = $this->validate([
             'att_employee_id' => ['required', 'exists:employees,id'],
@@ -311,6 +315,7 @@ class HrdAssessmentCenter extends Component
         abort_unless(Auth::user()?->can('hrd.manage'), 403);
         $this->resetValidation();
         $this->reset(['leave_employee_id', 'leave_reason', 'leave_document']);
+        $this->resetEmployeePicker();
         $this->leave_type = LeaveType::ANNUAL->value;
         $this->leave_start_date = now()->toDateString();
         $this->leave_end_date = now()->toDateString();
@@ -321,6 +326,7 @@ class HrdAssessmentCenter extends Component
     public function saveLeave(HrdService $hrdService): void
     {
         abort_unless(Auth::user()?->can('hrd.manage'), 403);
+        $this->resolveEmployeeFromPickerQuery('leave_employee_id');
 
         $validated = $this->validate([
             'leave_employee_id' => ['required', 'exists:employees,id'],
@@ -370,6 +376,7 @@ class HrdAssessmentCenter extends Component
         abort_unless(Auth::user()?->can('hrd.manage'), 403);
         $this->resetValidation();
         $this->reset(['disc_employee_id', 'disc_letter_number', 'disc_violation_category', 'disc_description', 'disc_document']);
+        $this->resetEmployeePicker();
         $this->disc_letter_type = DisciplinaryLetterType::SP1->value;
         $this->disc_issued_date = now()->toDateString();
         $this->disc_valid_until = now()->addMonths(6)->toDateString();
@@ -379,6 +386,7 @@ class HrdAssessmentCenter extends Component
     public function saveDisciplinary(HrdService $hrdService): void
     {
         abort_unless(Auth::user()?->can('hrd.manage'), 403);
+        $this->resolveEmployeeFromPickerQuery('disc_employee_id');
 
         $validated = $this->validate([
             'disc_employee_id' => ['required', 'exists:employees,id'],
@@ -442,11 +450,12 @@ class HrdAssessmentCenter extends Component
     {
         abort_unless(Auth::user()?->can('hrd.manage'), 403);
         $this->resetValidation();
+        $this->resetEmployeePicker();
         $this->editingTrainingId = $id;
 
         if ($id) {
             $trn = TrainingRecord::query()->findOrFail($id);
-            $this->trn_employee_id = (string) $trn->employee_id;
+            $this->pickEmployee('trn_employee_id', (int) $trn->employee_id);
             $this->trn_code = $trn->training_code;
             $this->trn_name = $trn->training_name;
             $this->trn_category = $trn->category->value;
@@ -470,6 +479,7 @@ class HrdAssessmentCenter extends Component
     public function saveTraining(HrdService $hrdService): void
     {
         abort_unless(Auth::user()?->can('hrd.manage'), 403);
+        $this->resolveEmployeeFromPickerQuery('trn_employee_id');
 
         $validated = $this->validate([
             'trn_employee_id' => ['required', 'exists:employees,id'],
@@ -658,6 +668,15 @@ class HrdAssessmentCenter extends Component
             ->count();
 
         $anyModalOpen = $this->showAttendanceModal || $this->showLeaveModal || $this->showDisciplinaryModal || $this->showTrainingModal;
+        $pickerSelectedId = match (true) {
+            $this->showAttendanceModal => $this->att_employee_id,
+            $this->showLeaveModal => $this->leave_employee_id,
+            $this->showDisciplinaryModal => $this->disc_employee_id,
+            $this->showTrainingModal => $this->trn_employee_id,
+            default => '',
+        };
+        $pickerSuggestions = $this->searchEmployeesForPicker($anyModalOpen, $pickerSelectedId);
+        $pickerSelectedLabel = $this->resolvePickerDisplayLabel($pickerSelectedId);
 
         return view('livewire.hrd.hrd-assessment-center', [
             'periodLabel' => $periodStart->translatedFormat('F Y'),
@@ -674,9 +693,8 @@ class HrdAssessmentCenter extends Component
             'disciplinaryRecords' => $disciplinaryRecords,
             'trainingRecords' => $trainingRecords,
             'departments' => Department::query()->where('is_active', true)->orderBy('name')->get(),
-            'allActiveEmployees' => $anyModalOpen
-                ? Employee::query()->whereIn('employment_status', $activeStatuses)->orderBy('full_name')->limit(300)->get(['id', 'employee_code', 'full_name'])
-                : collect(),
+            'pickerSuggestions' => $pickerSuggestions,
+            'pickerSelectedLabel' => $pickerSelectedLabel,
             'attendanceStatuses' => AttendanceStatus::cases(),
             'leaveTypes' => LeaveType::cases(),
             'letterTypes' => DisciplinaryLetterType::cases(),

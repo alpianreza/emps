@@ -142,17 +142,16 @@
                 </div>
 
                 <form wire:submit="submitCorrection" class="p-6 space-y-4 max-h-[78vh] overflow-y-auto">
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div>
-                            <label class="block text-xs font-medium text-slate-700 mb-1">Karyawan *</label>
-                            <select wire:model.live="employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" @disabled(! auth()->user()?->can('corrections.view-any'))>
-                                <option value="">-- Pilih Karyawan --</option>
-                                @foreach ($employees as $emp)
-                                    <option value="{{ $emp->id }}">{{ $emp->employee_code }} — {{ $emp->full_name }}</option>
-                                @endforeach
-                            </select>
-                            @error('employee_id') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
-                        </div>
+                    <div class="space-y-4">
+                        <x-employee-searchable-picker
+                            field="employee_id"
+                            label="Karyawan"
+                            :disabled="! auth()->user()?->can('corrections.view-any')"
+                            :selected-id="$employee_id"
+                            :selected-label="$pickerSelectedLabel"
+                            :suggestions="$pickerSuggestions"
+                            :query="$employeePickerQuery"
+                        />
                         <div>
                             <label class="block text-xs font-medium text-slate-700 mb-1">Periode Penilaian (Untuk Rekalkulasi)</label>
                             <select wire:model="assessment_period_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">

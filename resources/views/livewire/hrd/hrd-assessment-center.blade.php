@@ -673,16 +673,14 @@
                     <button type="button" wire:click="$set('showAttendanceModal', false)" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"><x-lucide-x class="w-4 h-4" /></button>
                 </div>
                 <form wire:submit="saveAttendance" class="p-6 space-y-4">
-                    <div>
-                        <label class="block text-xs font-medium text-slate-700 mb-1">Karyawan *</label>
-                        <select wire:model="att_employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                            <option value="">-- Pilih Karyawan --</option>
-                            @foreach ($allActiveEmployees as $e)
-                                <option value="{{ $e->id }}">{{ $e->full_name }} ({{ $e->employee_code }})</option>
-                            @endforeach
-                        </select>
-                        @error('att_employee_id') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
-                    </div>
+                    <x-employee-searchable-picker
+                        field="att_employee_id"
+                        label="Karyawan"
+                        :selected-id="$att_employee_id"
+                        :selected-label="$pickerSelectedLabel"
+                        :suggestions="$pickerSuggestions"
+                        :query="$employeePickerQuery"
+                    />
                     <div class="grid grid-cols-2 gap-4">
                         <div>
                             <label class="block text-xs font-medium text-slate-700 mb-1">Tanggal *</label>
@@ -729,16 +727,14 @@
                     <button type="button" wire:click="$set('showLeaveModal', false)" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"><x-lucide-x class="w-4 h-4" /></button>
                 </div>
                 <form wire:submit="saveLeave" class="p-6 space-y-4">
-                    <div>
-                        <label class="block text-xs font-medium text-slate-700 mb-1">Karyawan *</label>
-                        <select wire:model="leave_employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                            <option value="">-- Pilih Karyawan --</option>
-                            @foreach ($allActiveEmployees as $e)
-                                <option value="{{ $e->id }}">{{ $e->full_name }} ({{ $e->employee_code }})</option>
-                            @endforeach
-                        </select>
-                        @error('leave_employee_id') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
-                    </div>
+                    <x-employee-searchable-picker
+                        field="leave_employee_id"
+                        label="Karyawan"
+                        :selected-id="$leave_employee_id"
+                        :selected-label="$pickerSelectedLabel"
+                        :suggestions="$pickerSuggestions"
+                        :query="$employeePickerQuery"
+                    />
                     <div>
                         <label class="block text-xs font-medium text-slate-700 mb-1">Jenis Cuti / Izin *</label>
                         <select wire:model="leave_type" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
@@ -789,16 +785,14 @@
                     <button type="button" wire:click="$set('showDisciplinaryModal', false)" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"><x-lucide-x class="w-4 h-4" /></button>
                 </div>
                 <form wire:submit="saveDisciplinary" class="p-6 space-y-4">
-                    <div>
-                        <label class="block text-xs font-medium text-slate-700 mb-1">Karyawan *</label>
-                        <select wire:model="disc_employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                            <option value="">-- Pilih Karyawan --</option>
-                            @foreach ($allActiveEmployees as $e)
-                                <option value="{{ $e->id }}">{{ $e->full_name }} ({{ $e->employee_code }})</option>
-                            @endforeach
-                        </select>
-                        @error('disc_employee_id') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
-                    </div>
+                    <x-employee-searchable-picker
+                        field="disc_employee_id"
+                        label="Karyawan"
+                        :selected-id="$disc_employee_id"
+                        :selected-label="$pickerSelectedLabel"
+                        :suggestions="$pickerSuggestions"
+                        :query="$employeePickerQuery"
+                    />
                     <div class="grid grid-cols-2 gap-4">
                         <div>
                             <label class="block text-xs font-medium text-slate-700 mb-1">Jenis Surat *</label>
@@ -878,16 +872,15 @@
                     <button type="button" wire:click="$set('showTrainingModal', false)" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"><x-lucide-x class="w-4 h-4" /></button>
                 </div>
                 <form wire:submit="saveTraining" class="p-6 space-y-4">
-                    <div>
-                        <label class="block text-xs font-medium text-slate-700 mb-1">Karyawan *</label>
-                        <select wire:model="trn_employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" @disabled((bool) $editingTrainingId)>
-                            <option value="">-- Pilih Karyawan --</option>
-                            @foreach ($allActiveEmployees as $e)
-                                <option value="{{ $e->id }}">{{ $e->full_name }} ({{ $e->employee_code }})</option>
-                            @endforeach
-                        </select>
-                        @error('trn_employee_id') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
-                    </div>
+                    <x-employee-searchable-picker
+                        field="trn_employee_id"
+                        label="Karyawan"
+                        :disabled="(bool) $editingTrainingId"
+                        :selected-id="$trn_employee_id"
+                        :selected-label="$pickerSelectedLabel"
+                        :suggestions="$pickerSuggestions"
+                        :query="$employeePickerQuery"
+                    />
                     <div class="grid grid-cols-3 gap-4">
                         <div>
                             <label class="block text-xs font-medium text-slate-700 mb-1">Kode *</label>

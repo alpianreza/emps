@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Ie;
 
+use App\Livewire\Concerns\HasEmployeePicker;
 use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Models\Employee;
 use App\Modules\Ie\Enums\SkillLevel;
@@ -27,6 +28,7 @@ use Livewire\WithPagination;
 
 class IeAssessmentCenter extends Component
 {
+    use HasEmployeePicker;
     use WithFileUploads;
     use WithPagination;
 
@@ -165,7 +167,11 @@ class IeAssessmentCenter extends Component
         abort_unless(Auth::user()?->can('ie.manage'), 403);
         $this->resetValidation();
         $this->reset(['asm_skill_category_id', 'asm_evidence_notes', 'asm_evidence_file', 'asm_notes']);
-        $this->asm_employee_id = $preselectEmployeeId ? (string) $preselectEmployeeId : '';
+        $this->resetEmployeePicker();
+        $this->asm_employee_id = '';
+        if ($preselectEmployeeId) {
+            $this->pickEmployee('asm_employee_id', $preselectEmployeeId);
+        }
         $this->asm_new_level = '3';
         $this->asm_date = Carbon::parse($this->selectedMonth.'-15')->toDateString();
         $this->asm_auto_verify = (bool) Auth::user()?->can('ie.verify');
@@ -175,6 +181,7 @@ class IeAssessmentCenter extends Component
     public function saveAssessment(IeService $ieService): void
     {
         abort_unless(Auth::user()?->can('ie.manage'), 403);
+        $this->resolveEmployeeFromPickerQuery('asm_employee_id');
 
         $validated = $this->validate([
             'asm_employee_id' => ['required', 'exists:employees,id'],
@@ -272,6 +279,7 @@ class IeAssessmentCenter extends Component
         abort_unless(Auth::user()?->can('ie.manage'), 403);
         $this->resetValidation();
         $this->reset(['eff_employee_id', 'eff_earned_minutes', 'eff_notes']);
+        $this->resetEmployeePicker();
         $this->eff_period_date = Carbon::parse($this->selectedMonth.'-20')->toDateString();
         $this->eff_available_minutes = '480';
         $this->eff_source_reference = 'ie_time_study';
@@ -281,6 +289,7 @@ class IeAssessmentCenter extends Component
     public function saveEfficiency(IeService $ieService): void
     {
         abort_unless(Auth::user()?->can('ie.manage'), 403);
+        $this->resolveEmployeeFromPickerQuery('eff_employee_id');
 
         $validated = $this->validate([
             'eff_employee_id' => ['required', 'exists:employees,id'],
@@ -479,9 +488,12 @@ class IeAssessmentCenter extends Component
         }
 
         $anyModalOpen = $this->showAssessmentModal || $this->showEfficiencyModal;
-        $prodEmployees = $anyModalOpen
-            ? (clone $baseEmpQuery)->orderBy('full_name')->limit(300)->get(['id', 'employee_code', 'full_name', 'department_id', 'section_id'])
-            : ($employeesPaginator ? collect($employeesPaginator->items()) : collect());
+        $pickerSelectedId = $this->showAssessmentModal
+            ? $this->asm_employee_id
+            : ($this->showEfficiencyModal ? $this->eff_employee_id : '');
+        $pickerSuggestions = $this->searchEmployeesForPicker($anyModalOpen, $pickerSelectedId, $prodDeptIds);
+        $pickerSelectedLabel = $this->resolvePickerDisplayLabel($pickerSelectedId);
+        $prodEmployees = $employeesPaginator ? collect($employeesPaginator->items()) : collect();
         $pendingVerifications = SkillAssessment::query()
             ->where('verification_status', VerificationStatus::PENDING->value)
             ->count();
@@ -557,6 +569,8 @@ class IeAssessmentCenter extends Component
             'smvStandards' => $smvStandards,
             'prodSections' => $prodSections,
             'prodEmployees' => $prodEmployees,
+            'pickerSuggestions' => $pickerSuggestions,
+            'pickerSelectedLabel' => $pickerSelectedLabel,
             'skillCategories' => SkillCategory::query()->with('section')->where('is_active', true)->orderBy('skill_type')->orderBy('code')->get(),
             'operations' => ProductionOperation::query()->with('section')->where('is_active', true)->orderBy('operation_code')->get(),
             'skillLevels' => SkillLevel::cases(),

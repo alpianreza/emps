@@ -498,14 +498,14 @@
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div class="sm:col-span-2">
-                            <label class="block text-xs font-medium text-slate-700 mb-1">Operator / Karyawan *</label>
-                            <select wire:model="asm_employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                                <option value="">-- Pilih Karyawan --</option>
-                                @foreach ($prodEmployees as $e)
-                                    <option value="{{ $e->id }}">{{ $e->full_name }} ({{ $e->employee_code }} — {{ $e->department?->name ?? $e->section?->name ?? 'Produksi' }})</option>
-                                @endforeach
-                            </select>
-                            @error('asm_employee_id') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                            <x-employee-searchable-picker
+                                field="asm_employee_id"
+                                label="Operator / Karyawan"
+                                :selected-id="$asm_employee_id"
+                                :selected-label="$pickerSelectedLabel"
+                                :suggestions="$pickerSuggestions"
+                                :query="$employeePickerQuery"
+                            />
                         </div>
                         <div class="sm:col-span-2">
                             <label class="block text-xs font-medium text-slate-700 mb-1">Kompetensi / Skill *</label>
@@ -599,16 +599,14 @@
                     <button type="button" wire:click="$set('showEfficiencyModal', false)" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"><x-lucide-x class="w-4 h-4" /></button>
                 </div>
                 <form wire:submit="saveEfficiency" class="p-6 space-y-4">
-                    <div>
-                        <label class="block text-xs font-medium text-slate-700 mb-1">Operator *</label>
-                        <select wire:model="eff_employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                            <option value="">-- Pilih Operator --</option>
-                            @foreach ($prodEmployees as $e)
-                                <option value="{{ $e->id }}">{{ $e->full_name }} ({{ $e->employee_code }})</option>
-                            @endforeach
-                        </select>
-                        @error('eff_employee_id') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
-                    </div>
+                    <x-employee-searchable-picker
+                        field="eff_employee_id"
+                        label="Operator"
+                        :selected-id="$eff_employee_id"
+                        :selected-label="$pickerSelectedLabel"
+                        :suggestions="$pickerSuggestions"
+                        :query="$employeePickerQuery"
+                    />
                     <div class="grid grid-cols-2 gap-4">
                         <div>
                             <label class="block text-xs font-medium text-slate-700 mb-1">Tanggal *</label>

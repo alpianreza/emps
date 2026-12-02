@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Hse;
 
+use App\Livewire\Concerns\HasEmployeePicker;
 use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Models\Employee;
 use App\Modules\Hse\Enums\AttributionScope;
@@ -26,6 +27,7 @@ use Livewire\WithPagination;
 
 class HseAssessmentCenter extends Component
 {
+    use HasEmployeePicker;
     use WithFileUploads;
     use WithPagination;
 
@@ -169,6 +171,7 @@ class HseAssessmentCenter extends Component
         $this->reset([
             'insp_employee_id', 'insp_findings', 'insp_corrective_action', 'insp_evidence_file',
         ]);
+        $this->resetEmployeePicker();
         $this->insp_scope = AttributionScope::INDIVIDUAL->value;
         $this->insp_date = Carbon::parse($this->selectedMonth.'-15')->toDateString();
         $this->insp_location_id = (string) (WorkLocation::query()->where('code', 'PLANT-01')->value('id') ?? WorkLocation::query()->where('is_active', true)->value('id') ?? '');
@@ -195,6 +198,7 @@ class HseAssessmentCenter extends Component
         ];
 
         if ($this->insp_scope === AttributionScope::INDIVIDUAL->value) {
+            $this->resolveEmployeeFromPickerQuery('insp_employee_id');
             $rules['insp_employee_id'] = ['required', 'exists:employees,id'];
         } else {
             $rules['insp_location_id'] = ['required', 'exists:work_locations,id'];
@@ -243,6 +247,7 @@ class HseAssessmentCenter extends Component
         abort_unless(Auth::user()?->can('hse.manage'), 403);
         $this->resetValidation();
         $this->reset(['vio_employee_id', 'vio_description', 'vio_corrective_action', 'vio_evidence_file']);
+        $this->resetEmployeePicker();
         $this->vio_date = Carbon::parse($this->selectedMonth.'-15')->toDateString();
         $this->vio_type = ViolationType::PPE->value;
         $this->vio_severity = ViolationSeverity::MINOR->value;
@@ -253,6 +258,7 @@ class HseAssessmentCenter extends Component
     public function saveViolation(HseService $hseService): void
     {
         abort_unless(Auth::user()?->can('hse.manage'), 403);
+        $this->resolveEmployeeFromPickerQuery('vio_employee_id');
 
         $validated = $this->validate([
             'vio_employee_id' => ['required', 'exists:employees,id'],
@@ -393,10 +399,13 @@ class HseAssessmentCenter extends Component
             }
         }
 
-        $anyModalOpen = $this->showInspectionModal || $this->showViolationModal;
-        $prodEmployees = $anyModalOpen
-            ? (clone $baseEmpQuery)->orderBy('full_name')->limit(300)->get(['id', 'employee_code', 'full_name', 'department_id', 'section_id'])
-            : collect();
+        $pickerOpen = ($this->showInspectionModal && $this->insp_scope === AttributionScope::INDIVIDUAL->value)
+            || $this->showViolationModal;
+        $pickerSelectedId = $this->showInspectionModal
+            ? $this->insp_employee_id
+            : ($this->showViolationModal ? $this->vio_employee_id : '');
+        $pickerSuggestions = $this->searchEmployeesForPicker($pickerOpen, $pickerSelectedId);
+        $pickerSelectedLabel = $this->resolvePickerDisplayLabel($pickerSelectedId);
 
         $verifiedViolationsCount = SafetyViolation::query()
             ->where('status', ViolationStatus::VERIFIED->value)
@@ -462,7 +471,8 @@ class HseAssessmentCenter extends Component
             'inspections' => $inspections,
             'violations' => $violations,
             'prodSections' => $prodSections,
-            'prodEmployees' => $prodEmployees,
+            'pickerSuggestions' => $pickerSuggestions,
+            'pickerSelectedLabel' => $pickerSelectedLabel,
             'departments' => Department::query()->where('is_active', true)->orderBy('name')->get(),
             'workLocations' => WorkLocation::query()->where('is_active', true)->orderBy('name')->get(),
             'checklistDefs' => HseService::STANDARD_CHECKLIST,

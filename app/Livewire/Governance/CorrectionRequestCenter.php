@@ -2,8 +2,7 @@
 
 namespace App\Livewire\Governance;
 
-use App\Modules\Employee\Enums\EmploymentStatus;
-use App\Modules\Employee\Models\Employee;
+use App\Livewire\Concerns\HasEmployeePicker;
 use App\Modules\Governance\Enums\CorrectionStatus;
 use App\Modules\Governance\Models\CorrectionRequest;
 use App\Modules\Governance\Services\CorrectionRequestService;
@@ -19,6 +18,7 @@ use Livewire\WithFileUploads;
 
 class CorrectionRequestCenter extends Component
 {
+    use HasEmployeePicker;
     use WithFileUploads;
 
     public string $statusFilter = '';
@@ -81,20 +81,27 @@ class CorrectionRequestCenter extends Component
         $this->target_record_id = '';
     }
 
+    protected function onEmployeePicked(string $field, int $employeeId): void
+    {
+        if ($field === 'employee_id') {
+            $this->target_record_id = '';
+        }
+    }
+
     public function openSubmitModal(): void
     {
         abort_unless(Auth::user()?->can('corrections.submit'), 403);
         $this->resetValidation();
         $this->reset(['target_record_id', 'proposed_value', 'reason', 'evidence_file']);
+        $this->resetEmployeePicker();
         $this->target_table = 'attendance_records';
         $this->proposed_field = 'late_minutes';
 
         $user = Auth::user();
         if ($user && ! $user->can('corrections.view-any') && $user->employee_id) {
-            $this->employee_id = (string) $user->employee_id;
-        } elseif ($this->employee_id === '') {
-            $firstEmp = Employee::query()->whereIn('employment_status', [EmploymentStatus::ACTIVE->value, EmploymentStatus::PROBATION->value])->orderBy('employee_code')->first();
-            $this->employee_id = $firstEmp ? (string) $firstEmp->id : '';
+            $this->pickEmployee('employee_id', (int) $user->employee_id);
+        } else {
+            $this->employee_id = '';
         }
 
         $this->showSubmitModal = true;
@@ -107,6 +114,8 @@ class CorrectionRequestCenter extends Component
 
         if (! $user->can('corrections.view-any') && $user->employee_id) {
             $this->employee_id = (string) $user->employee_id;
+        } else {
+            $this->resolveEmployeeFromPickerQuery('employee_id');
         }
 
         $validated = $this->validate([
@@ -218,11 +227,11 @@ class CorrectionRequestCenter extends Component
             ? CorrectionRequest::query()->with(['employee', 'requester', 'period', 'approvalSteps.approver', 'evidenceAttachments'])->find($this->reviewingId)
             : null;
 
-        $employees = $this->showSubmitModal
-            ? ($canViewAny
-                ? Employee::query()->whereIn('employment_status', [EmploymentStatus::ACTIVE->value, EmploymentStatus::PROBATION->value])->orderBy('full_name')->limit(200)->get(['id', 'employee_code', 'full_name'])
-                : Employee::query()->where('id', $user?->employee_id)->get(['id', 'employee_code', 'full_name']))
-            : collect();
+        $pickerSuggestions = $this->searchEmployeesForPicker(
+            $this->showSubmitModal && $canViewAny,
+            $this->employee_id
+        );
+        $pickerSelectedLabel = $this->resolvePickerDisplayLabel($this->employee_id);
 
         $periods = AssessmentPeriod::query()->orderByDesc('end_date')->get();
 
@@ -234,7 +243,8 @@ class CorrectionRequestCenter extends Component
             'requests' => $requests,
             'stats' => $stats,
             'reviewingCorrection' => $reviewingCorrection,
-            'employees' => $employees,
+            'pickerSuggestions' => $pickerSuggestions,
+            'pickerSelectedLabel' => $pickerSelectedLabel,
             'periods' => $periods,
             'sourceRecords' => $sourceRecords,
             'allowedFields' => CorrectionRequestService::ALLOWED_TARGET_FIELDS[$this->target_table] ?? [],

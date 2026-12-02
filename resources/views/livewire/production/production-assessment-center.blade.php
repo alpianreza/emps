@@ -389,16 +389,14 @@
                     <button type="button" wire:click="$set('showOutputModal', false)" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"><x-lucide-x class="w-4 h-4" /></button>
                 </div>
                 <form wire:submit="saveOutput" class="p-6 space-y-4">
-                    <div>
-                        <label class="block text-xs font-medium text-slate-700 mb-1">Karyawan / Operator *</label>
-                        <select wire:model="out_employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                            <option value="">-- Pilih Operator --</option>
-                            @foreach ($prodEmployees as $e)
-                                <option value="{{ $e->id }}">{{ $e->full_name }} ({{ $e->employee_code }} — {{ $e->department?->name ?? $e->section?->name ?? 'Produksi' }})</option>
-                            @endforeach
-                        </select>
-                        @error('out_employee_id') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
-                    </div>
+                    <x-employee-searchable-picker
+                        field="out_employee_id"
+                        label="Karyawan / Operator"
+                        :selected-id="$out_employee_id"
+                        :selected-label="$pickerSelectedLabel"
+                        :suggestions="$pickerSuggestions"
+                        :query="$employeePickerQuery"
+                    />
                     <div class="grid grid-cols-2 gap-4">
                         <div>
                             <label class="block text-xs font-medium text-slate-700 mb-1">Production Order *</label>
@@ -468,16 +466,19 @@
                 </div>
                 <form wire:submit="saveDowntime" class="p-6 space-y-4">
                     <div class="grid grid-cols-2 gap-4">
-                        <div>
-                            <label class="block text-xs font-medium text-slate-700 mb-1">Operator (Opsional)</label>
-                            <select wire:model="dwn_employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                                <option value="">-- Seluruh Bagian --</option>
-                                @foreach ($prodEmployees as $e)
-                                    <option value="{{ $e->id }}">{{ $e->full_name }} ({{ $e->employee_code }})</option>
-                                @endforeach
-                            </select>
+                        <div class="col-span-2">
+                            <x-employee-searchable-picker
+                                field="dwn_employee_id"
+                                label="Operator (Opsional)"
+                                :required="false"
+                                :selected-id="$dwn_employee_id"
+                                :selected-label="$pickerSelectedLabel"
+                                :suggestions="$pickerSuggestions"
+                                :query="$employeePickerQuery"
+                                optional-hint="Opsional — kosongkan jika downtime berlaku untuk seluruh bagian/lini."
+                            />
                         </div>
-                        <div>
+                        <div class="col-span-2">
                             <label class="block text-xs font-medium text-slate-700 mb-1">Bagian</label>
                             <select wire:model="dwn_section_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
                                 <option value="">-- Pilih Bagian --</option>

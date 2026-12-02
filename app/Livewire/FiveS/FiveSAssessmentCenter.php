@@ -2,6 +2,7 @@
 
 namespace App\Livewire\FiveS;
 
+use App\Livewire\Concerns\HasEmployeePicker;
 use App\Modules\Employee\Enums\EmploymentStatus;
 use App\Modules\Employee\Models\Employee;
 use App\Modules\FiveS\Enums\FindingStatus;
@@ -24,6 +25,7 @@ use Livewire\WithPagination;
 
 class FiveSAssessmentCenter extends Component
 {
+    use HasEmployeePicker;
     use WithFileUploads;
     use WithPagination;
 
@@ -151,6 +153,7 @@ class FiveSAssessmentCenter extends Component
             'aud_employee_id', 'aud_findings_summary', 'aud_finding_desc',
             'aud_finding_action', 'aud_finding_due', 'aud_evidence_file',
         ]);
+        $this->resetEmployeePicker();
         $this->aud_scope = AttributionScope::INDIVIDUAL->value;
         $this->aud_date = Carbon::parse($this->selectedMonth.'-15')->toDateString();
         $this->aud_location_id = (string) (WorkLocation::query()->where('code', 'PLANT-01')->value('id') ?? WorkLocation::query()->where('is_active', true)->value('id') ?? '');
@@ -176,6 +179,7 @@ class FiveSAssessmentCenter extends Component
         ];
 
         if ($this->aud_scope === AttributionScope::INDIVIDUAL->value) {
+            $this->resolveEmployeeFromPickerQuery('aud_employee_id');
             $rules['aud_employee_id'] = ['required', 'exists:employees,id'];
         } else {
             $rules['aud_location_id'] = ['required', 'exists:work_locations,id'];
@@ -332,9 +336,9 @@ class FiveSAssessmentCenter extends Component
             }
         }
 
-        $prodEmployees = $this->showAuditModal
-            ? (clone $baseEmpQuery)->orderBy('full_name')->limit(300)->get(['id', 'employee_code', 'full_name', 'department_id', 'section_id'])
-            : collect();
+        $pickerOpen = $this->showAuditModal && $this->aud_scope === AttributionScope::INDIVIDUAL->value;
+        $pickerSuggestions = $this->searchEmployeesForPicker($pickerOpen, $this->aud_employee_id);
+        $pickerSelectedLabel = $this->resolvePickerDisplayLabel($this->aud_employee_id);
 
         $openFindingsCount = AuditFinding::query()
             ->whereIn('status', [FindingStatus::OPEN->value, FindingStatus::IN_PROGRESS->value])
@@ -400,7 +404,8 @@ class FiveSAssessmentCenter extends Component
             'audits' => $audits,
             'findingsList' => $findingsList,
             'prodSections' => $prodSections,
-            'prodEmployees' => $prodEmployees,
+            'pickerSuggestions' => $pickerSuggestions,
+            'pickerSelectedLabel' => $pickerSelectedLabel,
             'departments' => Department::query()->where('is_active', true)->orderBy('name')->get(),
             'workLocations' => WorkLocation::query()->where('is_active', true)->orderBy('name')->get(),
             'pillars' => FiveSPillar::cases(),
