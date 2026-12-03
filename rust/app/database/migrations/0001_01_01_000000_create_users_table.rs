@@ -5,7 +5,14 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         .create("users", |table| {
             table.id();
             table.string("name");
-            table.string("email").unique();
+            table.string("email").nullable().unique();
+            table.string("username").nullable().unique();
+            table.big_integer("employee_id").nullable().index();
+            table.boolean("is_active").default(true);
+            table.boolean("must_change_password").default(false);
+            table.timestamp("last_login_at").nullable();
+            table.string("avatar_path").nullable();
+            table.timestamp("password_sent_at").nullable();
             table.timestamp("email_verified_at").nullable();
             table.string("password");
             table.remember_token();
