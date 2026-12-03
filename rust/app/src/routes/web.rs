@@ -1,8 +1,8 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
-use laravel::http::middleware::PreventRequestForgery;
+use laravel::http::middleware::{LimitUploads, PreventRequestForgery};
 use laravel::prelude::*;
 
-use crate::http::handlers::{auth, dashboard};
+use crate::http::handlers::{auth, dashboard, hrd};
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -13,6 +13,16 @@ pub fn routes(route: &mut Router) {
     route.middleware(Authenticate).group(|route| {
         route.get("/", async || Redirect::to("/dashboard"));
         route.get("/dashboard", dashboard::show);
+        route.get("/hrd", hrd::index);
+        route
+            .post("/hrd/import-fingerprint", hrd::import_fingerprint)
+            .middleware(LimitUploads::megabytes(25));
+        route
+            .post("/hrd/import-absence-excel/preview", hrd::preview_absence_excel)
+            .middleware(LimitUploads::megabytes(20));
+        route
+            .post("/hrd/import-absence-excel", hrd::import_absence_excel)
+            .middleware(LimitUploads::megabytes(20));
         route.post("/logout", auth::destroy);
     });
 

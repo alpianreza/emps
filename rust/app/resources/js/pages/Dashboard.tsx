@@ -1,4 +1,4 @@
-import { Form, Head, usePage } from '@inertiajs/react';
+import { Form, Head, Link, usePage } from '@inertiajs/react';
 
 interface SharedUser {
     id: number;
@@ -103,10 +103,31 @@ export default function Dashboard({ roles, permissionsCount, laravelVersion }: P
                                     Status Migrasi
                                 </p>
                                 <p className="mt-1.5 text-sm font-semibold text-emerald-900">
-                                    Wave 1A Aktif · Siap ke Impor Log &amp; HRD
+                                    Wave 1 Aktif · Auth, Impor Log &amp; Penilaian HRD
                                 </p>
                             </div>
                         </div>
+
+                        {(roles.includes('Super Admin') ||
+                            user?.permissions.includes('hrd.view')) && (
+                            <div className="mt-6 pt-5 border-t border-slate-200 flex items-center justify-between gap-4">
+                                <div>
+                                    <p className="text-sm font-semibold text-slate-900">
+                                        Modul Penilaian HRD (Data-Driven)
+                                    </p>
+                                    <p className="text-xs text-slate-500">
+                                        Skor 7-indikator otomatis, impor log mesin fingerprint CSV,
+                                        dan rekonsiliasi Dry-Run rekap absen harian (.xlsx).
+                                    </p>
+                                </div>
+                                <Link
+                                    href="/hrd"
+                                    className="shrink-0 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                                >
+                                    Buka Penilaian HRD →
+                                </Link>
+                            </div>
+                        )}
                     </div>
                 </main>
             </div>

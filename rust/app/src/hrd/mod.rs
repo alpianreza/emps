@@ -1,5 +1,6 @@
 pub mod absence_excel_import;
 pub mod fingerprint_import;
+pub mod scoring;
 
 use chrono::{Datelike, NaiveDate};
 use serde::Serialize;
@@ -112,6 +113,65 @@ impl LeaveType {
             Self::Bereavement => "Izin Duka Keluarga",
             Self::Unpaid => "Izin Tidak Dibayar (Resmi)",
             Self::Other => "Izin Resmi Lainnya",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisciplinaryLetterType {
+    Coaching,
+    Sp1,
+    Sp2,
+    Sp3,
+    RegulationViolation,
+    Suspension,
+}
+
+impl DisciplinaryLetterType {
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "coaching" => Some(Self::Coaching),
+            "sp1" => Some(Self::Sp1),
+            "sp2" => Some(Self::Sp2),
+            "sp3" => Some(Self::Sp3),
+            "regulation_violation" => Some(Self::RegulationViolation),
+            "suspension" => Some(Self::Suspension),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Coaching => "Teguran Lisan / Coaching",
+            Self::Sp1 => "Surat Peringatan 1 (SP 1)",
+            Self::Sp2 => "Surat Peringatan 2 (SP 2)",
+            Self::Sp3 => "Surat Peringatan 3 (SP 3)",
+            Self::RegulationViolation => "Pelanggaran Peraturan Perusahaan",
+            Self::Suspension => "Skorsing Resmi",
+        }
+    }
+
+    /// Penalty in scale-2 fixed-point cents (e.g. 1500 = 15.00) for HRD-DSP.
+    pub const fn disciplinary_penalty_e2(self) -> i128 {
+        match self {
+            Self::Coaching => 500,
+            Self::Sp1 => 1500,
+            Self::Sp2 => 3000,
+            Self::Sp3 => 5000,
+            Self::Suspension => 6000,
+            Self::RegulationViolation => 0,
+        }
+    }
+
+    /// Penalty in scale-2 fixed-point cents (e.g. 500 = 5.00) for HRD-REG.
+    pub const fn regulation_penalty_e2(self) -> i128 {
+        match self {
+            Self::RegulationViolation => 1500,
+            Self::Sp1 => 500,
+            Self::Sp2 => 1000,
+            Self::Sp3 | Self::Suspension => 2000,
+            Self::Coaching => 0,
         }
     }
 }
