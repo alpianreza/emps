@@ -1,9 +1,8 @@
 use laravel::auth::Authenticated;
 use laravel::db;
-use laravel::http::UploadedFile;
+use laravel::http::{Response, UploadedFile};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
-use laravel::storage::FileResponse;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -297,7 +296,7 @@ pub async fn update_finding_status(
 pub async fn download_audit_evidence(
     Params(id): Params<i64>,
     Authenticated(user): Authenticated<User>,
-) -> laravel::Result<FileResponse> {
+) -> laravel::Result<Response> {
     let row = db::query!(
         "SELECT employee_id, evidence_path, evidence_original_name
          FROM five_s_audits WHERE id = {id} LIMIT 1"

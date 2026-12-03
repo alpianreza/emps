@@ -1,3 +1,5 @@
+pub mod anomalies;
+
 use std::collections::HashSet;
 
 use chrono::NaiveDate;

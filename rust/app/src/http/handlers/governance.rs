@@ -1,16 +1,17 @@
 use chrono::NaiveDate;
 use laravel::auth::Authenticated;
 use laravel::db;
-use laravel::http::UploadedFile;
+use laravel::http::{Response, UploadedFile};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
-use laravel::storage::{self, FileResponse};
 use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::governance::anomalies::{self, AnomalyStatus};
 use crate::governance::{self, ALLOWED_ROLES, SubmitCorrectionPayload, SystemSettingsValues};
 use crate::models::{ROLE_SUPER_ADMIN, SPATIE_USER_MODEL_TYPE, User};
+use crate::storage_compat;
 
 const PER_PAGE_AUDIT: i64 = 20;
 const AUDITABLE_CORRECTION: &str = r"App\Modules\Governance\Models\CorrectionRequest";
@@ -1001,7 +1002,7 @@ pub async fn reject_correction(
 pub async fn download_evidence(
     Params(id): Params<i64>,
     Authenticated(user): Authenticated<User>,
-) -> laravel::Result<FileResponse> {
+) -> laravel::Result<Response> {
     let row = db::query!(
         "SELECT ea.attachable_type, ea.attachable_id, ea.file_path, ea.original_filename
          FROM evidence_attachments ea WHERE ea.id = {id} LIMIT 1"
@@ -1032,5 +1033,251 @@ pub async fn download_evidence(
     let file_path: String = row.try_get("file_path")?;
     let original_filename: String = row.try_get("original_filename")?;
 
-    Ok(storage::disk("local")?.download(&file_path)?.name(&original_filename))
+    storage_compat::download_private_response(&file_path, &original_filename).await
+}
+
+#[laravel::query]
+pub struct AnomalyQuery {
+    pub period_id: Option<i64>,
+    pub status: Option<String>,
+    pub severity: Option<String>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ScanAnomaliesInput {
+    #[validate(required, min_value(1))]
+    period_id: i64,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ResolveAnomalyInput {
+    #[validate(required)]
+    new_status: String,
+    #[validate(required, min_length(5), max_length(500))]
+    resolution_notes: String,
+}
+
+#[derive(Serialize)]
+struct AnomalyPeriodOption {
+    id: i64,
+    code: String,
+    name: String,
+    start_date: String,
+    end_date: String,
+}
+
+#[derive(Serialize)]
+struct AnomalyAlertRow {
+    id: i64,
+    assessment_period_id: i64,
+    period_code: String,
+    employee_id: i64,
+    employee_code: String,
+    employee_name: String,
+    department_name: String,
+    anomaly_type: String,
+    severity: String,
+    summary: String,
+    details: Value,
+    status: String,
+    resolution_notes: Option<String>,
+    resolved_by_name: Option<String>,
+    resolved_at: Option<String>,
+    created_at: String,
+}
+
+pub async fn anomalies_index(
+    Authenticated(user): Authenticated<User>,
+    Query(query): Query<AnomalyQuery>,
+) -> laravel::Result<Page> {
+    user.require_permission("anomalies.view").await?;
+    let can_resolve = user.can("anomalies.resolve").await?;
+
+    let p_rows = db::query!(
+        "SELECT id, code, name, TO_CHAR(start_date, 'YYYY-MM-DD') AS s_str,
+                TO_CHAR(end_date, 'YYYY-MM-DD') AS e_str
+         FROM assessment_periods
+         ORDER BY end_date DESC, id DESC"
+    )
+    .select()
+    .await?;
+    let mut periods = Vec::with_capacity(p_rows.len());
+    for r in p_rows {
+        periods.push(AnomalyPeriodOption {
+            id: r.try_get("id")?,
+            code: r.try_get("code")?,
+            name: r.try_get("name")?,
+            start_date: r.try_get("s_str")?,
+            end_date: r.try_get("e_str")?,
+        });
+    }
+
+    let selected_period_id = query
+        .period_id
+        .and_then(|id| periods.iter().any(|p| p.id == id).then_some(id))
+        .or_else(|| periods.first().map(|p| p.id));
+
+    let status_f = query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let sev_f = query
+        .severity
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let alert_rows = db::query!(
+        "SELECT aa.id, aa.assessment_period_id, ap.code AS period_code,
+                aa.employee_id, e.employee_code, e.full_name,
+                COALESCE(d.name, '—') AS dept_name,
+                aa.anomaly_type, aa.severity, aa.summary,
+                CAST(aa.details_json AS text) AS details_str,
+                aa.status, aa.resolution_notes, u.name AS resolver_name,
+                TO_CHAR(aa.resolved_at, 'YYYY-MM-DD HH24:MI') AS res_at,
+                TO_CHAR(aa.created_at, 'YYYY-MM-DD HH24:MI') AS cr_at
+         FROM anomaly_alerts aa
+         INNER JOIN assessment_periods ap ON ap.id = aa.assessment_period_id
+         INNER JOIN employees e ON e.id = aa.employee_id
+         LEFT JOIN departments d ON d.id = e.department_id
+         LEFT JOIN users u ON u.id = aa.resolved_by
+         WHERE (CAST({selected_period_id} AS bigint) IS NULL OR aa.assessment_period_id = CAST({selected_period_id} AS bigint))
+           AND (CAST({status_f} AS text) IS NULL OR aa.status = CAST({status_f} AS text))
+           AND (CAST({sev_f} AS text) IS NULL OR aa.severity = CAST({sev_f} AS text))
+         ORDER BY CASE aa.severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END,
+                  aa.created_at DESC, aa.id DESC
+         LIMIT 100"
+    )
+    .select()
+    .await?;
+
+    let mut alerts = Vec::with_capacity(alert_rows.len());
+    for r in alert_rows {
+        let details_str: String = r.try_get("details_str")?;
+        let details: Value = serde_json::from_str(&details_str).unwrap_or_else(|_| serde_json::json!({}));
+        alerts.push(AnomalyAlertRow {
+            id: r.try_get("id")?,
+            assessment_period_id: r.try_get("assessment_period_id")?,
+            period_code: r.try_get("period_code")?,
+            employee_id: r.try_get("employee_id")?,
+            employee_code: r.try_get("employee_code")?,
+            employee_name: r.try_get("full_name")?,
+            department_name: r.try_get("dept_name")?,
+            anomaly_type: r.try_get("anomaly_type")?,
+            severity: r.try_get("severity")?,
+            summary: r.try_get("summary")?,
+            details,
+            status: r.try_get("status")?,
+            resolution_notes: r.try_get("resolution_notes")?,
+            resolved_by_name: r.try_get("resolver_name")?,
+            resolved_at: r.try_get("res_at")?,
+            created_at: r.try_get("cr_at")?,
+        });
+    }
+
+    let base_rows = db::query!(
+        "SELECT status, severity FROM anomaly_alerts
+         WHERE (CAST({selected_period_id} AS bigint) IS NULL OR assessment_period_id = CAST({selected_period_id} AS bigint))"
+    )
+    .select()
+    .await?;
+    let (mut open_cnt, mut inv_cnt, mut res_cnt, mut hc_cnt) = (0usize, 0usize, 0usize, 0usize);
+    for r in base_rows {
+        let st: String = r.try_get("status")?;
+        let sv: String = r.try_get("severity")?;
+        match st.as_str() {
+            "open" => {
+                open_cnt += 1;
+                if matches!(sv.as_str(), "high" | "critical") {
+                    hc_cnt += 1;
+                }
+            }
+            "investigating" => inv_cnt += 1,
+            "resolved" | "dismissed" => res_cnt += 1,
+            _ => {}
+        }
+    }
+
+    let (mut snap_total, mut snap_intact, mut snap_corrupted) = (0usize, 0usize, 0usize);
+    if let Some(pid) = selected_period_id {
+        let snaps = db::query!("SELECT id FROM assessment_snapshots WHERE assessment_period_id = {pid}")
+            .select()
+            .await?;
+        snap_total = snaps.len();
+        for s in snaps {
+            let sid: i64 = s.try_get("id")?;
+            if crate::scoring::engine::verify_snapshot_row(sid).await? {
+                snap_intact += 1;
+            } else {
+                snap_corrupted += 1;
+            }
+        }
+    }
+
+    Ok(inertia::render(
+        "Governance/Anomalies",
+        props! {
+            canResolve => can_resolve,
+            periods => periods,
+            selectedPeriodId => selected_period_id,
+            filters => props! {
+                status => status_f,
+                severity => sev_f,
+            },
+            alerts => alerts,
+            stats => props! {
+                open => open_cnt,
+                investigating => inv_cnt,
+                resolved => res_cnt,
+                high_critical => hc_cnt,
+            },
+            snapshotHealth => props! {
+                total => snap_total,
+                intact => snap_intact,
+                corrupted => snap_corrupted,
+            },
+        },
+    ))
+}
+
+pub async fn scan_anomalies(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Redirect> {
+    if !user.can("anomalies.resolve").await? && !user.can("anomalies.view").await? {
+        return Err(laravel::abort(403));
+    }
+    let form: ScanAnomaliesInput = request.validate().await?;
+    let summary = anomalies::run_reconciliation_scan(form.period_id, Some(user.id), Some(&request)).await?;
+    inertia::flash(
+        "toast",
+        format!(
+            "Pemindaian selesai: {} anomali baru, {}/{} Snapshot SHA-256 utuh.",
+            summary.alerts_created, summary.snapshots_intact, summary.snapshots_checked
+        ),
+    )?;
+    Ok(Redirect::back())
+}
+
+pub async fn resolve_anomaly(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("anomalies.resolve").await?;
+    let form: ResolveAnomalyInput = request.validate().await?;
+    let Some(status) = AnomalyStatus::from_db(&form.new_status) else {
+        invalid!(new_status => "Status resolusi tidak valid.");
+    };
+    if matches!(status, AnomalyStatus::Open) {
+        invalid!(new_status => "Pilih status investigating, resolved, atau dismissed.");
+    }
+    anomalies::update_alert_status(id, status, &form.resolution_notes, Some(user.id), Some(&request)).await?;
+    inertia::flash(
+        "toast",
+        "Status anomali berhasil diperbarui dan dicatat di Jejak Audit.",
+    )?;
+    Ok(Redirect::back())
 }

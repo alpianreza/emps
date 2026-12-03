@@ -561,9 +561,12 @@ export default function EmployeesIndex({
                                         employees.rows.map((emp) => (
                                             <tr key={emp.id} className="hover:bg-slate-50/70">
                                                 <td className="px-4 py-2.5">
-                                                    <p className="font-semibold text-slate-900">
+                                                    <Link
+                                                        href={`/employees/${emp.id}`}
+                                                        className="font-semibold text-slate-900 hover:text-blue-700 hover:underline block"
+                                                    >
                                                         {emp.full_name}
-                                                    </p>
+                                                    </Link>
                                                     <p className="text-[11px] font-mono text-slate-500">
                                                         {emp.employee_code} · {emp.gender}
                                                     </p>

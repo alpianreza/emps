@@ -5,6 +5,8 @@ export interface SharedUser {
     name: string;
     email: string | null;
     username: string | null;
+    employee_id?: number | null;
+    must_change_password?: boolean;
     roles: string[];
     permissions: string[];
 }
@@ -17,6 +19,8 @@ interface SharedProps {
 interface AppHeaderProps {
     active:
         | 'dashboard'
+        | 'profile'
+        | 'password'
         | 'organization'
         | 'employees'
         | 'history'
@@ -33,6 +37,7 @@ interface AppHeaderProps {
         | 'reports'
         | 'kpi'
         | 'corrections'
+        | 'anomalies'
         | 'audit'
         | 'settings';
 }
@@ -41,10 +46,17 @@ export default function AppHeader({ active }: AppHeaderProps) {
     const { auth } = usePage<SharedProps>().props;
     const user = auth.user;
     const isSuperAdmin = user?.roles.includes('Super Admin') ?? false;
+    const isSelfOnly = (user?.roles.length ?? 0) > 0 && (user?.roles.every((r) => r === 'Employee') ?? false);
     const hasPerm = (perm: string) => isSuperAdmin || (user?.permissions.includes(perm) ?? false);
 
     const navItems = [
-        { id: 'dashboard', href: '/dashboard', label: 'Dashboard', show: true },
+        { id: 'dashboard', href: '/dashboard', label: 'Dashboard', show: !isSelfOnly },
+        {
+            id: 'profile',
+            href: '/my-profile',
+            label: 'Profil Saya',
+            show: user?.employee_id != null,
+        },
         {
             id: 'organization',
             href: '/organization',
@@ -145,6 +157,12 @@ export default function AppHeader({ active }: AppHeaderProps) {
                 hasPerm('corrections.approve'),
         },
         {
+            id: 'anomalies',
+            href: '/anomalies',
+            label: 'Anomali',
+            show: hasPerm('anomalies.view'),
+        },
+        {
             id: 'audit',
             href: '/audit-logs',
             label: 'Audit Log',
@@ -209,6 +227,16 @@ export default function AppHeader({ active }: AppHeaderProps) {
                             </p>
                         </div>
                     )}
+                    <Link
+                        href="/change-password"
+                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                            active === 'password'
+                                ? 'border-slate-900 bg-slate-900 text-white'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                    >
+                        Sandiku
+                    </Link>
                     <Form action="/logout" method="post">
                         {({ processing }) => (
                             <button

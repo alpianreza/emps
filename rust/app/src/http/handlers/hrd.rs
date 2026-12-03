@@ -1,15 +1,17 @@
 use chrono::{Datelike, NaiveDate};
 use laravel::auth::Authenticated;
 use laravel::db;
-use laravel::http::UploadedFile;
+use laravel::http::{Response, UploadedFile};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde::Serialize;
 
+use crate::employee::can_view_employee;
 use crate::hrd::scoring::{self, HrdEvaluation, format_e2, parse_e2};
 use crate::hrd::{AttendanceStatus, DisciplinaryLetterType, LeaveType, absence_excel_import, fingerprint_import};
 use crate::models::User;
+use crate::storage_compat;
 
 const PER_PAGE: i64 = 15;
 
@@ -754,6 +756,106 @@ pub async fn import_absence_excel(
     inertia::flash("absenceImportReport", &report)?;
 
     Ok(Redirect::back())
+}
+
+pub async fn download_fingerprint_template(Authenticated(user): Authenticated<User>) -> laravel::Result<Response> {
+    user.require_permission("hrd.view").await?;
+    let csv = concat!(
+        "employee_code,date,clock_in,clock_out,device_id\n",
+        "YHS12345,2026-11-30,07:24,16:33,FP-PLANT1-GATE-A\n",
+        "YHS10103,2026-11-30,07:45,16:30,FP-PLANT1-GATE-A\n",
+        "YHS10106,2026-11-30,,,FP-PLANT1-GATE-A\n"
+    );
+
+    Ok(Response::new(csv.as_bytes().to_vec())
+        .with_header("content-type", "text/csv; charset=UTF-8")
+        .with_header(
+            "content-disposition",
+            "attachment; filename=\"template_fingerprint_epms.csv\"",
+        )
+        .with_header("cache-control", "no-store"))
+}
+
+pub async fn download_leave_document(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+) -> laravel::Result<Response> {
+    let row = db::query!(
+        "SELECT l.employee_id, l.document_path, TO_CHAR(l.start_date, 'YYYYMMDD') AS dt_compact,
+                e.employee_code
+         FROM leave_records l
+         INNER JOIN employees e ON e.id = l.employee_id AND e.deleted_at IS NULL
+         WHERE l.id = {id}
+         LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let emp_id: i64 = row.try_get("employee_id")?;
+    if !can_view_employee(&user, emp_id).await? {
+        return Err(laravel::abort(403));
+    }
+
+    let doc_path: Option<String> = row.try_get("document_path")?;
+    let Some(path) = doc_path.filter(|s| !s.trim().is_empty()) else {
+        return Err(laravel::abort(404));
+    };
+
+    let code: String = row.try_get("employee_code")?;
+    let dt: String = row.try_get("dt_compact")?;
+    let ext = std::path::Path::new(&path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("pdf");
+    let filename = format!("cuti_{code}_{dt}.{ext}");
+    storage_compat::download_private_response(&path, &filename).await
+}
+
+pub async fn download_disciplinary_document(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+) -> laravel::Result<Response> {
+    let row = db::query!(
+        "SELECT d.employee_id, d.document_path, d.letter_number
+         FROM disciplinary_records d
+         INNER JOIN employees e ON e.id = d.employee_id AND e.deleted_at IS NULL
+         WHERE d.id = {id}
+         LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let emp_id: i64 = row.try_get("employee_id")?;
+    if !can_view_employee(&user, emp_id).await? {
+        return Err(laravel::abort(403));
+    }
+
+    let doc_path: Option<String> = row.try_get("document_path")?;
+    let Some(path) = doc_path.filter(|s| !s.trim().is_empty()) else {
+        return Err(laravel::abort(404));
+    };
+
+    let letter_no: String = row.try_get("letter_number")?;
+    let safe_no: String = letter_no
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ext = std::path::Path::new(&path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("pdf");
+    let filename = format!("{safe_no}.{ext}");
+    storage_compat::download_private_response(&path, &filename).await
 }
 
 fn sanitize_filter_month(raw: Option<&str>) -> Option<String> {

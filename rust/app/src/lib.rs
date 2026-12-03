@@ -16,6 +16,7 @@ pub mod routes;
 pub mod scoring;
 #[path = "../database/seeders/mod.rs"]
 pub mod seeders;
+pub mod storage_compat;
 pub mod testing;
 
 pub use app::{configure, create};

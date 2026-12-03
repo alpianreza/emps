@@ -1,4 +1,4 @@
-use laravel::auth::Auth;
+use laravel::auth::{Auth, Authenticated};
 use laravel::db;
 use laravel::hash::{self, Password};
 use laravel::inertia::{self, Inertia, Page, props};
@@ -8,6 +8,7 @@ use laravel::validation::{ValidRequest, invalid};
 use serde_json::json;
 
 use crate::audit;
+use crate::employee;
 use crate::http::handlers::dashboard;
 use crate::models::user::{SPATIE_USER_MODEL_TYPE, User};
 
@@ -20,6 +21,17 @@ pub struct LoginInput {
     pub password: Password,
     #[serde(default)]
     pub remember: bool,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ChangePasswordInput {
+    #[validate(required)]
+    pub current_password: Password,
+    #[validate(required, min_length(8))]
+    pub new_password: Password,
+    #[validate(required)]
+    pub new_password_confirmation: Password,
 }
 
 #[laravel::auth::page(login)]
@@ -76,7 +88,40 @@ pub async fn store(auth: Auth<User>, form: ValidRequest<LoginInput>) -> laravel:
     )
     .await?;
 
+    if user.is_self_service_only().await? {
+        return Ok(Redirect::to("/my-profile"));
+    }
+
     Ok(Redirect::intended(dashboard::show, ()))
+}
+
+pub async fn home(Authenticated(user): Authenticated<User>) -> laravel::Result<Redirect> {
+    if user.is_self_service_only().await? {
+        Ok(Redirect::to("/my-profile"))
+    } else {
+        Ok(Redirect::to("/dashboard"))
+    }
+}
+
+pub async fn show_change_password() -> Page {
+    inertia::render("Auth/ChangePassword", props! {})
+}
+
+pub async fn update_password(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Redirect> {
+    let form: ChangePasswordInput = request.validate().await?;
+    if form.new_password.as_str() != form.new_password_confirmation.as_str() {
+        invalid!(new_password_confirmation => "Konfirmasi kata sandi baru tidak cocok.");
+    }
+    employee::change_own_password(
+        &user,
+        form.current_password.as_str(),
+        form.new_password.as_str(),
+        Some(&request),
+    )
+    .await?;
+
+    inertia::flash("toast", "Kata sandi Anda berhasil diperbarui.")?;
+    Ok(Redirect::back())
 }
 
 pub async fn destroy(auth: Auth<User>, inertia: Inertia, request: Request) -> laravel::Result<Redirect> {

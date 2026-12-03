@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::Months;
 use laravel::auth::Authenticated;
 use laravel::db;
-use laravel::inertia::{self, Page, props};
+use laravel::http::{IntoResponse, Response};
+use laravel::inertia::{self, props};
 use laravel::prelude::*;
 use serde::Serialize;
 
@@ -104,7 +105,10 @@ struct RecentMovementItem {
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     Query(query): Query<DashboardQuery>,
-) -> laravel::Result<Page> {
+) -> laravel::Result<Response> {
+    if user.is_self_service_only().await? {
+        return Ok(Redirect::to("/my-profile").into_response());
+    }
     let roles = user.roles().await?;
     let permissions = user.permissions().await?;
     let settings = governance::load_settings().await?;
@@ -587,5 +591,6 @@ pub async fn show(
             pendingSample => pending_sample,
             recentMovements => recent_movements,
         },
-    ))
+    )
+    .into_response())
 }

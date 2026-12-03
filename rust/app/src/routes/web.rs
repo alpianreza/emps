@@ -13,8 +13,16 @@ pub fn routes(route: &mut Router) {
     });
 
     route.middleware(Authenticate).group(|route| {
-        route.get("/", async || Redirect::to("/dashboard"));
+        route.get("/", auth::home);
         route.get("/dashboard", dashboard::show);
+        route.get("/my-profile", employees::my_profile);
+        route.get("/change-password", auth::show_change_password);
+        route.post("/change-password", auth::update_password);
+
+        // Wave 6: Data Integrity & Anomaly Center
+        route.get("/anomalies", governance::anomalies_index);
+        route.post("/anomalies/scan", governance::scan_anomalies);
+        route.post("/anomalies/{id}/resolve", governance::resolve_anomaly);
 
         // Wave 5: Composite Scoring Engine, Snapshots, Historical, PKWTT, Ranking & Exports
         route.get("/scoring", scoring::scoring_index);
@@ -141,9 +149,26 @@ pub fn routes(route: &mut Router) {
 
         route.get("/employees", employees::index);
         route.get("/employees/search", employees::search);
+        route.get("/employees/{id}", employees::show);
         route.post("/employees", employees::store);
         route.post("/employees/{id}/profile", employees::update_profile);
         route.post("/employees/{id}/movements", employees::store_movement);
+        route
+            .post("/employees/{id}/contracts", employees::store_contract)
+            .middleware(LimitUploads::megabytes(10));
+        route
+            .post("/employees/{id}/documents", employees::store_document)
+            .middleware(LimitUploads::megabytes(10));
+        route.post("/employees/{id}/documents/{doc_id}/delete", employees::destroy_document);
+        route.post("/employees/{id}/provision-account", employees::store_provision_account);
+        route.get(
+            "/employees/{id}/documents/{doc_id}/download",
+            employees::download_document,
+        );
+        route.get(
+            "/employees/{id}/contracts/{contract_id}/download",
+            employees::download_contract,
+        );
         route
             .post("/employees/import-masterlist", employees::import_masterlist)
             .middleware(LimitUploads::megabytes(25));
@@ -151,6 +176,9 @@ pub fn routes(route: &mut Router) {
 
         // Wave 1: HRD Assessment & Log Importers
         route.get("/hrd", hrd::index);
+        route.get("/hrd/fingerprint-template", hrd::download_fingerprint_template);
+        route.get("/hrd/leaves/{id}/document", hrd::download_leave_document);
+        route.get("/hrd/disciplinary/{id}/document", hrd::download_disciplinary_document);
         route
             .post("/hrd/import-fingerprint", hrd::import_fingerprint)
             .middleware(LimitUploads::megabytes(25));

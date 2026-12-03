@@ -2,13 +2,14 @@ use std::future::Future;
 
 use chrono::{Datelike, NaiveDate};
 use laravel::db;
-use laravel::storage::{self, FileResponse};
+use laravel::http::Response;
 use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::hrd::scoring::{format_e2, parse_e2};
 use crate::models::{ROLE_SUPER_ADMIN, User};
 use crate::operations::ModuleEvaluation;
+use crate::storage_compat;
 
 pub const OP_PER_PAGE: i64 = 15;
 
@@ -333,7 +334,7 @@ pub async fn serve_op_evidence(
     row_employee_id: Option<i64>,
     evidence_path: Option<String>,
     original_name: Option<String>,
-) -> laravel::Result<FileResponse> {
+) -> laravel::Result<Response> {
     let authorized = user.has_role(ROLE_SUPER_ADMIN).await?
         || user.can(view_perm).await?
         || (user.employee_id.is_some() && user.employee_id == row_employee_id);
@@ -345,11 +346,6 @@ pub async fn serve_op_evidence(
         return Err(laravel::abort(404));
     };
 
-    let disk = storage::disk("local")?;
-    if !disk.exists(&path).await? {
-        return Err(laravel::abort(404));
-    }
-
     let dl_name = original_name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
         std::path::Path::new(&path)
             .file_name()
@@ -358,5 +354,5 @@ pub async fn serve_op_evidence(
             .to_string()
     });
 
-    Ok(disk.download(&path)?.name(dl_name))
+    storage_compat::download_private_response(&path, &dl_name).await
 }

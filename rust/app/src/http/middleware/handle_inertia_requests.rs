@@ -10,6 +10,8 @@ struct SharedAuthUser {
     name: String,
     email: Option<String>,
     username: Option<String>,
+    employee_id: Option<i64>,
+    must_change_password: bool,
     roles: Vec<String>,
     permissions: Vec<String>,
 }
@@ -27,6 +29,8 @@ impl inertia::Middleware for HandleInertiaRequests {
                     name: user.name,
                     email: user.email,
                     username: user.username,
+                    employee_id: user.employee_id,
+                    must_change_password: user.must_change_password,
                     roles,
                     permissions,
                 })

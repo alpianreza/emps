@@ -1,16 +1,26 @@
 pub mod masterlist_import;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use chrono::{Duration, NaiveDate};
 use laravel::db;
+use laravel::hash;
 use laravel::prelude::Request;
 use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
 
 use crate::audit;
+use crate::models::{ROLE_EMPLOYEE, SPATIE_USER_MODEL_TYPE, User};
+use crate::storage_compat;
 
 const AUDITABLE_EMPLOYEE: &str = r"App\Modules\Employee\Models\Employee";
 const AUDITABLE_MOVEMENT: &str = r"App\Modules\Employee\Models\EmployeeMovement";
+const AUDITABLE_CONTRACT: &str = r"App\Modules\Employee\Models\EmployeeContract";
+const AUDITABLE_DOCUMENT: &str = r"App\Modules\Employee\Models\EmployeeDocument";
+const AUDITABLE_USER: &str = r"App\Models\User";
+
+static FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -656,4 +666,736 @@ pub async fn record_movement(
     .await?;
 
     Ok(mov_id)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContractType {
+    Probation,
+    Pkwt1,
+    Pkwt2,
+    Pkwt3,
+    Pkwtt,
+}
+
+impl ContractType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Probation => "probation",
+            Self::Pkwt1 => "pkwt_1",
+            Self::Pkwt2 => "pkwt_2",
+            Self::Pkwt3 => "pkwt_3",
+            Self::Pkwtt => "pkwtt",
+        }
+    }
+
+    pub fn from_db(v: &str) -> Option<Self> {
+        match v.trim() {
+            "probation" => Some(Self::Probation),
+            "pkwt_1" => Some(Self::Pkwt1),
+            "pkwt_2" => Some(Self::Pkwt2),
+            "pkwt_3" => Some(Self::Pkwt3),
+            "pkwtt" => Some(Self::Pkwtt),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Probation => "Masa Percobaan",
+            Self::Pkwt1 => "PKWT Tahap 1",
+            Self::Pkwt2 => "PKWT Tahap 2",
+            Self::Pkwt3 => "PKWT Tahap 3",
+            Self::Pkwtt => "PKWTT (Karyawan Tetap)",
+        }
+    }
+
+    pub const fn employment_type(self) -> EmploymentType {
+        match self {
+            Self::Probation => EmploymentType::Probation,
+            Self::Pkwt1 | Self::Pkwt2 | Self::Pkwt3 => EmploymentType::Pkwt,
+            Self::Pkwtt => EmploymentType::Pkwtt,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContractStatus {
+    Active,
+    Completed,
+    Renewed,
+    ConvertedKartap,
+    Terminated,
+}
+
+impl ContractStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Completed => "completed",
+            Self::Renewed => "renewed",
+            Self::ConvertedKartap => "converted_kartap",
+            Self::Terminated => "terminated",
+        }
+    }
+
+    pub fn from_db(v: &str) -> Option<Self> {
+        match v.trim() {
+            "active" => Some(Self::Active),
+            "completed" => Some(Self::Completed),
+            "renewed" => Some(Self::Renewed),
+            "converted_kartap" => Some(Self::ConvertedKartap),
+            "terminated" => Some(Self::Terminated),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Active => "Aktif",
+            Self::Completed => "Selesai",
+            Self::Renewed => "Diperpanjang",
+            Self::ConvertedKartap => "Diangkat Karyawan Tetap (PKWTT)",
+            Self::Terminated => "Diakhiri",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentType {
+    Ktp,
+    Kk,
+    Ijazah,
+    Pkwt,
+    SkPengangkatan,
+    Sertifikat,
+    Skck,
+    SuratKesehatan,
+    Lainnya,
+}
+
+impl DocumentType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ktp => "ktp",
+            Self::Kk => "kk",
+            Self::Ijazah => "ijazah",
+            Self::Pkwt => "pkwt",
+            Self::SkPengangkatan => "sk_pengangkatan",
+            Self::Sertifikat => "sertifikat",
+            Self::Skck => "skck",
+            Self::SuratKesehatan => "surat_kesehatan",
+            Self::Lainnya => "lainnya",
+        }
+    }
+
+    pub fn from_db(v: &str) -> Option<Self> {
+        match v.trim() {
+            "ktp" => Some(Self::Ktp),
+            "kk" => Some(Self::Kk),
+            "ijazah" => Some(Self::Ijazah),
+            "pkwt" => Some(Self::Pkwt),
+            "sk_pengangkatan" => Some(Self::SkPengangkatan),
+            "sertifikat" => Some(Self::Sertifikat),
+            "skck" => Some(Self::Skck),
+            "surat_kesehatan" => Some(Self::SuratKesehatan),
+            "lainnya" => Some(Self::Lainnya),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ktp => "KTP",
+            Self::Kk => "Kartu Keluarga",
+            Self::Ijazah => "Ijazah Terakhir",
+            Self::Pkwt => "Dokumen PKWT",
+            Self::SkPengangkatan => "SK Pengangkatan / Mutasi",
+            Self::Sertifikat => "Sertifikat Pelatihan / Kompetensi",
+            Self::Skck => "SKCK",
+            Self::SuratKesehatan => "Surat Keterangan Sehat",
+            Self::Lainnya => "Dokumen Lainnya",
+        }
+    }
+}
+
+pub async fn can_view_employee(user: &User, employee_id: i64) -> laravel::Result<bool> {
+    if user.can("employees.view-any").await? {
+        return Ok(true);
+    }
+    Ok(user.employee_id == Some(employee_id) && user.can("employees.view-self").await?)
+}
+
+fn next_unique_filename(orig_name: &str) -> String {
+    let seq = FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0) as u64;
+    let ext = std::path::Path::new(orig_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>())
+        .filter(|s| !s.is_empty());
+    match ext {
+        Some(e) => format!("{nanos:016x}-{seq:06}.{e}"),
+        None => format!("{nanos:016x}-{seq:06}"),
+    }
+}
+
+pub struct AddContractPayload<'a> {
+    pub contract_number: &'a str,
+    pub contract_type: ContractType,
+    pub start_date: NaiveDate,
+    pub end_date: Option<NaiveDate>,
+    pub status: ContractStatus,
+    pub notes: Option<&'a str>,
+    pub file: Option<(Vec<u8>, String)>,
+}
+
+pub async fn add_contract(
+    employee_id: i64,
+    payload: AddContractPayload<'_>,
+    actor_id: Option<i64>,
+    request: Option<&Request>,
+) -> laravel::Result<i64> {
+    let emp_row = db::query!(
+        "SELECT id, department_id, section_id, position_id, work_location_id,
+                employment_status, employment_type, supervisor_id,
+                TO_CHAR(contract_start, 'YYYY-MM-DD') AS cs_str,
+                TO_CHAR(contract_end, 'YYYY-MM-DD') AS ce_str
+         FROM employees WHERE id = {employee_id} AND deleted_at IS NULL LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let contract_no = payload.contract_number.trim().to_ascii_uppercase();
+    if contract_no.is_empty() {
+        invalid!(contract_number => "Nomor kontrak wajib diisi.");
+    }
+    let dup: i64 = db::query!("SELECT COUNT(*) FROM employee_contracts WHERE UPPER(contract_number) = {contract_no}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    if dup > 0 {
+        invalid!(contract_number => "Nomor kontrak sudah terdaftar.");
+    }
+
+    if let Some(end_d) = payload.end_date
+        && end_d < payload.start_date
+    {
+        invalid!(contract_end_date => "Tanggal akhir kontrak tidak boleh sebelum tanggal mulai.");
+    }
+
+    let document_path = match payload.file {
+        Some((bytes, orig_name)) if !bytes.is_empty() => {
+            let rel = format!("employees/contracts/{employee_id}/{}", next_unique_filename(&orig_name));
+            Some(storage_compat::put_private_bytes(&rel, bytes).await?)
+        }
+        _ => None,
+    };
+
+    let c_type_str = payload.contract_type.as_str().to_string();
+    let status_str = payload.status.as_str().to_string();
+    let start_str = payload.start_date.format("%Y-%m-%d").to_string();
+    let effective_end_date = if payload.contract_type == ContractType::Pkwtt {
+        None
+    } else {
+        payload.end_date
+    };
+    let end_str = effective_end_date.map(|d| d.format("%Y-%m-%d").to_string());
+    let notes_opt = payload
+        .notes
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let prior_status = if payload.contract_type == ContractType::Pkwtt {
+        ContractStatus::ConvertedKartap.as_str()
+    } else {
+        ContractStatus::Renewed.as_str()
+    }
+    .to_string();
+    let is_active = payload.status == ContractStatus::Active;
+
+    let cno_tx = contract_no.clone();
+    let ct_tx = c_type_str.clone();
+    let st_tx = status_str.clone();
+    let s_tx = start_str.clone();
+    let e_tx = end_str.clone();
+    let dp_tx = document_path.clone();
+    let n_tx = notes_opt.clone();
+
+    let contract_id = db::transaction(async move |tx| {
+        if is_active {
+            db::query!(
+                tx,
+                "UPDATE employee_contracts
+                 SET status = {prior_status}, updated_at = NOW()
+                 WHERE employee_id = {employee_id} AND status = 'active'"
+            )
+            .update()
+            .await?;
+        }
+
+        let row = db::query!(
+            tx,
+            "INSERT INTO employee_contracts
+                (employee_id, contract_number, contract_type, start_date, end_date,
+                 status, document_path, notes, created_by, created_at, updated_at)
+             VALUES
+                ({employee_id}, {cno_tx}, {ct_tx}, CAST({s_tx} AS date), CAST({e_tx} AS date),
+                 {st_tx}, {dp_tx}, {n_tx}, {actor_id}, NOW(), NOW())
+             RETURNING id"
+        )
+        .select_one()
+        .await?
+        .expect("contract id");
+        let cid: i64 = row.try_get("id")?;
+
+        if is_active {
+            db::query!(
+                tx,
+                "UPDATE employees
+                 SET contract_start = CAST({s_tx} AS date),
+                     contract_end = CAST({e_tx} AS date),
+                     updated_by = {actor_id},
+                     updated_at = NOW()
+                 WHERE id = {employee_id}"
+            )
+            .update()
+            .await?;
+        }
+
+        Ok(cid)
+    })
+    .await?;
+
+    let old_type_str: String = emp_row.try_get("employment_type")?;
+    let new_emp_type = payload.contract_type.employment_type();
+    if is_active && old_type_str != new_emp_type.as_str() {
+        let mov_type = if new_emp_type == EmploymentType::Pkwtt {
+            MovementType::KartapConversion
+        } else {
+            MovementType::ContractRenewal
+        };
+        let reason = format!(
+            "Pembaruan jenis kontrak ke {} ({contract_no}).",
+            payload.contract_type.label()
+        );
+        record_movement(
+            employee_id,
+            RecordMovementPayload {
+                movement_type: mov_type,
+                effective_date: payload.start_date,
+                to_department_id: None,
+                to_section_id: None,
+                to_position_id: None,
+                to_work_location_id: None,
+                to_employment_status: Some(EmploymentStatus::Active),
+                to_employment_type: Some(new_emp_type),
+                to_supervisor_id: None,
+                decree_number: Some(contract_no.clone()),
+                reason,
+            },
+            actor_id,
+            request,
+        )
+        .await?;
+    }
+
+    let old_audit = json!({
+        "employment_type": old_type_str,
+        "contract_start": emp_row.try_get::<Option<String>>("cs_str")?,
+        "contract_end": emp_row.try_get::<Option<String>>("ce_str")?,
+    });
+    let new_audit = json!({
+        "contract_number": contract_no,
+        "contract_type": c_type_str,
+        "start_date": start_str,
+        "end_date": end_str,
+        "status": status_str,
+    });
+    let action_name = if is_active {
+        "employee_contract_added"
+    } else {
+        "employee_contract_archived"
+    };
+    audit::record(
+        actor_id,
+        action_name,
+        AUDITABLE_CONTRACT,
+        Some(contract_id),
+        Some(&old_audit),
+        Some(&new_audit),
+        Some(notes_opt.as_deref().unwrap_or(if is_active {
+            "Penambahan kontrak kerja karyawan"
+        } else {
+            "Pencatatan histori kontrak karyawan"
+        })),
+        Some(&contract_no),
+        request,
+    )
+    .await?;
+
+    Ok(contract_id)
+}
+
+pub struct UploadDocumentPayload<'a> {
+    pub document_type: DocumentType,
+    pub title: &'a str,
+    pub document_number: Option<&'a str>,
+    pub issued_date: Option<NaiveDate>,
+    pub expiry_date: Option<NaiveDate>,
+    pub notes: Option<&'a str>,
+    pub bytes: Vec<u8>,
+    pub original_filename: String,
+    pub mime_type: String,
+}
+
+pub async fn upload_document(
+    employee_id: i64,
+    payload: UploadDocumentPayload<'_>,
+    actor_id: Option<i64>,
+    request: Option<&Request>,
+) -> laravel::Result<i64> {
+    let exists: Option<i64> =
+        db::query!("SELECT id FROM employees WHERE id = {employee_id} AND deleted_at IS NULL LIMIT 1")
+            .scalar()
+            .await?;
+    if exists.is_none() {
+        return Err(laravel::abort(404));
+    }
+
+    if let (Some(iss), Some(exp)) = (payload.issued_date, payload.expiry_date)
+        && exp < iss
+    {
+        invalid!(doc_expiry_date => "Tanggal kedaluwarsa dokumen tidak boleh sebelum tanggal terbit.");
+    }
+
+    let file_size = payload.bytes.len() as i64;
+    let rel_path = format!(
+        "employees/documents/{employee_id}/{}",
+        next_unique_filename(&payload.original_filename)
+    );
+    storage_compat::put_private_bytes(&rel_path, payload.bytes).await?;
+
+    let doc_type = payload.document_type.as_str().to_string();
+    let title = payload.title.trim().to_string();
+    let doc_num = payload
+        .document_number
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let iss_str = payload.issued_date.map(|d| d.format("%Y-%m-%d").to_string());
+    let exp_str = payload.expiry_date.map(|d| d.format("%Y-%m-%d").to_string());
+    let notes = payload
+        .notes
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let orig_name = payload.original_filename;
+    let mime = payload.mime_type;
+
+    let row = db::query!(
+        "INSERT INTO employee_documents
+            (employee_id, document_type, title, document_number, file_path,
+             original_filename, mime_type, file_size, issued_date, expiry_date,
+             uploaded_by, notes, created_at, updated_at)
+         VALUES
+            ({employee_id}, {doc_type}, {title}, {doc_num}, {rel_path},
+             {orig_name}, {mime}, {file_size}, CAST({iss_str} AS date), CAST({exp_str} AS date),
+             {actor_id}, {notes}, NOW(), NOW())
+         RETURNING id"
+    )
+    .select_one()
+    .await?
+    .expect("document id");
+    let doc_id: i64 = row.try_get("id")?;
+
+    let new_v = json!({
+        "employee_id": employee_id,
+        "document_type": doc_type,
+        "title": title,
+        "document_number": doc_num,
+        "original_filename": orig_name,
+    });
+    audit::record(
+        actor_id,
+        "employee_document_uploaded",
+        AUDITABLE_DOCUMENT,
+        Some(doc_id),
+        None,
+        Some(&new_v),
+        Some("Unggah dokumen karyawan"),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(doc_id)
+}
+
+pub async fn delete_document(
+    employee_id: i64,
+    document_id: i64,
+    reason: &str,
+    actor_id: Option<i64>,
+    request: Option<&Request>,
+) -> laravel::Result<()> {
+    let row = db::query!(
+        "SELECT id, employee_id, document_type, title, document_number, file_path, original_filename
+         FROM employee_documents
+         WHERE id = {document_id} AND employee_id = {employee_id}
+         LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let file_path: String = row.try_get("file_path")?;
+    let old_v = json!({
+        "employee_id": employee_id,
+        "document_type": row.try_get::<String>("document_type")?,
+        "title": row.try_get::<String>("title")?,
+        "document_number": row.try_get::<Option<String>>("document_number")?,
+        "original_filename": row.try_get::<String>("original_filename")?,
+    });
+
+    db::query!("DELETE FROM employee_documents WHERE id = {document_id}")
+        .delete()
+        .await?;
+    storage_compat::delete_private_file(&file_path).await?;
+
+    audit::record(
+        actor_id,
+        "employee_document_deleted",
+        AUDITABLE_DOCUMENT,
+        Some(document_id),
+        Some(&old_v),
+        None,
+        Some(reason.trim()),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(())
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProvisionedCredentials {
+    pub user_id: i64,
+    pub nik_login: String,
+    pub plain_password: String,
+    pub email_sent: bool,
+    pub recipient_email: Option<String>,
+}
+
+pub fn generate_secure_password() -> String {
+    let seq = FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0) as u64;
+    let seed = nanos ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let digits = (seed % 9000) + 1000;
+    const UPPER: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const LOWER: &[u8] = b"abcdefghjkmnpqrstuvwxyz";
+    let c1 = UPPER[((seed >> 8) as usize) % UPPER.len()] as char;
+    let c2 = LOWER[((seed >> 16) as usize) % LOWER.len()] as char;
+    let c3 = UPPER[((seed >> 24) as usize) % UPPER.len()] as char;
+    let c4 = LOWER[((seed >> 32) as usize) % LOWER.len()] as char;
+    format!("Yhs-{digits}{c1}{c2}{c3}{c4}")
+}
+
+pub async fn provision_account(
+    employee_id: i64,
+    send_email: bool,
+    actor_id: Option<i64>,
+    request: Option<&Request>,
+) -> laravel::Result<ProvisionedCredentials> {
+    let emp_row = db::query!(
+        "SELECT id, employee_code, full_name, email
+         FROM employees WHERE id = {employee_id} AND deleted_at IS NULL LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let nik_login = emp_row.try_get::<String>("employee_code")?.trim().to_ascii_uppercase();
+    let full_name: String = emp_row.try_get("full_name")?;
+    let email_opt = emp_row
+        .try_get::<Option<String>>("email")?
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    if send_email && email_opt.is_none() {
+        invalid!(email => format!(
+            "Karyawan {full_name} ({nik_login}) tidak memiliki alamat email. Hapus centang kirim email untuk membuat akun login NIK & kata sandi otomatis tanpa email."
+        ));
+    }
+
+    let plain_password = generate_secure_password();
+    let hashed = hash::make(&plain_password).await?;
+    let hashed_str = hashed.as_str().to_string();
+
+    let existing_id: Option<i64> = if let Some(ref em) = email_opt {
+        db::query!(
+            "SELECT id FROM users
+             WHERE employee_id = {employee_id}
+                OR UPPER(COALESCE(username, '')) = {nik_login}
+                OR LOWER(COALESCE(email, '')) = {em}
+             ORDER BY id ASC LIMIT 1"
+        )
+        .scalar()
+        .await?
+    } else {
+        db::query!(
+            "SELECT id FROM users
+             WHERE employee_id = {employee_id}
+                OR UPPER(COALESCE(username, '')) = {nik_login}
+             ORDER BY id ASC LIMIT 1"
+        )
+        .scalar()
+        .await?
+    };
+
+    let is_new = existing_id.is_none();
+    let uid = if let Some(id) = existing_id {
+        db::query!(
+            "UPDATE users
+             SET employee_id = {employee_id},
+                 name = {full_name},
+                 username = {nik_login},
+                 email = COALESCE({email_opt}, email),
+                 password = {hashed_str},
+                 is_active = true,
+                 must_change_password = true,
+                 password_sent_at = CASE WHEN {send_email} THEN NOW() ELSE password_sent_at END,
+                 updated_at = NOW()
+             WHERE id = {id}"
+        )
+        .update()
+        .await?;
+        id
+    } else {
+        let row = db::query!(
+            "INSERT INTO users
+                (employee_id, name, username, email, password, is_active, must_change_password,
+                 password_sent_at, created_at, updated_at)
+             VALUES
+                ({employee_id}, {full_name}, {nik_login}, {email_opt}, {hashed_str}, true, true,
+                 CASE WHEN {send_email} THEN NOW() ELSE NULL END, NOW(), NOW())
+             RETURNING id"
+        )
+        .select_one()
+        .await?
+        .expect("provisioned user id");
+        row.try_get("id")?
+    };
+
+    let role_cnt: i64 = db::query!(
+        "SELECT COUNT(*) FROM model_has_roles WHERE model_id = {uid} AND model_type = {SPATIE_USER_MODEL_TYPE}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if role_cnt == 0 {
+        let emp_role_id: i64 = match db::query!("SELECT id FROM roles WHERE name = {ROLE_EMPLOYEE} LIMIT 1")
+            .scalar()
+            .await?
+        {
+            Some(rid) => rid,
+            None => {
+                let r = db::query!(
+                    "INSERT INTO roles (name, guard_name, created_at, updated_at)
+                     VALUES ({ROLE_EMPLOYEE}, 'web', NOW(), NOW()) RETURNING id"
+                )
+                .select_one()
+                .await?
+                .expect("employee role id");
+                r.try_get("id")?
+            }
+        };
+        db::query!(
+            "INSERT INTO model_has_roles (role_id, model_type, model_id)
+             VALUES ({emp_role_id}, {SPATIE_USER_MODEL_TYPE}, {uid})
+             ON CONFLICT DO NOTHING"
+        )
+        .insert()
+        .await?;
+    }
+
+    let action = if is_new {
+        "employee_account_provisioned"
+    } else {
+        "employee_password_reset_generated"
+    };
+    let payload = json!({
+        "employee_id": employee_id,
+        "nik_login": nik_login,
+        "email": email_opt,
+        "email_dispatched": send_email,
+    });
+    audit::record(
+        actor_id,
+        action,
+        AUDITABLE_USER,
+        Some(uid),
+        None,
+        Some(&payload),
+        Some("Generate password login otomatis untuk karyawan"),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(ProvisionedCredentials {
+        user_id: uid,
+        nik_login,
+        plain_password,
+        email_sent: false,
+        recipient_email: email_opt,
+    })
+}
+
+pub async fn change_own_password(
+    user: &User,
+    current_password: &str,
+    new_password: &str,
+    request: Option<&Request>,
+) -> laravel::Result<()> {
+    if !hash::check(current_password, &user.password).await {
+        invalid!(current_password => "Kata sandi saat ini tidak sesuai.");
+    }
+    if new_password.len() < 8 {
+        invalid!(new_password => "Kata sandi baru minimal 8 karakter.");
+    }
+
+    let hashed = hash::make(new_password).await?;
+    let hashed_str = hashed.as_str().to_string();
+    let uid = user.id;
+
+    db::query!(
+        "UPDATE users
+         SET password = {hashed_str}, must_change_password = false, updated_at = NOW()
+         WHERE id = {uid}"
+    )
+    .update()
+    .await?;
+
+    let audit_val = json!({ "must_change_password": false });
+    audit::record(
+        Some(uid),
+        "user_password_changed",
+        AUDITABLE_USER,
+        Some(uid),
+        None,
+        Some(&audit_val),
+        Some("Pengguna memperbarui kata sandi akun"),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(())
 }
