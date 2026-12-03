@@ -21,6 +21,11 @@ interface AppHeaderProps {
         | 'employees'
         | 'history'
         | 'hrd'
+        | 'production'
+        | 'qc'
+        | 'ie'
+        | 'hse'
+        | 'five_s'
         | 'kpi'
         | 'corrections'
         | 'audit'
@@ -56,8 +61,38 @@ export default function AppHeader({ active }: AppHeaderProps) {
         {
             id: 'hrd',
             href: '/hrd',
-            label: 'Penilaian HRD',
+            label: 'HRD',
             show: hasPerm('hrd.view'),
+        },
+        {
+            id: 'production',
+            href: '/production',
+            label: 'Produksi',
+            show: hasPerm('production.view'),
+        },
+        {
+            id: 'qc',
+            href: '/qc',
+            label: 'QC',
+            show: hasPerm('qc.view'),
+        },
+        {
+            id: 'ie',
+            href: '/ie',
+            label: 'IE & Skill',
+            show: hasPerm('ie.view'),
+        },
+        {
+            id: 'hse',
+            href: '/hse',
+            label: 'K3 / HSE',
+            show: hasPerm('hse.view'),
+        },
+        {
+            id: 'five_s',
+            href: '/five-s',
+            label: 'Audit 5R',
+            show: hasPerm('five-s.view'),
         },
         {
             id: 'kpi',

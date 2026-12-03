@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use crate::audit;
 use crate::hrd::scoring::{format_e2, parse_e2};
 
+pub mod runtime;
+
 const AUDITABLE_PROFILE: &str = r"App\Modules\Kpi\Models\AssessmentProfile";
 const AUDITABLE_INDICATOR: &str = r"App\Modules\Kpi\Models\AssessmentIndicator";
 const AUDITABLE_FORMULA: &str = r"App\Modules\Kpi\Models\AssessmentFormula";
@@ -234,19 +236,19 @@ const PRODUCTION_FLOOR_FAMILIES: [&str; 9] = [
     "ironing",
 ];
 
-struct CanonicalSpec {
-    source: AssessmentSource,
-    code: &'static str,
-    name: &'static str,
-    weight_e2: i128,
-    formula_type: FormulaType,
-    formula_expression: &'static str,
-    parameters_json: &'static str,
-    description: &'static str,
-    data_source: &'static str,
+pub(crate) struct CanonicalSpec {
+    pub(crate) source: AssessmentSource,
+    pub(crate) code: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) weight_e2: i128,
+    pub(crate) formula_type: FormulaType,
+    pub(crate) formula_expression: &'static str,
+    pub(crate) parameters_json: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) data_source: &'static str,
 }
 
-fn canonical_specs(source: AssessmentSource, smv_enabled: bool) -> Vec<CanonicalSpec> {
+pub(crate) fn canonical_specs(source: AssessmentSource, smv_enabled: bool) -> Vec<CanonicalSpec> {
     match (source, smv_enabled) {
         (AssessmentSource::Production, false) => vec![
             CanonicalSpec {

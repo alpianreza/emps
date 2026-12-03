@@ -1,8 +1,14 @@
 pub mod auth;
 pub mod dashboard;
 pub mod employees;
+pub mod five_s;
 pub mod governance;
 pub mod hrd;
+pub mod hse;
+pub mod ie;
 pub mod kpi;
+pub mod op_common;
 pub mod organization;
+pub mod production;
+pub mod qc;
 pub mod welcome;

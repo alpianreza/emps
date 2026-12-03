@@ -54,6 +54,41 @@ export default function Dashboard({ roles, permissionsCount, laravelVersion }: P
             show: can('kpi.view'),
         },
         {
+            href: '/production',
+            title: 'Penilaian Produksi & Line',
+            desc: 'Pencapaian target & produktivitas manpower Line (Non-SMV) maupun Earned SMV individu.',
+            badge: 'Wave 4',
+            show: can('production.view'),
+        },
+        {
+            href: '/qc',
+            title: 'Quality Control (QC)',
+            desc: 'Defect aktual, First Pass Yield (FPY), dan rework murni oleh Inspektor QC.',
+            badge: 'Wave 4',
+            show: can('qc.view'),
+        },
+        {
+            href: '/ie',
+            title: 'IE & Skill Matrix (L0–L4)',
+            desc: 'Asesmen kompetensi terverifikasi berkala, skill matrix, dan standar SMV.',
+            badge: 'Wave 4',
+            show: can('ie.view'),
+        },
+        {
+            href: '/hse',
+            title: 'K3 / Safety Inspection (HSE)',
+            desc: 'Checklist keselamatan 6-item, APD, kepatuhan SOP, dan verifikasi pelanggaran K3.',
+            badge: 'Wave 4',
+            show: can('hse.view'),
+        },
+        {
+            href: '/five-s',
+            title: 'Audit 5R (Ringkas–Rajin)',
+            desc: 'Checklist 5 pilar × 4 item objektif serta tindak lanjut temuan operasional.',
+            badge: 'Wave 4',
+            show: can('five-s.view'),
+        },
+        {
             href: '/corrections',
             title: 'Pengajuan Koreksi Data',
             desc: 'Permintaan koreksi ter-whitelist dengan bukti SHA-256 wajib & approval 2-tahap HRD Manager → Manajemen.',
@@ -124,7 +159,7 @@ export default function Dashboard({ roles, permissionsCount, laravelVersion }: P
                                     Status Migrasi
                                 </p>
                                 <p className="mt-1.5 text-sm font-semibold text-emerald-900">
-                                    Wave 1–3 Aktif · HRD, Organisasi, KPI &amp; Tata Kelola
+                                    Wave 1–4 Aktif · HRD, Organisasi, KPI, Tata Kelola &amp; 5 Modul Operasional
                                 </p>
                             </div>
                         </div>

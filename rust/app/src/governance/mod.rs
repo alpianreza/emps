@@ -1376,3 +1376,36 @@ fn target_auditable_type(table: &str) -> &'static str {
 fn parse_bool(raw: &str) -> bool {
     matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
 }
+
+/// Prevent inserting or directly mutating operational source records whose date falls within a
+/// `locked` assessment period. Mirrors PHP `PeriodLockGuard::assertDateNotLocked`.
+pub async fn assert_date_not_locked(date: NaiveDate, field: &str) -> laravel::Result<()> {
+    let date_str = date.format("%Y-%m-%d").to_string();
+    let locked_code: Option<String> = db::query!(
+        "SELECT code FROM assessment_periods
+         WHERE status = 'locked'
+           AND start_date <= CAST({date_str} AS date)
+           AND end_date >= CAST({date_str} AS date)
+         LIMIT 1"
+    )
+    .scalar()
+    .await?;
+
+    if let Some(code) = locked_code {
+        let msg = format!(
+            "Periode penilaian {code} berstatus terkunci (LOCKED). Perubahan atau pencatatan data pada tanggal {date_str} diblokir; gunakan mekanisme Correction Request setelah periode dibuka resmi."
+        );
+        match field {
+            "record_date" => invalid!(record_date => msg),
+            "work_date" => invalid!(work_date => msg),
+            "inspection_date" => invalid!(inspection_date => msg),
+            "assessment_date" => invalid!(assessment_date => msg),
+            "period_date" => invalid!(period_date => msg),
+            "violation_date" => invalid!(violation_date => msg),
+            "audit_date" => invalid!(audit_date => msg),
+            _ => invalid!(date => msg),
+        }
+    }
+
+    Ok(())
+}

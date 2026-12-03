@@ -2,7 +2,9 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::http::middleware::{LimitUploads, PreventRequestForgery};
 use laravel::prelude::*;
 
-use crate::http::handlers::{auth, dashboard, employees, governance, hrd, kpi, organization};
+use crate::http::handlers::{
+    auth, dashboard, employees, five_s, governance, hrd, hse, ie, kpi, organization, production, qc,
+};
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -13,6 +15,49 @@ pub fn routes(route: &mut Router) {
     route.middleware(Authenticate).group(|route| {
         route.get("/", async || Redirect::to("/dashboard"));
         route.get("/dashboard", dashboard::show);
+
+        // Wave 4: Operational Modules (Non-HRD)
+        route.get("/production", production::index);
+        route.post("/production/line-outputs", production::store_line_output);
+        route.post("/production/outputs", production::store_output);
+        route.post("/production/orders", production::store_order);
+        route.post("/production/operations", production::store_operation);
+        route.post("/production/downtime", production::store_downtime);
+        route.post("/production/working-hours", production::store_working_hour);
+
+        route.get("/qc", qc::index);
+        route.post("/qc/line-inspections", qc::store_line_inspection);
+        route.post("/qc/inspections", qc::store_inspection);
+        route.post("/qc/defects/{id}/investigate", qc::investigate_defect);
+
+        route.get("/ie", ie::index);
+        route
+            .post("/ie/assessments", ie::store_assessment)
+            .middleware(LimitUploads::megabytes(10));
+        route.post("/ie/assessments/{id}/verify", ie::verify_assessment);
+        route.get("/ie/assessments/{id}/evidence", ie::download_assessment_evidence);
+        route.post("/ie/efficiency", ie::store_efficiency);
+        route.post("/ie/efficiency/sync-production", ie::sync_production_efficiency);
+        route.post("/ie/smv-standards", ie::store_smv_standard);
+        route.post("/ie/skill-categories", ie::store_skill_category);
+
+        route.get("/hse", hse::index);
+        route
+            .post("/hse/inspections", hse::store_inspection)
+            .middleware(LimitUploads::megabytes(10));
+        route.get("/hse/inspections/{id}/evidence", hse::download_inspection_evidence);
+        route
+            .post("/hse/violations", hse::store_violation)
+            .middleware(LimitUploads::megabytes(10));
+        route.post("/hse/violations/{id}/review", hse::review_violation);
+        route.get("/hse/violations/{id}/evidence", hse::download_violation_evidence);
+
+        route.get("/five-s", five_s::index);
+        route
+            .post("/five-s/audits", five_s::store_audit)
+            .middleware(LimitUploads::megabytes(10));
+        route.get("/five-s/audits/{id}/evidence", five_s::download_audit_evidence);
+        route.post("/five-s/findings/{id}/status", five_s::update_finding_status);
 
         // Wave 3: KPI Configuration & Governance
         route.get("/kpi", kpi::index);

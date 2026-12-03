@@ -10,6 +10,7 @@ pub mod http;
 pub mod kpi;
 pub mod listeners;
 pub mod models;
+pub mod operations;
 pub mod organization;
 pub mod routes;
 #[path = "../database/seeders/mod.rs"]

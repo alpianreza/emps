@@ -741,7 +741,7 @@ fn resolve_profile<'a>(profiles: &'a [ProfileRow], org: &EmployeeOrg) -> Option<
     None
 }
 
-fn normalize_job_family_alias(job_family: &str) -> Option<&'static str> {
+pub fn normalize_job_family_alias(job_family: &str) -> Option<&'static str> {
     match job_family.trim().to_ascii_lowercase().as_str() {
         "production_sewing" => Some("sewing"),
         "production_cutting" => Some("cutting"),
@@ -792,26 +792,67 @@ pub fn pct_e2(numerator: i64, denominator: i64) -> i128 {
     round2_from_e6(raw_e6)
 }
 
-fn round2_from_e6(val_e6: i128) -> i128 {
+pub fn round2_from_e6(val_e6: i128) -> i128 {
     let neg = val_e6 < 0;
     let abs = val_e6.abs();
     let rounded = (abs + 5_000) / 10_000;
     if neg && rounded != 0 { -rounded } else { rounded }
 }
 
-fn round2_from_e4(val_e4: i128) -> i128 {
+pub fn round2_from_e4(val_e4: i128) -> i128 {
     let neg = val_e4 < 0;
     let abs = val_e4.abs();
     let rounded = (abs + 50) / 100;
     if neg && rounded != 0 { -rounded } else { rounded }
 }
 
-fn clamp_e2(val_e2: i128) -> i128 {
+pub fn clamp_e2(val_e2: i128) -> i128 {
     val_e2.clamp(0, 10_000)
 }
 
-fn clamp_e4(val_e4: i128) -> i128 {
+pub fn clamp_e4(val_e4: i128) -> i128 {
     val_e4.clamp(0, 1_000_000)
+}
+
+pub fn parse_e4(raw: &str) -> i128 {
+    let s = raw.trim();
+    if s.is_empty() {
+        return 0;
+    }
+    let (neg, rest) = match s.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let mut parts = rest.splitn(2, '.');
+    let whole: i128 = parts.next().unwrap_or("0").parse().unwrap_or(0);
+    let frac_str = parts.next().unwrap_or("");
+    let digits: Vec<u8> = frac_str
+        .bytes()
+        .take_while(|b| b.is_ascii_digit())
+        .map(|b| b - b'0')
+        .collect();
+    let d1 = i128::from(*digits.first().unwrap_or(&0));
+    let d2 = i128::from(*digits.get(1).unwrap_or(&0));
+    let d3 = i128::from(*digits.get(2).unwrap_or(&0));
+    let d4 = i128::from(*digits.get(3).unwrap_or(&0));
+    let d5 = i128::from(*digits.get(4).unwrap_or(&0));
+    let mut val = whole * 10_000 + d1 * 1_000 + d2 * 100 + d3 * 10 + d4;
+    if d5 >= 5 {
+        val += 1;
+    }
+    if neg && val != 0 { -val } else { val }
+}
+
+pub fn format_e4(val_e4: i128) -> String {
+    let neg = val_e4 < 0;
+    let abs = val_e4.abs();
+    let whole = abs / 10_000;
+    let frac = abs % 10_000;
+    if neg && abs != 0 {
+        format!("-{whole}.{frac:04}")
+    } else {
+        format!("{whole}.{frac:04}")
+    }
 }
 
 /// Parse a decimal string such as `"25.00"`, `"5"`, or `"12.345"` to exact scale-2 integer.
