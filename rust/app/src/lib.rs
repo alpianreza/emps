@@ -3,6 +3,7 @@ pub mod audit;
 pub mod config;
 mod console;
 pub mod events;
+pub mod hrd;
 pub mod http;
 pub mod listeners;
 pub mod models;
