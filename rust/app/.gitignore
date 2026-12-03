@@ -16,3 +16,4 @@
 .env
 .env.testing
 /.cargo/config.local.toml
+/storage/framework/
