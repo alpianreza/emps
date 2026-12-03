@@ -2,7 +2,7 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::http::middleware::{LimitUploads, PreventRequestForgery};
 use laravel::prelude::*;
 
-use crate::http::handlers::{auth, dashboard, employees, hrd, organization};
+use crate::http::handlers::{auth, dashboard, employees, governance, hrd, kpi, organization};
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -13,6 +13,35 @@ pub fn routes(route: &mut Router) {
     route.middleware(Authenticate).group(|route| {
         route.get("/", async || Redirect::to("/dashboard"));
         route.get("/dashboard", dashboard::show);
+
+        // Wave 3: KPI Configuration & Governance
+        route.get("/kpi", kpi::index);
+        route.post("/kpi/profiles", kpi::save_profile);
+        route.post("/kpi/profiles/{id}/weights", kpi::save_weights);
+        route.post("/kpi/profiles/{id}/indicators", kpi::store_indicator);
+        route.post("/kpi/indicators/{id}", kpi::update_indicator);
+        route.post("/kpi/indicators/{id}/formulas", kpi::publish_formula);
+        route.post("/kpi/sync-simplified", kpi::sync_simplified);
+
+        route.get("/settings", governance::settings_index);
+        route.post("/settings", governance::save_settings);
+        route.post("/settings/users/{id}", governance::update_user_access);
+
+        route.get("/periods", governance::periods_index);
+        route.post("/periods", governance::create_period);
+        route.post("/periods/{id}/lock", governance::lock_period);
+        route.post("/periods/{id}/unlock", governance::unlock_period);
+
+        route.get("/audit-logs", governance::audit_logs_index);
+
+        route.get("/corrections", governance::corrections_index);
+        route.get("/corrections/sources", governance::correction_sources);
+        route
+            .post("/corrections", governance::submit_correction)
+            .middleware(LimitUploads::megabytes(10));
+        route.post("/corrections/{id}/approve", governance::approve_correction);
+        route.post("/corrections/{id}/reject", governance::reject_correction);
+        route.get("/governance/evidence/{id}/download", governance::download_evidence);
 
         // Wave 2: Organization & Master Employee
         route.get("/organization", organization::index);

@@ -15,7 +15,16 @@ interface SharedProps {
 }
 
 interface AppHeaderProps {
-    active: 'dashboard' | 'organization' | 'employees' | 'history' | 'hrd';
+    active:
+        | 'dashboard'
+        | 'organization'
+        | 'employees'
+        | 'history'
+        | 'hrd'
+        | 'kpi'
+        | 'corrections'
+        | 'audit'
+        | 'settings';
 }
 
 export default function AppHeader({ active }: AppHeaderProps) {
@@ -49,6 +58,38 @@ export default function AppHeader({ active }: AppHeaderProps) {
             href: '/hrd',
             label: 'Penilaian HRD',
             show: hasPerm('hrd.view'),
+        },
+        {
+            id: 'kpi',
+            href: '/kpi',
+            label: 'KPI',
+            show: hasPerm('kpi.view'),
+        },
+        {
+            id: 'corrections',
+            href: '/corrections',
+            label: 'Koreksi',
+            show:
+                hasPerm('corrections.submit') ||
+                hasPerm('corrections.view-any') ||
+                hasPerm('corrections.approve'),
+        },
+        {
+            id: 'audit',
+            href: '/audit-logs',
+            label: 'Audit Log',
+            show: hasPerm('audit-logs.view'),
+        },
+        {
+            id: 'settings',
+            href: '/settings',
+            label: 'Pengaturan',
+            show:
+                hasPerm('settings.manage') ||
+                hasPerm('users.manage') ||
+                hasPerm('periods.manage') ||
+                hasPerm('periods.lock') ||
+                hasPerm('periods.unlock'),
         },
     ] as const;
 

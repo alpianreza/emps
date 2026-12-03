@@ -46,6 +46,42 @@ export default function Dashboard({ roles, permissionsCount, laravelVersion }: P
             badge: 'Wave 2',
             show: can('movements.view-any'),
         },
+        {
+            href: '/kpi',
+            title: 'Konfigurasi KPI & Bobot',
+            desc: 'Profil jabatan, bobot modul tepat 100.00%, versi rumus immutable, dan sinkronisasi mode SMV.',
+            badge: 'Wave 3',
+            show: can('kpi.view'),
+        },
+        {
+            href: '/corrections',
+            title: 'Pengajuan Koreksi Data',
+            desc: 'Permintaan koreksi ter-whitelist dengan bukti SHA-256 wajib & approval 2-tahap HRD Manager → Manajemen.',
+            badge: 'Wave 3',
+            show:
+                can('corrections.submit') ||
+                can('corrections.view-any') ||
+                can('corrections.approve'),
+        },
+        {
+            href: '/audit-logs',
+            title: 'Audit Log Sistem (Immutable)',
+            desc: 'Pencarian & pemeriksaan JSON diff aktivitas kritis pada sistem EPMS.',
+            badge: 'Wave 3',
+            show: can('audit-logs.view'),
+        },
+        {
+            href: '/settings',
+            title: 'Pengaturan, RBAC & Periode',
+            desc: 'Syarat Karyawan Tetap (PKWTT), manajemen role RBAC, sakelar SMV, dan kunci/buka periode.',
+            badge: 'Wave 3',
+            show:
+                can('settings.manage') ||
+                can('users.manage') ||
+                can('periods.manage') ||
+                can('periods.lock') ||
+                can('periods.unlock'),
+        },
     ].filter((m) => m.show);
 
     return (
@@ -88,7 +124,7 @@ export default function Dashboard({ roles, permissionsCount, laravelVersion }: P
                                     Status Migrasi
                                 </p>
                                 <p className="mt-1.5 text-sm font-semibold text-emerald-900">
-                                    Wave 1 &amp; Wave 2 Aktif · HRD, Organisasi &amp; Karyawan
+                                    Wave 1–3 Aktif · HRD, Organisasi, KPI &amp; Tata Kelola
                                 </p>
                             </div>
                         </div>
