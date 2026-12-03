@@ -13,6 +13,7 @@ pub mod models;
 pub mod operations;
 pub mod organization;
 pub mod routes;
+pub mod scoring;
 #[path = "../database/seeders/mod.rs"]
 pub mod seeders;
 pub mod testing;

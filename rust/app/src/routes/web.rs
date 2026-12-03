@@ -3,7 +3,7 @@ use laravel::http::middleware::{LimitUploads, PreventRequestForgery};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    auth, dashboard, employees, five_s, governance, hrd, hse, ie, kpi, organization, production, qc,
+    auth, dashboard, employees, five_s, governance, hrd, hse, ie, kpi, organization, production, qc, reports, scoring,
 };
 
 pub fn routes(route: &mut Router) {
@@ -15,6 +15,46 @@ pub fn routes(route: &mut Router) {
     route.middleware(Authenticate).group(|route| {
         route.get("/", async || Redirect::to("/dashboard"));
         route.get("/dashboard", dashboard::show);
+
+        // Wave 5: Composite Scoring Engine, Snapshots, Historical, PKWTT, Ranking & Exports
+        route.get("/scoring", scoring::scoring_index);
+        route.post("/scoring/periods", scoring::create_period_action);
+        route.post("/scoring/calculate", scoring::calculate_period_action);
+        route.post("/scoring/recalculate/{id}", scoring::recalculate_result_action);
+        route.post("/scoring/lock", scoring::lock_period_action);
+        route.post("/scoring/unlock", scoring::unlock_period_action);
+
+        route.get("/historical-performance", scoring::historical_index);
+        route.post("/historical-performance/sync", scoring::sync_historical_action);
+
+        route.get("/permanent-recommendations", scoring::permanent_index);
+        route.post(
+            "/permanent-recommendations/generate",
+            scoring::generate_permanent_action,
+        );
+        route.post(
+            "/permanent-recommendations/{id}/decide",
+            scoring::decide_permanent_action,
+        );
+
+        route.get("/ranking", scoring::ranking_index);
+
+        route.get("/reports", reports::index);
+        route.get("/reports/employee-dossier/{id}/pdf", reports::employee_dossier_pdf);
+        route.get("/reports/period-scoring/{format}", reports::period_scoring);
+        route.get(
+            "/reports/permanent-recommendations/{format}",
+            reports::permanent_recommendations,
+        );
+        route.get("/reports/employee-ranking/{format}", reports::employee_ranking);
+        route.get(
+            "/reports/historical-performance/{format}",
+            reports::historical_performance,
+        );
+        route.get("/reports/hrd-summary/xlsx", reports::hrd_summary_xlsx);
+        route.get("/reports/production-smv/xlsx", reports::production_smv_xlsx);
+        route.get("/reports/qc-defect-attribution/xlsx", reports::qc_defect_xlsx);
+        route.get("/reports/ie-hse-fives/xlsx", reports::ie_hse_five_s_xlsx);
 
         // Wave 4: Operational Modules (Non-HRD)
         route.get("/production", production::index);

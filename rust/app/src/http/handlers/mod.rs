@@ -11,4 +11,6 @@ pub mod op_common;
 pub mod organization;
 pub mod production;
 pub mod qc;
+pub mod reports;
+pub mod scoring;
 pub mod welcome;

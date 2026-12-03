@@ -26,6 +26,11 @@ interface AppHeaderProps {
         | 'ie'
         | 'hse'
         | 'five_s'
+        | 'scoring'
+        | 'historical'
+        | 'permanent'
+        | 'ranking'
+        | 'reports'
         | 'kpi'
         | 'corrections'
         | 'audit'
@@ -93,6 +98,36 @@ export default function AppHeader({ active }: AppHeaderProps) {
             href: '/five-s',
             label: 'Audit 5R',
             show: hasPerm('five-s.view'),
+        },
+        {
+            id: 'scoring',
+            href: '/scoring',
+            label: 'Mesin Skor',
+            show: hasPerm('scoring.view'),
+        },
+        {
+            id: 'historical',
+            href: '/historical-performance',
+            label: 'Histori',
+            show: hasPerm('scoring.view'),
+        },
+        {
+            id: 'permanent',
+            href: '/permanent-recommendations',
+            label: 'Rekomendasi PKWTT',
+            show: hasPerm('kartap.view'),
+        },
+        {
+            id: 'ranking',
+            href: '/ranking',
+            label: 'Peringkat',
+            show: hasPerm('ranking.view'),
+        },
+        {
+            id: 'reports',
+            href: '/reports',
+            label: 'Laporan',
+            show: hasPerm('reports.view'),
         },
         {
             id: 'kpi',
