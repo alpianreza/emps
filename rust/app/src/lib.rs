@@ -2,11 +2,13 @@ mod app;
 pub mod audit;
 pub mod config;
 mod console;
+pub mod employee;
 pub mod events;
 pub mod hrd;
 pub mod http;
 pub mod listeners;
 pub mod models;
+pub mod organization;
 pub mod routes;
 #[path = "../database/seeders/mod.rs"]
 pub mod seeders;

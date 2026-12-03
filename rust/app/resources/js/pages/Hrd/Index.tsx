@@ -1,14 +1,6 @@
-import { Form, Head, Link, router, usePage } from '@inertiajs/react';
+import { Head, router, usePage } from '@inertiajs/react';
 import { useState } from 'react';
-
-interface SharedUser {
-    id: number;
-    name: string;
-    email: string | null;
-    username: string | null;
-    roles: string[];
-    permissions: string[];
-}
+import AppHeader, { type SharedUser } from '../../components/AppHeader';
 
 interface DepartmentOption {
     id: number;
@@ -298,7 +290,6 @@ export default function HrdIndex({
     detail,
 }: PageProps) {
     const page = usePage<PageProps>();
-    const user = page.props.auth.user;
     const errors = page.props.errors ?? {};
     const flash = (page.flash ?? {}) as Record<string, unknown>;
 
@@ -419,66 +410,7 @@ export default function HrdIndex({
         <>
             <Head title="Penilaian HRD — EPMS | PT YoungHyun Star" />
             <div className="min-h-screen bg-slate-50 text-slate-900">
-                <header className="bg-white border-b border-slate-200">
-                    <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-                        <div className="flex items-center gap-6">
-                            <Link href="/dashboard" className="flex items-center gap-3">
-                                <img
-                                    src="/images/logo-yhs-icon.png"
-                                    alt="YHS"
-                                    className="h-8 w-8 object-contain"
-                                />
-                                <div>
-                                    <p className="text-sm font-semibold text-slate-900 leading-tight">
-                                        EPMS PT YoungHyun Star
-                                    </p>
-                                    <p className="text-[11px] text-slate-500">
-                                        Laravel for Rust · Wave 1
-                                    </p>
-                                </div>
-                            </Link>
-
-                            <nav className="hidden sm:flex items-center gap-1 text-xs font-medium">
-                                <Link
-                                    href="/dashboard"
-                                    className="rounded-lg px-3 py-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                                >
-                                    Dashboard
-                                </Link>
-                                <Link
-                                    href="/hrd"
-                                    className="rounded-lg px-3 py-1.5 bg-slate-900 text-white"
-                                >
-                                    Penilaian HRD
-                                </Link>
-                            </nav>
-                        </div>
-
-                        <div className="flex items-center gap-4">
-                            {user && (
-                                <div className="text-right hidden sm:block">
-                                    <p className="text-xs font-semibold text-slate-900">
-                                        {user.name}
-                                    </p>
-                                    <p className="text-[11px] text-slate-500 font-mono">
-                                        {user.username ?? user.email}
-                                    </p>
-                                </div>
-                            )}
-                            <Form action="/logout" method="post">
-                                {({ processing }) => (
-                                    <button
-                                        type="submit"
-                                        disabled={processing}
-                                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-                                    >
-                                        Keluar
-                                    </button>
-                                )}
-                            </Form>
-                        </div>
-                    </div>
-                </header>
+                <AppHeader active="hrd" />
 
                 <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">

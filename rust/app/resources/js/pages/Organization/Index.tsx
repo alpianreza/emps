@@ -1,0 +1,872 @@
+import { Head, router, usePage } from '@inertiajs/react';
+import { useState } from 'react';
+import AppHeader from '../../components/AppHeader';
+
+interface DepartmentRow {
+    id: number;
+    code: string;
+    name: string;
+    parent_id: number | null;
+    parent_name: string | null;
+    description: string | null;
+    is_active: boolean;
+    active_employees_count: number;
+}
+
+interface SectionRow {
+    id: number;
+    department_id: number;
+    department_name: string;
+    code: string;
+    name: string;
+    description: string | null;
+    is_active: boolean;
+    active_employees_count: number;
+}
+
+interface PositionRow {
+    id: number;
+    department_id: number;
+    department_name: string;
+    section_id: number | null;
+    section_name: string | null;
+    code: string;
+    name: string;
+    level: number;
+    job_family: string;
+    description: string | null;
+    is_active: boolean;
+    active_employees_count: number;
+}
+
+interface WorkLocationRow {
+    id: number;
+    code: string;
+    name: string;
+    address: string | null;
+    city: string | null;
+    is_active: boolean;
+    active_employees_count: number;
+}
+
+interface PageProps {
+    canManage: boolean;
+    filters: { tab: string; search: string };
+    departments: DepartmentRow[];
+    sections: SectionRow[];
+    positions: PositionRow[];
+    locations: WorkLocationRow[];
+    errors?: Record<string, string>;
+    [key: string]: unknown;
+}
+
+type ModalMode =
+    | { kind: 'department'; row: DepartmentRow | null }
+    | { kind: 'section'; row: SectionRow | null }
+    | { kind: 'position'; row: PositionRow | null }
+    | { kind: 'location'; row: WorkLocationRow | null }
+    | null;
+
+const JOB_FAMILIES = [
+    'production_sewing',
+    'production_cutting',
+    'production_finishing',
+    'production_packing',
+    'qc_inspector',
+    'ie_staff',
+    'maintenance_tech',
+    'warehouse_staff',
+    'sample_maker',
+    'ppic_staff',
+    'hrd_staff',
+    'hse_officer',
+    'security',
+    'admin_staff',
+    'general_affairs',
+    'general',
+];
+
+export default function OrganizationIndex({
+    canManage,
+    filters,
+    departments,
+    sections,
+    positions,
+    locations,
+}: PageProps) {
+    const page = usePage<PageProps>();
+    const errors = page.props.errors ?? {};
+    const flash = (page.flash ?? {}) as Record<string, unknown>;
+    const toast = typeof flash.toast === 'string' ? flash.toast : null;
+
+    const [search, setSearch] = useState(filters.search);
+    const [modal, setModal] = useState<ModalMode>(null);
+    const [busy, setBusy] = useState(false);
+
+    // Form state shared cleanly across modal types
+    const [fCode, setFCode] = useState('');
+    const [fName, setFName] = useState('');
+    const [fDeptId, setFDeptId] = useState<string>('');
+    const [fSecId, setFSecId] = useState<string>('');
+    const [fParentId, setFParentId] = useState<string>('');
+    const [fLevel, setFLevel] = useState<string>('1');
+    const [fJobFamily, setFJobFamily] = useState<string>('general');
+    const [fAddress, setFAddress] = useState('');
+    const [fCity, setFCity] = useState('');
+    const [fDesc, setFDesc] = useState('');
+    const [fActive, setFActive] = useState(true);
+
+    function visitOrg(tab: string, q: string) {
+        const params: Record<string, string> = {};
+        if (tab !== 'departments') params.tab = tab;
+        if (q.trim()) params.search = q.trim();
+        router.get('/organization', params, { preserveState: true, preserveScroll: true });
+    }
+
+    function openCreateModal() {
+        setFCode('');
+        setFName('');
+        setFDeptId(departments[0] ? String(departments[0].id) : '');
+        setFSecId('');
+        setFParentId('');
+        setFLevel('1');
+        setFJobFamily('general');
+        setFAddress('');
+        setFCity('');
+        setFDesc('');
+        setFActive(true);
+
+        if (filters.tab === 'departments') setModal({ kind: 'department', row: null });
+        else if (filters.tab === 'sections') setModal({ kind: 'section', row: null });
+        else if (filters.tab === 'positions') setModal({ kind: 'position', row: null });
+        else setModal({ kind: 'location', row: null });
+    }
+
+    function openEditDepartment(row: DepartmentRow) {
+        setFCode(row.code);
+        setFName(row.name);
+        setFParentId(row.parent_id ? String(row.parent_id) : '');
+        setFDesc(row.description ?? '');
+        setFActive(row.is_active);
+        setModal({ kind: 'department', row });
+    }
+
+    function openEditSection(row: SectionRow) {
+        setFCode(row.code);
+        setFName(row.name);
+        setFDeptId(String(row.department_id));
+        setFDesc(row.description ?? '');
+        setFActive(row.is_active);
+        setModal({ kind: 'section', row });
+    }
+
+    function openEditPosition(row: PositionRow) {
+        setFCode(row.code);
+        setFName(row.name);
+        setFDeptId(String(row.department_id));
+        setFSecId(row.section_id ? String(row.section_id) : '');
+        setFLevel(String(row.level));
+        setFJobFamily(row.job_family);
+        setFDesc(row.description ?? '');
+        setFActive(row.is_active);
+        setModal({ kind: 'position', row });
+    }
+
+    function openEditLocation(row: WorkLocationRow) {
+        setFCode(row.code);
+        setFName(row.name);
+        setFAddress(row.address ?? '');
+        setFCity(row.city ?? '');
+        setFActive(row.is_active);
+        setModal({ kind: 'location', row });
+    }
+
+    function submitModal(e: React.FormEvent) {
+        e.preventDefault();
+        if (!modal) return;
+        setBusy(true);
+
+        const opts = {
+            preserveScroll: true,
+            onFinish: () => setBusy(false),
+            onSuccess: () => setModal(null),
+        };
+
+        if (modal.kind === 'department') {
+            router.post(
+                '/organization/departments',
+                {
+                    id: modal.row?.id ?? null,
+                    code: fCode,
+                    name: fName,
+                    parent_id: fParentId ? Number(fParentId) : null,
+                    description: fDesc || null,
+                    is_active: fActive,
+                },
+                opts,
+            );
+        } else if (modal.kind === 'section') {
+            router.post(
+                '/organization/sections',
+                {
+                    id: modal.row?.id ?? null,
+                    department_id: Number(fDeptId),
+                    code: fCode,
+                    name: fName,
+                    description: fDesc || null,
+                    is_active: fActive,
+                },
+                opts,
+            );
+        } else if (modal.kind === 'position') {
+            router.post(
+                '/organization/positions',
+                {
+                    id: modal.row?.id ?? null,
+                    department_id: Number(fDeptId),
+                    section_id: fSecId ? Number(fSecId) : null,
+                    code: fCode,
+                    name: fName,
+                    level: Number(fLevel) || 1,
+                    job_family: fJobFamily,
+                    description: fDesc || null,
+                    is_active: fActive,
+                },
+                opts,
+            );
+        } else {
+            router.post(
+                '/organization/locations',
+                {
+                    id: modal.row?.id ?? null,
+                    code: fCode,
+                    name: fName,
+                    address: fAddress || null,
+                    city: fCity || null,
+                    is_active: fActive,
+                },
+                opts,
+            );
+        }
+    }
+
+    function toggleStatus(endpoint: string) {
+        router.post(endpoint, {}, { preserveScroll: true });
+    }
+
+    const tabs = [
+        { id: 'departments', label: `Departemen (${departments.length})` },
+        { id: 'sections', label: `Bagian / Section (${sections.length})` },
+        { id: 'positions', label: `Jabatan (${positions.length})` },
+        { id: 'locations', label: `Lokasi Kerja (${locations.length})` },
+    ];
+
+    const firstError = Object.values(errors)[0] ?? null;
+
+    return (
+        <>
+            <Head title="Struktur Organisasi — EPMS | PT YoungHyun Star" />
+            <div className="min-h-screen bg-slate-50 text-slate-900">
+                <AppHeader active="organization" />
+
+                <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                        <div>
+                            <h1 className="text-xl font-semibold text-slate-900">
+                                Master Struktur Organisasi
+                            </h1>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                                Pengelolaan Departemen, Bagian, Jabatan (Job Family KPI), dan Lokasi
+                                Kerja PT YoungHyun Star.
+                            </p>
+                        </div>
+
+                        {canManage && (
+                            <button
+                                type="button"
+                                onClick={openCreateModal}
+                                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                            >
+                                + Tambah Data
+                            </button>
+                        )}
+                    </div>
+
+                    {toast && (
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
+                            {toast}
+                        </div>
+                    )}
+                    {firstError && !modal && (
+                        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-900">
+                            {firstError}
+                        </div>
+                    )}
+
+                    <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                        <div className="border-b border-slate-200 px-4 pt-3 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex flex-wrap gap-1">
+                                {tabs.map((t) => (
+                                    <button
+                                        key={t.id}
+                                        type="button"
+                                        onClick={() => visitOrg(t.id, search)}
+                                        className={`px-3 py-2 text-xs font-semibold border-b-2 cursor-pointer ${
+                                            filters.tab === t.id
+                                                ? 'border-indigo-600 text-indigo-700'
+                                                : 'border-transparent text-slate-500 hover:text-slate-800'
+                                        }`}
+                                    >
+                                        {t.label}
+                                    </button>
+                                ))}
+                            </div>
+
+                            <form
+                                onSubmit={(e) => {
+                                    e.preventDefault();
+                                    visitOrg(filters.tab, search);
+                                }}
+                                className="flex items-center gap-1 pb-3"
+                            >
+                                <input
+                                    type="text"
+                                    value={search}
+                                    onChange={(e) => setSearch(e.target.value)}
+                                    placeholder="Cari kode atau nama..."
+                                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs w-48"
+                                />
+                                <button
+                                    type="submit"
+                                    className="rounded-lg border border-slate-300 bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer"
+                                >
+                                    Cari
+                                </button>
+                            </form>
+                        </div>
+
+                        {/* Departments Table */}
+                        {filters.tab === 'departments' && (
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs">
+                                    <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                        <tr>
+                                            <th className="px-4 py-3">Kode</th>
+                                            <th className="px-4 py-3">Nama Departemen</th>
+                                            <th className="px-4 py-3">Induk</th>
+                                            <th className="px-4 py-3 text-center">Karyawan Aktif</th>
+                                            <th className="px-4 py-3 text-center">Status</th>
+                                            {canManage && <th className="px-4 py-3 text-right">Aksi</th>}
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                        {departments.map((d) => (
+                                            <tr key={d.id} className="hover:bg-slate-50/70">
+                                                <td className="px-4 py-2.5 font-mono font-semibold text-indigo-700">
+                                                    {d.code}
+                                                </td>
+                                                <td className="px-4 py-2.5 font-semibold text-slate-900">
+                                                    {d.name}
+                                                </td>
+                                                <td className="px-4 py-2.5 text-slate-600">
+                                                    {d.parent_name ?? '—'}
+                                                </td>
+                                                <td className="px-4 py-2.5 text-center font-mono tabular-nums">
+                                                    {d.active_employees_count}
+                                                </td>
+                                                <td className="px-4 py-2.5 text-center">
+                                                    <span
+                                                        className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                                            d.is_active
+                                                                ? 'bg-emerald-50 text-emerald-700'
+                                                                : 'bg-slate-100 text-slate-500'
+                                                        }`}
+                                                    >
+                                                        {d.is_active ? 'Aktif' : 'Nonaktif'}
+                                                    </span>
+                                                </td>
+                                                {canManage && (
+                                                    <td className="px-4 py-2.5 text-right space-x-2">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openEditDepartment(d)}
+                                                            className="text-indigo-600 hover:underline font-medium cursor-pointer"
+                                                        >
+                                                            Ubah
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                toggleStatus(
+                                                                    `/organization/departments/${d.id}/toggle`,
+                                                                )
+                                                            }
+                                                            className="text-slate-600 hover:underline font-medium cursor-pointer"
+                                                        >
+                                                            {d.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                                                        </button>
+                                                    </td>
+                                                )}
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+
+                        {/* Sections Table */}
+                        {filters.tab === 'sections' && (
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs">
+                                    <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                        <tr>
+                                            <th className="px-4 py-3">Kode</th>
+                                            <th className="px-4 py-3">Nama Bagian</th>
+                                            <th className="px-4 py-3">Departemen</th>
+                                            <th className="px-4 py-3 text-center">Karyawan Aktif</th>
+                                            <th className="px-4 py-3 text-center">Status</th>
+                                            {canManage && <th className="px-4 py-3 text-right">Aksi</th>}
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                        {sections.length === 0 ? (
+                                            <tr>
+                                                <td
+                                                    colSpan={canManage ? 6 : 5}
+                                                    className="px-4 py-8 text-center text-slate-500"
+                                                >
+                                                    Belum ada data bagian / section.
+                                                </td>
+                                            </tr>
+                                        ) : (
+                                            sections.map((s) => (
+                                                <tr key={s.id} className="hover:bg-slate-50/70">
+                                                    <td className="px-4 py-2.5 font-mono font-semibold text-indigo-700">
+                                                        {s.code}
+                                                    </td>
+                                                    <td className="px-4 py-2.5 font-semibold text-slate-900">
+                                                        {s.name}
+                                                    </td>
+                                                    <td className="px-4 py-2.5 text-slate-600">
+                                                        {s.department_name}
+                                                    </td>
+                                                    <td className="px-4 py-2.5 text-center font-mono tabular-nums">
+                                                        {s.active_employees_count}
+                                                    </td>
+                                                    <td className="px-4 py-2.5 text-center">
+                                                        <span
+                                                            className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                                                s.is_active
+                                                                    ? 'bg-emerald-50 text-emerald-700'
+                                                                    : 'bg-slate-100 text-slate-500'
+                                                            }`}
+                                                        >
+                                                            {s.is_active ? 'Aktif' : 'Nonaktif'}
+                                                        </span>
+                                                    </td>
+                                                    {canManage && (
+                                                        <td className="px-4 py-2.5 text-right space-x-2">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openEditSection(s)}
+                                                                className="text-indigo-600 hover:underline font-medium cursor-pointer"
+                                                            >
+                                                                Ubah
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    toggleStatus(
+                                                                        `/organization/sections/${s.id}/toggle`,
+                                                                    )
+                                                                }
+                                                                className="text-slate-600 hover:underline font-medium cursor-pointer"
+                                                            >
+                                                                {s.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                                                            </button>
+                                                        </td>
+                                                    )}
+                                                </tr>
+                                            ))
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+
+                        {/* Positions Table */}
+                        {filters.tab === 'positions' && (
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs">
+                                    <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                        <tr>
+                                            <th className="px-4 py-3">Kode</th>
+                                            <th className="px-4 py-3">Nama Jabatan</th>
+                                            <th className="px-4 py-3">Departemen</th>
+                                            <th className="px-4 py-3">Job Family</th>
+                                            <th className="px-4 py-3 text-center">Lv</th>
+                                            <th className="px-4 py-3 text-center">Aktif</th>
+                                            {canManage && <th className="px-4 py-3 text-right">Aksi</th>}
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                        {positions.map((p) => (
+                                            <tr key={p.id} className="hover:bg-slate-50/70">
+                                                <td className="px-4 py-2.5 font-mono text-[11px] text-indigo-700">
+                                                    {p.code}
+                                                </td>
+                                                <td className="px-4 py-2.5 font-semibold text-slate-900">
+                                                    {p.name}
+                                                </td>
+                                                <td className="px-4 py-2.5 text-slate-600">
+                                                    {p.department_name}
+                                                    {p.section_name ? ` / ${p.section_name}` : ''}
+                                                </td>
+                                                <td className="px-4 py-2.5 font-mono text-[11px] text-slate-600">
+                                                    {p.job_family}
+                                                </td>
+                                                <td className="px-4 py-2.5 text-center font-mono">
+                                                    L{p.level}
+                                                </td>
+                                                <td className="px-4 py-2.5 text-center font-mono tabular-nums">
+                                                    {p.active_employees_count}
+                                                </td>
+                                                {canManage && (
+                                                    <td className="px-4 py-2.5 text-right space-x-2">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openEditPosition(p)}
+                                                            className="text-indigo-600 hover:underline font-medium cursor-pointer"
+                                                        >
+                                                            Ubah
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                toggleStatus(
+                                                                    `/organization/positions/${p.id}/toggle`,
+                                                                )
+                                                            }
+                                                            className="text-slate-600 hover:underline font-medium cursor-pointer"
+                                                        >
+                                                            {p.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                                                        </button>
+                                                    </td>
+                                                )}
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+
+                        {/* Locations Table */}
+                        {filters.tab === 'locations' && (
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs">
+                                    <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                        <tr>
+                                            <th className="px-4 py-3">Kode</th>
+                                            <th className="px-4 py-3">Nama Lokasi</th>
+                                            <th className="px-4 py-3">Kota</th>
+                                            <th className="px-4 py-3 text-center">Karyawan Aktif</th>
+                                            <th className="px-4 py-3 text-center">Status</th>
+                                            {canManage && <th className="px-4 py-3 text-right">Aksi</th>}
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                        {locations.map((w) => (
+                                            <tr key={w.id} className="hover:bg-slate-50/70">
+                                                <td className="px-4 py-2.5 font-mono font-semibold text-indigo-700">
+                                                    {w.code}
+                                                </td>
+                                                <td className="px-4 py-2.5">
+                                                    <p className="font-semibold text-slate-900">
+                                                        {w.name}
+                                                    </p>
+                                                    {w.address && (
+                                                        <p className="text-[11px] text-slate-500">
+                                                            {w.address}
+                                                        </p>
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-2.5 text-slate-600">
+                                                    {w.city ?? '—'}
+                                                </td>
+                                                <td className="px-4 py-2.5 text-center font-mono tabular-nums">
+                                                    {w.active_employees_count}
+                                                </td>
+                                                <td className="px-4 py-2.5 text-center">
+                                                    <span
+                                                        className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                                            w.is_active
+                                                                ? 'bg-emerald-50 text-emerald-700'
+                                                                : 'bg-slate-100 text-slate-500'
+                                                        }`}
+                                                    >
+                                                        {w.is_active ? 'Aktif' : 'Nonaktif'}
+                                                    </span>
+                                                </td>
+                                                {canManage && (
+                                                    <td className="px-4 py-2.5 text-right space-x-2">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openEditLocation(w)}
+                                                            className="text-indigo-600 hover:underline font-medium cursor-pointer"
+                                                        >
+                                                            Ubah
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                toggleStatus(
+                                                                    `/organization/locations/${w.id}/toggle`,
+                                                                )
+                                                            }
+                                                            className="text-slate-600 hover:underline font-medium cursor-pointer"
+                                                        >
+                                                            {w.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                                                        </button>
+                                                    </td>
+                                                )}
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </div>
+                </main>
+            </div>
+
+            {modal && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+                    <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full shadow-xl">
+                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+                            <h2 className="text-sm font-semibold text-slate-900">
+                                {modal.row ? 'Ubah' : 'Tambah'}{' '}
+                                {modal.kind === 'department'
+                                    ? 'Departemen'
+                                    : modal.kind === 'section'
+                                      ? 'Bagian / Section'
+                                      : modal.kind === 'position'
+                                        ? 'Jabatan'
+                                        : 'Lokasi Kerja'}
+                            </h2>
+                            <button
+                                type="button"
+                                onClick={() => setModal(null)}
+                                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs text-slate-600 cursor-pointer"
+                            >
+                                Tutup
+                            </button>
+                        </div>
+
+                        <form onSubmit={submitModal} className="p-5 space-y-3 text-xs">
+                            {firstError && (
+                                <p className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">
+                                    {firstError}
+                                </p>
+                            )}
+
+                            {(modal.kind === 'section' || modal.kind === 'position') && (
+                                <div>
+                                    <label className="block font-medium text-slate-700 mb-1">
+                                        Departemen *
+                                    </label>
+                                    <select
+                                        required
+                                        value={fDeptId}
+                                        onChange={(e) => {
+                                            setFDeptId(e.target.value);
+                                            setFSecId('');
+                                        }}
+                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                                    >
+                                        {departments.map((d) => (
+                                            <option key={d.id} value={d.id}>
+                                                {d.name} ({d.code})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
+
+                            {modal.kind === 'position' && (
+                                <div>
+                                    <label className="block font-medium text-slate-700 mb-1">
+                                        Bagian / Section (Opsional)
+                                    </label>
+                                    <select
+                                        value={fSecId}
+                                        onChange={(e) => setFSecId(e.target.value)}
+                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                                    >
+                                        <option value="">— Langsung di bawah Departemen —</option>
+                                        {sections
+                                            .filter((s) => String(s.department_id) === fDeptId)
+                                            .map((s) => (
+                                                <option key={s.id} value={s.id}>
+                                                    {s.name}
+                                                </option>
+                                            ))}
+                                    </select>
+                                </div>
+                            )}
+
+                            <div className="grid grid-cols-2 gap-3">
+                                <div>
+                                    <label className="block font-medium text-slate-700 mb-1">
+                                        Kode *
+                                    </label>
+                                    <input
+                                        required
+                                        type="text"
+                                        value={fCode}
+                                        onChange={(e) => setFCode(e.target.value)}
+                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono uppercase"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block font-medium text-slate-700 mb-1">
+                                        Nama *
+                                    </label>
+                                    <input
+                                        required
+                                        type="text"
+                                        value={fName}
+                                        onChange={(e) => setFName(e.target.value)}
+                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                    />
+                                </div>
+                            </div>
+
+                            {modal.kind === 'department' && (
+                                <div>
+                                    <label className="block font-medium text-slate-700 mb-1">
+                                        Departemen Induk (Opsional)
+                                    </label>
+                                    <select
+                                        value={fParentId}
+                                        onChange={(e) => setFParentId(e.target.value)}
+                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                                    >
+                                        <option value="">— Tanpa Induk —</option>
+                                        {departments
+                                            .filter((d) => d.id !== modal.row?.id)
+                                            .map((d) => (
+                                                <option key={d.id} value={d.id}>
+                                                    {d.name} ({d.code})
+                                                </option>
+                                            ))}
+                                    </select>
+                                </div>
+                            )}
+
+                            {modal.kind === 'position' && (
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div>
+                                        <label className="block font-medium text-slate-700 mb-1">
+                                            Job Family KPI *
+                                        </label>
+                                        <select
+                                            value={fJobFamily}
+                                            onChange={(e) => setFJobFamily(e.target.value)}
+                                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white font-mono"
+                                        >
+                                            {JOB_FAMILIES.map((jf) => (
+                                                <option key={jf} value={jf}>
+                                                    {jf}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="block font-medium text-slate-700 mb-1">
+                                            Level (1–10)
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            max={10}
+                                            value={fLevel}
+                                            onChange={(e) => setFLevel(e.target.value)}
+                                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
+                                        />
+                                    </div>
+                                </div>
+                            )}
+
+                            {modal.kind === 'location' && (
+                                <>
+                                    <div>
+                                        <label className="block font-medium text-slate-700 mb-1">
+                                            Kota
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={fCity}
+                                            onChange={(e) => setFCity(e.target.value)}
+                                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block font-medium text-slate-700 mb-1">
+                                            Alamat
+                                        </label>
+                                        <textarea
+                                            rows={2}
+                                            value={fAddress}
+                                            onChange={(e) => setFAddress(e.target.value)}
+                                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                        />
+                                    </div>
+                                </>
+                            )}
+
+                            {modal.kind !== 'location' && (
+                                <div>
+                                    <label className="block font-medium text-slate-700 mb-1">
+                                        Keterangan
+                                    </label>
+                                    <textarea
+                                        rows={2}
+                                        value={fDesc}
+                                        onChange={(e) => setFDesc(e.target.value)}
+                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                    />
+                                </div>
+                            )}
+
+                            <label className="flex items-center gap-2 text-slate-700">
+                                <input
+                                    type="checkbox"
+                                    checked={fActive}
+                                    onChange={(e) => setFActive(e.target.checked)}
+                                />
+                                <span>Status Aktif</span>
+                            </label>
+
+                            <div className="flex justify-end gap-2 pt-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setModal(null)}
+                                    className="rounded-lg border border-slate-300 px-3.5 py-2 font-medium text-slate-700 cursor-pointer"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={busy}
+                                    className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                                >
+                                    {busy ? 'Menyimpan...' : 'Simpan'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+        </>
+    );
+}
