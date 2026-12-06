@@ -1181,6 +1181,15 @@ pub async fn preview_profile_weight_recalculation(
             is_required: r.try_get("is_required")?,
         });
     }
+    weights.sort_by_key(|w| match w.source_module.as_str() {
+        "hrd" => 0_u8,
+        "production" => 1,
+        "qc" => 2,
+        "ie" => 3,
+        "hse" => 4,
+        "five_s" => 5,
+        _ => 99,
+    });
 
     let period_rows = db::query!(
         "SELECT id, code, name, TO_CHAR(start_date, 'YYYY-MM-DD') AS s_str,
@@ -1665,6 +1674,8 @@ async fn execute_targeted_weight_recalculation(
             status: p_status,
         });
     }
+    // Keep result ordering consistent with confirmation preview (newest period first)
+    validated_periods.sort_by(|a, b| b.end_date.cmp(&a.end_date).then_with(|| b.id.cmp(&a.id)));
 
     let approved_period_ids: Vec<i64> = validated_periods.iter().map(|p| p.id).collect();
     let approval_reason = if reason.trim().is_empty() {

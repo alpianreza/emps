@@ -1091,8 +1091,8 @@ export default function KpiIndex({
                     </div>
                 </div>
 
-                {/* Toast & Validation Alerts */}
-                {toast && (
+                {/* Toast & Validation Alerts (hide redundant inline toast when detailed recalc result panel is visible) */}
+                {toast && !recalcResult && (
                     <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
                         <p className="font-semibold">{toast}</p>
                         {syncSummary && (
@@ -1225,7 +1225,12 @@ export default function KpiIndex({
                                                 </span>
                                             </td>
                                             <td className="px-3 py-2 text-slate-600">
-                                                {o.error ?? 'Final score & snapshot baru tersimpan.'}
+                                                {o.error ??
+                                                    (o.complete_count === 0 && o.pending_count > 0
+                                                        ? `Snapshot baru tersimpan (${o.pending_count} karyawan berstatus pending karena data sumber wajib belum lengkap).`
+                                                        : o.pending_count > 0
+                                                          ? `${o.complete_count} final score & ${o.pending_count} status pending diperbarui; snapshot baru tersimpan.`
+                                                          : `Seluruh ${o.complete_count} final score & snapshot baru tersimpan.`)}
                                             </td>
                                         </tr>
                                     ))}

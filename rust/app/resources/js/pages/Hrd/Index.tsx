@@ -1693,6 +1693,11 @@ export default function HrdIndex({
                                 s.d. akhir periode. Berkas ADM memvalidasi 4 berkas inti (KTP, KK, Ijazah,
                                 Kontrak/SK) yang masih berlaku pada periode penilaian.
                             </p>
+                            <p className="text-slate-500">
+                                Catatan pembulatan: Skor Total HRD menjumlahkan kontribusi presisi 4 desimal
+                                sebelum dibulatkan ke 2 desimal (half-up), sehingga jumlah kolom kontribusi
+                                tampilan dapat berselisih ±0,01.
+                            </p>
                         </div>
                     </div>
                 )}

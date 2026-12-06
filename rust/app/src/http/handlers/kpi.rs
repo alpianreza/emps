@@ -416,7 +416,7 @@ pub async fn index(
                     w.version, TO_CHAR(w.effective_date, 'YYYY-MM-DD') AS eff_date,
                     w.is_active, w.change_notes,
                     u.name AS created_by_name,
-                    TO_CHAR(w.created_at, 'YYYY-MM-DD HH24:MI') AS created_at_str
+                    TO_CHAR(w.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI') || ' WIB' AS created_at_str
              FROM assessment_weights w
              LEFT JOIN users u ON u.id = w.created_by
              WHERE w.assessment_profile_id = {pid}
@@ -552,7 +552,7 @@ pub async fn index(
             "SELECT f.id, f.version, f.formula_type, f.formula_expression, f.parameters_json,
                     TO_CHAR(f.effective_date, 'YYYY-MM-DD') AS eff_date, f.is_current, f.change_notes,
                     u.name AS created_by_name,
-                    TO_CHAR(f.created_at, 'YYYY-MM-DD HH24:MI') AS created_at_str
+                    TO_CHAR(f.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI') || ' WIB' AS created_at_str
              FROM assessment_formulas f
              LEFT JOIN users u ON u.id = f.created_by
              WHERE f.assessment_indicator_id = {hid}
