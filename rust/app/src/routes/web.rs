@@ -136,6 +136,11 @@ pub fn routes(route: &mut Router) {
         route.get("/kpi", kpi::index);
         route.post("/kpi/profiles", kpi::save_profile);
         route.post("/kpi/profiles/{id}/weights", kpi::save_weights);
+        route.get(
+            "/kpi/profiles/{id}/weights/recalculate-preview",
+            kpi::recalculate_weights_preview,
+        );
+        route.post("/kpi/profiles/{id}/weights/recalculate", kpi::recalculate_weights);
         route.post("/kpi/profiles/{id}/indicators", kpi::store_indicator);
         route.post("/kpi/indicators/{id}", kpi::update_indicator);
         route.post("/kpi/indicators/{id}/formulas", kpi::publish_formula);

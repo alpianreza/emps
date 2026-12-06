@@ -96,16 +96,19 @@ class AssessmentProfile extends Model
     {
         $targetDate = $date instanceof CarbonInterface ? $date->toDateString() : Carbon::parse($date)->toDateString();
 
-        $latestVersion = $this->weights()
+        $effectiveVersion = $this->weights()
+            ->reorder()
             ->whereDate('effective_date', '<=', $targetDate)
-            ->max('version');
+            ->orderByDesc('effective_date')
+            ->orderByDesc('version')
+            ->value('version');
 
-        if (! $latestVersion) {
+        if (! $effectiveVersion) {
             return new Collection();
         }
 
         return $this->weights()
-            ->where('version', $latestVersion)
+            ->where('version', (int) $effectiveVersion)
             ->orderBy('source_module')
             ->get();
     }

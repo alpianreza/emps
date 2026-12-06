@@ -16,6 +16,26 @@ pub struct ResolvedProfile {
 }
 
 #[derive(Clone, Debug)]
+pub struct HistoricalAssignment {
+    pub department_id: i64,
+    pub section_id: Option<i64>,
+    pub position_id: i64,
+    pub job_family: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProfileCandidate {
+    pub id: i64,
+    pub code: String,
+    pub version: i32,
+    pub eff_date: String,
+    pub dept_id: Option<i64>,
+    pub sec_id: Option<i64>,
+    pub pos_id: Option<i64>,
+    pub job_family: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct ResolvedIndicatorDef {
     pub code: String,
     pub name: String,
@@ -47,10 +67,10 @@ impl ResolvedModuleConfig {
     }
 }
 
-pub async fn resolve_profile_for_employee(
+pub async fn resolve_assignment_for_employee(
     employee_id: i64,
     as_of_date: NaiveDate,
-) -> laravel::Result<Option<ResolvedProfile>> {
+) -> laravel::Result<Option<HistoricalAssignment>> {
     let emp_row = db::query!(
         "SELECT e.department_id, e.section_id, e.position_id, p.job_family
          FROM employees e
@@ -65,12 +85,45 @@ pub async fn resolve_profile_for_employee(
         return Ok(None);
     };
 
-    let dept_id: i64 = emp.try_get("department_id")?;
-    let sec_id: Option<i64> = emp.try_get("section_id")?;
-    let pos_id: i64 = emp.try_get("position_id")?;
-    let job_family: Option<String> = emp.try_get("job_family")?;
-    let date_str = as_of_date.format("%Y-%m-%d").to_string();
+    let mut dept_id: i64 = emp.try_get("department_id")?;
+    let mut sec_id: Option<i64> = emp.try_get("section_id")?;
+    let mut pos_id: i64 = emp.try_get("position_id")?;
+    let mut job_family: Option<String> = emp.try_get("job_family")?;
 
+    let date_str = as_of_date.format("%Y-%m-%d").to_string();
+    let mov_row = db::query!(
+        "SELECT m.to_department_id, m.to_section_id, m.to_position_id, p.job_family
+         FROM employee_movements m
+         LEFT JOIN positions p ON p.id = m.to_position_id
+         WHERE m.employee_id = {employee_id}
+           AND m.effective_date <= CAST({date_str} AS date)
+           AND (m.end_date IS NULL OR m.end_date >= CAST({date_str} AS date))
+         ORDER BY m.effective_date DESC, m.id DESC
+         LIMIT 1"
+    )
+    .select_one()
+    .await?;
+
+    if let Some(m) = mov_row {
+        dept_id = m.try_get("to_department_id")?;
+        sec_id = m.try_get("to_section_id")?;
+        pos_id = m.try_get("to_position_id")?;
+        let mov_jf: Option<String> = m.try_get("job_family")?;
+        if mov_jf.is_some() {
+            job_family = mov_jf;
+        }
+    }
+
+    Ok(Some(HistoricalAssignment {
+        department_id: dept_id,
+        section_id: sec_id,
+        position_id: pos_id,
+        job_family,
+    }))
+}
+
+pub async fn load_active_profiles_at(as_of_date: NaiveDate) -> laravel::Result<Vec<ProfileCandidate>> {
+    let date_str = as_of_date.format("%Y-%m-%d").to_string();
     let prof_rows = db::query!(
         "SELECT id, code, version, TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff_date,
                 department_id, section_id, position_id, job_family
@@ -81,20 +134,9 @@ pub async fn resolve_profile_for_employee(
     .select()
     .await?;
 
-    struct Candidate {
-        id: i64,
-        code: String,
-        version: i32,
-        eff_date: String,
-        dept_id: Option<i64>,
-        sec_id: Option<i64>,
-        pos_id: Option<i64>,
-        job_family: String,
-    }
-
     let mut candidates = Vec::with_capacity(prof_rows.len());
     for r in prof_rows {
-        candidates.push(Candidate {
+        candidates.push(ProfileCandidate {
             id: r.try_get("id")?,
             code: r.try_get("code")?,
             version: r.try_get("version")?,
@@ -105,7 +147,16 @@ pub async fn resolve_profile_for_employee(
             job_family: r.try_get("job_family")?,
         });
     }
+    Ok(candidates)
+}
 
+pub fn match_profile(
+    candidates: &[ProfileCandidate],
+    dept_id: i64,
+    sec_id: Option<i64>,
+    pos_id: i64,
+    job_family: Option<&str>,
+) -> Option<ResolvedProfile> {
     let picked = candidates
         .iter()
         .find(|p| p.pos_id == Some(pos_id))
@@ -116,7 +167,7 @@ pub async fn resolve_profile_for_employee(
                 .find(|p| p.dept_id == Some(dept_id) && p.sec_id.is_none() && p.pos_id.is_none())
         })
         .or_else(|| {
-            job_family.as_deref().and_then(|jf| {
+            job_family.and_then(|jf| {
                 let alias = normalize_job_family_alias(jf);
                 candidates
                     .iter()
@@ -124,12 +175,106 @@ pub async fn resolve_profile_for_employee(
             })
         });
 
-    Ok(picked.map(|p| ResolvedProfile {
+    picked.map(|p| ResolvedProfile {
         id: p.id,
         code: p.code.clone(),
         version: p.version,
         effective_date: p.eff_date.clone(),
-    }))
+    })
+}
+
+pub async fn resolve_profile_for_employee(
+    employee_id: i64,
+    as_of_date: NaiveDate,
+) -> laravel::Result<Option<ResolvedProfile>> {
+    let Some(assign) = resolve_assignment_for_employee(employee_id, as_of_date).await? else {
+        return Ok(None);
+    };
+    let candidates = load_active_profiles_at(as_of_date).await?;
+    Ok(match_profile(
+        &candidates,
+        assign.department_id,
+        assign.section_id,
+        assign.position_id,
+        assign.job_family.as_deref(),
+    ))
+}
+
+/// Batch-resolve historical KPI profiles at `as_of_date` for any number of employees in 3 queries,
+/// consulting immutable `employee_movements` (department, section, position, job_family) as of `as_of_date`.
+pub async fn resolve_employee_profiles_at_batch(
+    employee_ids: &[i64],
+    as_of_date: NaiveDate,
+) -> laravel::Result<HashMap<i64, Option<ResolvedProfile>>> {
+    if employee_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let ids_json = serde_json::to_string(employee_ids)?;
+    let date_str = as_of_date.format("%Y-%m-%d").to_string();
+
+    let emp_rows = db::query!(
+        "SELECT e.id, e.department_id, e.section_id, e.position_id, p.job_family
+         FROM employees e
+         LEFT JOIN positions p ON p.id = e.position_id
+         WHERE e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))"
+    )
+    .select()
+    .await?;
+
+    let mut assigns: HashMap<i64, HistoricalAssignment> = HashMap::with_capacity(emp_rows.len());
+    for r in emp_rows {
+        let eid: i64 = r.try_get("id")?;
+        assigns.insert(
+            eid,
+            HistoricalAssignment {
+                department_id: r.try_get("department_id")?,
+                section_id: r.try_get("section_id")?,
+                position_id: r.try_get("position_id")?,
+                job_family: r.try_get("job_family")?,
+            },
+        );
+    }
+
+    let mov_rows = db::query!(
+        "SELECT DISTINCT ON (m.employee_id)
+                m.employee_id, m.to_department_id, m.to_section_id, m.to_position_id, p.job_family
+         FROM employee_movements m
+         LEFT JOIN positions p ON p.id = m.to_position_id
+         WHERE m.employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
+           AND m.effective_date <= CAST({date_str} AS date)
+           AND (m.end_date IS NULL OR m.end_date >= CAST({date_str} AS date))
+         ORDER BY m.employee_id, m.effective_date DESC, m.id DESC"
+    )
+    .select()
+    .await?;
+
+    for r in mov_rows {
+        let eid: i64 = r.try_get("employee_id")?;
+        if let Some(a) = assigns.get_mut(&eid) {
+            a.department_id = r.try_get("to_department_id")?;
+            a.section_id = r.try_get("to_section_id")?;
+            a.position_id = r.try_get("to_position_id")?;
+            let jf: Option<String> = r.try_get("job_family")?;
+            if jf.is_some() {
+                a.job_family = jf;
+            }
+        }
+    }
+
+    let candidates = load_active_profiles_at(as_of_date).await?;
+    let mut out = HashMap::with_capacity(assigns.len());
+    for (eid, a) in assigns {
+        let prof = match_profile(
+            &candidates,
+            a.department_id,
+            a.section_id,
+            a.position_id,
+            a.job_family.as_deref(),
+        );
+        out.insert(eid, prof);
+    }
+    Ok(out)
 }
 
 pub async fn resolve_for_module(

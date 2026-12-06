@@ -1668,6 +1668,32 @@ export default function HrdIndex({
                                 </tbody>
                             </table>
                         </div>
+
+                        <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-[11px] text-slate-600 space-y-1">
+                            <p className="font-semibold text-slate-800">
+                                Transparansi Formula &amp; Aturan Penalti HRD
+                            </p>
+                            <p>
+                                • <strong>ATT (25%) / PNC (20%) / WHC (10%):</strong> Cuti &amp; sakit sah
+                                tidak memotong skor; jadwal sebelum tanggal bergabung karyawan dikecualikan.
+                                Toleransi keterlambatan 5 menit; pulang cepat bebas potongan saat target
+                                output harian line tercapai. Alpha memengaruhi kehadiran progresif, rasio
+                                tepat waktu, jam kerja efektif, serta Alpha Cap (&ge;3x Alpha).
+                            </p>
+                            <p>
+                                • <strong>DSP (20%) &amp; REG (10%):</strong> Menghitung akumulasi surat
+                                terverifikasi (<code>active</code>/<code>expired</code>) s.d. akhir periode;
+                                surat dicabut/draf dikecualikan. SP1/SP2/SP3/Skorsing berdampak pada DSP
+                                &amp; REG sesuai bobot masing-masing; Coaching hanya DSP; Pelanggaran PP
+                                hanya REG.
+                            </p>
+                            <p>
+                                • <strong>TRN (10%) &amp; ADM (5%):</strong> Pelatihan berlaku selamanya
+                                dalam 3 tingkat (Sertifikasi &gt; Wajib/Drill &gt; Rutin) dengan penyelesaian
+                                s.d. akhir periode. Berkas ADM memvalidasi 4 berkas inti (KTP, KK, Ijazah,
+                                Kontrak/SK) yang masih berlaku pada periode penilaian.
+                            </p>
+                        </div>
                     </div>
                 )}
             </Modal>

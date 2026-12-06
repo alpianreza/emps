@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use chrono::NaiveDate;
 use laravel::db;
@@ -11,12 +13,41 @@ use crate::audit;
 use crate::governance;
 use crate::hrd::scoring::{self as hrd_scoring, format_e2, format_e4, parse_e2, parse_e4, round2_from_e4};
 use crate::kpi::AssessmentSource;
-use crate::kpi::runtime::{ResolvedProfile, resolve_profile_for_employee};
+use crate::kpi::runtime::{ResolvedProfile, resolve_employee_profiles_at_batch, resolve_profile_for_employee};
 use crate::operations::{self, ModuleEvaluation, five_s, hse, ie, production, qc};
 use crate::scoring::{compute_snapshot_hash, format_opt_e2};
 
 const AUDITABLE_PERIOD: &str = r"App\Modules\Scoring\Models\AssessmentPeriod";
 const AUDITABLE_RESULT: &str = r"App\Modules\Scoring\Models\AssessmentResult";
+const AUDITABLE_PROFILE: &str = r"App\Modules\Kpi\Models\AssessmentProfile";
+const RECALC_BATCH_SIZE: usize = 25;
+
+static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
+static IN_FLIGHT_RECALC_KEYS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static IN_FLIGHT_RECALC_PROFILES: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+
+fn in_flight_keys() -> &'static Mutex<HashSet<String>> {
+    IN_FLIGHT_RECALC_KEYS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn in_flight_profiles() -> &'static Mutex<HashSet<i64>> {
+    IN_FLIGHT_RECALC_PROFILES.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct RecalcExecutionGuard {
+    flight_key: String,
+    profile_id: i64,
+}
+
+impl Drop for RecalcExecutionGuard {
+    fn drop(&mut self) {
+        let mut p_guard = in_flight_profiles().lock().unwrap_or_else(|e| e.into_inner());
+        p_guard.remove(&self.profile_id);
+        drop(p_guard);
+        let mut k_guard = in_flight_keys().lock().unwrap_or_else(|e| e.into_inner());
+        k_guard.remove(&self.flight_key);
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct PeriodCalculationSummary {
@@ -74,43 +105,53 @@ async fn load_period(period_id: i64) -> laravel::Result<PeriodInfo> {
     })
 }
 
+/// Resolve the single winning weight version for `(profile_id, target_date)` strictly by
+/// `ORDER BY effective_date DESC, version DESC LIMIT 1`.
+/// Never uses `MAX(version)` because a newer backdated version must NOT override a later effective_date.
+pub async fn resolve_effective_weight_version(profile_id: i64, target_date: NaiveDate) -> laravel::Result<Option<i32>> {
+    let d_str = target_date.format("%Y-%m-%d").to_string();
+    let ver: Option<i32> = db::query!(
+        "SELECT version
+         FROM assessment_weights
+         WHERE assessment_profile_id = {profile_id}
+           AND effective_date <= CAST({d_str} AS date)
+         ORDER BY effective_date DESC, version DESC
+         LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    Ok(ver)
+}
+
 async fn resolve_weights_map(
     profile: Option<&ResolvedProfile>,
     target_date: NaiveDate,
 ) -> laravel::Result<HashMap<&'static str, ResolvedWeightRow>> {
-    let mut map = HashMap::new();
-    for src in AssessmentSource::ALL {
-        let def_str = src.default_weight().to_string();
-        map.insert(
-            src.as_str(),
-            ResolvedWeightRow {
-                weight_e2: parse_e2(&def_str),
-                weight_pct: def_str,
-                is_required: true,
-                version: 1,
-            },
-        );
-    }
+    let default_map = || {
+        let mut map = HashMap::new();
+        for src in AssessmentSource::ALL {
+            let def_str = src.default_weight().to_string();
+            map.insert(
+                src.as_str(),
+                ResolvedWeightRow {
+                    weight_e2: parse_e2(&def_str),
+                    weight_pct: def_str,
+                    is_required: true,
+                    version: 1,
+                },
+            );
+        }
+        map
+    };
 
     let Some(prof) = profile else {
-        return Ok(map);
+        return Ok(default_map());
     };
 
     let pid = prof.id;
-    let d_str = target_date.format("%Y-%m-%d").to_string();
-    let latest_ver: i32 = db::query!(
-        "SELECT COALESCE(MAX(version), 0) FROM assessment_weights
-         WHERE assessment_profile_id = {pid}
-           AND effective_date <= CAST({d_str} AS date)"
-    )
-    .scalar()
-    .await?
-    .unwrap_or(0);
-
-    if latest_ver <= 0 {
-        return Ok(map);
-    }
-    let ver = latest_ver;
+    let Some(ver) = resolve_effective_weight_version(pid, target_date).await? else {
+        return Ok(default_map());
+    };
 
     let rows = db::query!(
         "SELECT source_module, CAST(weight_pct AS text) AS wp_str, is_required, version
@@ -122,7 +163,21 @@ async fn resolve_weights_map(
     .await?;
 
     if rows.is_empty() {
-        return Ok(map);
+        return Ok(default_map());
+    }
+
+    // Strict single-version map: never mix rows from different versions or default fallbacks.
+    let mut map = HashMap::with_capacity(AssessmentSource::ALL.len());
+    for src in AssessmentSource::ALL {
+        map.insert(
+            src.as_str(),
+            ResolvedWeightRow {
+                weight_e2: 0,
+                weight_pct: "0.00".to_string(),
+                is_required: false,
+                version: ver,
+            },
+        );
     }
 
     for r in rows {
@@ -995,6 +1050,821 @@ pub async fn verify_snapshot_row(snapshot_id: i64) -> laravel::Result<bool> {
         indicator_breakdown: &i,
         stored_hash: &stored_hash,
     }))
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WeightSnapshotItem {
+    pub source_module: String,
+    pub source_label: String,
+    pub weight_pct: String,
+    pub is_required: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AffectedPeriodPreview {
+    pub period_id: i64,
+    pub code: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub status: String,
+    pub affected_employees_count: usize,
+    pub eligible_profile_employees_count: usize,
+    pub has_existing_results: bool,
+    pub can_recalculate: bool,
+    pub requires_reopen: bool,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WeightRecalcPreview {
+    pub profile_id: i64,
+    pub profile_code: String,
+    pub profile_name: String,
+    pub weight_version: i32,
+    pub latest_version: i32,
+    pub is_stale: bool,
+    pub effective_date: String,
+    pub change_notes: String,
+    pub weights: Vec<WeightSnapshotItem>,
+    pub confirmation_token: String,
+    pub total_affected_employees: usize,
+    pub recalculable_periods_count: usize,
+    pub locked_periods_count: usize,
+    pub unaffected_before_effective_count: usize,
+    pub periods: Vec<AffectedPeriodPreview>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PeriodRecalcOutcome {
+    pub period_id: i64,
+    pub period_code: String,
+    pub period_name: String,
+    pub period_status: String,
+    pub run_id: String,
+    pub status: &'static str,
+    pub total_processed: usize,
+    pub complete_count: usize,
+    pub pending_count: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProfileWeightRecalcReport {
+    pub profile_id: i64,
+    pub profile_code: String,
+    pub profile_name: String,
+    pub weight_version: i32,
+    pub effective_date: String,
+    pub confirmation_token: String,
+    pub succeeded_periods: usize,
+    pub failed_periods: usize,
+    pub total_employees_recalculated: usize,
+    pub outcomes: Vec<PeriodRecalcOutcome>,
+}
+
+fn generate_confirmation_token(profile_id: i64, version: i32) -> String {
+    let seq = TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0) as u64;
+    format!("WRC-{profile_id}-V{version}-{nanos:016X}-{seq:04X}")
+}
+
+/// Analyze which assessment periods and employees are affected by publishing `expected_version`
+/// of source weights on `profile_id`. Strictly read-only (never mutates results or snapshots).
+pub async fn preview_profile_weight_recalculation(
+    profile_id: i64,
+    expected_version: i32,
+) -> laravel::Result<WeightRecalcPreview> {
+    let prof_row = db::query!("SELECT id, code, name FROM assessment_profiles WHERE id = {profile_id} LIMIT 1")
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+    let profile_code: String = prof_row.try_get("code")?;
+    let profile_name: String = prof_row.try_get("name")?;
+
+    let latest_version: i32 = db::query!(
+        "SELECT COALESCE(MAX(version), 0) FROM assessment_weights WHERE assessment_profile_id = {profile_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+
+    let w_rows = db::query!(
+        "SELECT source_module, CAST(weight_pct AS text) AS wp_str, is_required,
+                TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff_str,
+                COALESCE(change_notes, '') AS notes
+         FROM assessment_weights
+         WHERE assessment_profile_id = {profile_id} AND version = {expected_version}
+         ORDER BY source_module ASC"
+    )
+    .select()
+    .await?;
+
+    if w_rows.is_empty() {
+        invalid!(weight_version => format!("Versi bobot v{expected_version} tidak ditemukan untuk profil ini."));
+    }
+
+    let eff_str: String = w_rows[0].try_get("eff_str")?;
+    let change_notes: String = w_rows[0].try_get("notes")?;
+    let weight_eff_date = NaiveDate::parse_from_str(&eff_str, "%Y-%m-%d").unwrap_or_default();
+
+    let mut weights = Vec::with_capacity(w_rows.len());
+    for r in &w_rows {
+        let src_raw: String = r.try_get("source_module")?;
+        let label = AssessmentSource::from_db(&src_raw)
+            .map(|s| s.short_label().to_string())
+            .unwrap_or_else(|| src_raw.clone());
+        weights.push(WeightSnapshotItem {
+            source_module: src_raw,
+            source_label: label,
+            weight_pct: format_e2(parse_e2(&r.try_get::<String>("wp_str")?)),
+            is_required: r.try_get("is_required")?,
+        });
+    }
+
+    let period_rows = db::query!(
+        "SELECT id, code, name, TO_CHAR(start_date, 'YYYY-MM-DD') AS s_str,
+                TO_CHAR(end_date, 'YYYY-MM-DD') AS e_str, status
+         FROM assessment_periods
+         ORDER BY end_date DESC, id DESC"
+    )
+    .select()
+    .await?;
+
+    let mut periods = Vec::new();
+    let mut unaffected_before_effective_count = 0usize;
+    let mut recalculable_periods_count = 0usize;
+    let mut locked_periods_count = 0usize;
+    let mut total_affected_employees = 0usize;
+
+    for pr in period_rows {
+        let pid: i64 = pr.try_get("id")?;
+        let p_code: String = pr.try_get("code")?;
+        let p_name: String = pr.try_get("name")?;
+        let s_str: String = pr.try_get("s_str")?;
+        let e_str: String = pr.try_get("e_str")?;
+        let p_status: String = pr.try_get("status")?;
+        let p_end = NaiveDate::parse_from_str(&e_str, "%Y-%m-%d").unwrap_or_default();
+
+        if p_end < weight_eff_date {
+            unaffected_before_effective_count += 1;
+            continue;
+        }
+
+        // Only periods where `expected_version` is actually the winning effective version on `p_end`
+        // (prevents backdated versions from falsely claiming later periods already governed by a newer effective_date).
+        let winning_ver = resolve_effective_weight_version(profile_id, p_end).await?;
+        if winning_ver != Some(expected_version) {
+            continue;
+        }
+
+        // Existing assessment_results in this period
+        let res_emp_rows = db::query!("SELECT employee_id FROM assessment_results WHERE assessment_period_id = {pid}")
+            .select()
+            .await?;
+        let res_emp_ids: Vec<i64> = res_emp_rows
+            .iter()
+            .filter_map(|r| r.try_get::<i64>("employee_id").ok())
+            .collect();
+
+        // Active/probation employees eligible for this period
+        let active_emp_rows = db::query!(
+            "SELECT id FROM employees
+             WHERE deleted_at IS NULL
+               AND employment_status IN ('active', 'probation')
+               AND join_date <= CAST({e_str} AS date)"
+        )
+        .select()
+        .await?;
+        let active_emp_ids: Vec<i64> = active_emp_rows
+            .iter()
+            .filter_map(|r| r.try_get::<i64>("id").ok())
+            .collect();
+
+        let mut union_ids: Vec<i64> = Vec::with_capacity(res_emp_ids.len() + active_emp_ids.len());
+        let mut seen = HashSet::new();
+        for id in res_emp_ids.iter().chain(active_emp_ids.iter()) {
+            if seen.insert(*id) {
+                union_ids.push(*id);
+            }
+        }
+        let prof_map = resolve_employee_profiles_at_batch(&union_ids, p_end).await?;
+
+        let affected_employees_count = res_emp_ids
+            .iter()
+            .filter(|eid| prof_map.get(eid).and_then(|p| p.as_ref()).map(|p| p.id) == Some(profile_id))
+            .count();
+        let eligible_profile_employees_count = active_emp_ids
+            .iter()
+            .filter(|eid| prof_map.get(eid).and_then(|p| p.as_ref()).map(|p| p.id) == Some(profile_id))
+            .count();
+
+        let has_existing_results = affected_employees_count > 0;
+        let is_open_or_reopened = matches!(p_status.as_str(), "open" | "reopened");
+        let can_recalculate = is_open_or_reopened && has_existing_results;
+        let requires_reopen = p_status == "locked" && has_existing_results;
+
+        if can_recalculate {
+            recalculable_periods_count += 1;
+            total_affected_employees += affected_employees_count;
+        }
+        if requires_reopen {
+            locked_periods_count += 1;
+        }
+
+        let reason = if can_recalculate {
+            format!("Siap direkalkulasi ({affected_employees_count} hasil karyawan terdampak pada profil ini).")
+        } else if requires_reopen {
+            format!(
+                "Periode terkunci ({affected_employees_count} karyawan terdampak) — wajib reopen resmi di menu Periode sebelum rekalkulasi."
+            )
+        } else if p_status == "locked" {
+            "Periode terkunci (0 hasil terdampak pada profil ini).".to_string()
+        } else {
+            format!(
+                "Belum ada hasil kalkulasi untuk profil ini ({eligible_profile_employees_count} karyawan akan otomatis memakai versi v{expected_version} saat kalkulasi pertama)."
+            )
+        };
+
+        periods.push(AffectedPeriodPreview {
+            period_id: pid,
+            code: p_code,
+            name: p_name,
+            start_date: s_str,
+            end_date: e_str,
+            status: p_status,
+            affected_employees_count,
+            eligible_profile_employees_count,
+            has_existing_results,
+            can_recalculate,
+            requires_reopen,
+            reason,
+        });
+    }
+
+    Ok(WeightRecalcPreview {
+        profile_id,
+        profile_code,
+        profile_name,
+        weight_version: expected_version,
+        latest_version,
+        is_stale: latest_version != expected_version,
+        effective_date: eff_str,
+        change_notes,
+        weights,
+        confirmation_token: generate_confirmation_token(profile_id, expected_version),
+        total_affected_employees,
+        recalculable_periods_count,
+        locked_periods_count,
+        unaffected_before_effective_count,
+        periods,
+    })
+}
+
+/// Re-apply updated source weights onto an archived historical `assessment_results` row
+/// (preserving its exact verified source scores while enforcing the 100% weight gate & appending a new snapshot).
+async fn reweight_archived_result_with_period(
+    employee_id: i64,
+    period: &PeriodInfo,
+    profile: Option<&ResolvedProfile>,
+    weights_map: &HashMap<&'static str, ResolvedWeightRow>,
+    run_id: &str,
+    actor_id: Option<i64>,
+    reason: &str,
+) -> laravel::Result<CalculatedResultSummary> {
+    let pid = period.id;
+    let res_row = db::query!(
+        "SELECT department_id_at_period, section_id_at_period, position_id_at_period,
+                CAST(hrd_score AS text) AS s_hrd,
+                CAST(production_score AS text) AS s_prod,
+                CAST(qc_score AS text) AS s_qc,
+                CAST(ie_score AS text) AS s_ie,
+                CAST(hse_score AS text) AS s_hse,
+                CAST(five_s_score AS text) AS s_5s
+         FROM assessment_results
+         WHERE employee_id = {employee_id} AND assessment_period_id = {pid}
+         LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let dept_at_period: i64 = res_row.try_get("department_id_at_period")?;
+    let sec_at_period: Option<i64> = res_row.try_get("section_id_at_period")?;
+    let pos_at_period: i64 = res_row.try_get("position_id_at_period")?;
+
+    let mut stored_scores: HashMap<&'static str, Option<String>> = HashMap::new();
+    stored_scores.insert("hrd", res_row.try_get("s_hrd")?);
+    stored_scores.insert("production", res_row.try_get("s_prod")?);
+    stored_scores.insert("qc", res_row.try_get("s_qc")?);
+    stored_scores.insert("ie", res_row.try_get("s_ie")?);
+    stored_scores.insert("hse", res_row.try_get("s_hse")?);
+    stored_scores.insert("five_s", res_row.try_get("s_5s")?);
+
+    let mut missing_sources: Vec<Value> = Vec::new();
+    let total_weight_e2: i128 = AssessmentSource::ALL
+        .iter()
+        .map(|s| weights_map[s.as_str()].weight_e2)
+        .sum();
+    if total_weight_e2 != 10_000 {
+        missing_sources.push(json!({
+            "source": "weight_configuration",
+            "label": "Konfigurasi Bobot Sumber",
+            "weight_pct": format_e2(total_weight_e2),
+            "reasons": [format!("Total bobot seluruh sumber penilaian adalah {}% (harus tepat 100.00%).", format_e2(total_weight_e2))],
+        }));
+    }
+
+    let mut weighted_final_sum_e4: i128 = 0;
+    let mut weights_snapshot = serde_json::Map::new();
+    let mut src_4dp: HashMap<&'static str, Option<String>> = HashMap::new();
+
+    for src in AssessmentSource::ALL {
+        let key = src.as_str();
+        let w = &weights_map[key];
+        let raw_opt = stored_scores.get(key).cloned().flatten();
+        let sc_opt_4dp = raw_opt.as_deref().map(|s| format_e4(parse_e4(s)));
+        let is_src_complete = sc_opt_4dp.is_some();
+        let has_positive_weight = w.weight_e2 > 0;
+
+        let contrib_str = if let Some(ref sc_str) = sc_opt_4dp
+            && has_positive_weight
+        {
+            let sc_e4 = parse_e4(sc_str);
+            let contrib_e4 = (sc_e4 * w.weight_e2) / 10_000;
+            weighted_final_sum_e4 += contrib_e4;
+            Some(format_e4(contrib_e4))
+        } else {
+            None
+        };
+
+        if w.is_required && !is_src_complete {
+            missing_sources.push(json!({
+                "source": key,
+                "label": src.label(),
+                "weight_pct": w.weight_pct,
+                "reasons": [format!("Skor sumber {} belum tersedia pada arsip periode.", src.short_label())],
+            }));
+        } else if !w.is_required && has_positive_weight && !is_src_complete {
+            missing_sources.push(json!({
+                "source": key,
+                "label": src.label(),
+                "weight_pct": w.weight_pct,
+                "reasons": [format!("Sumber opsional {} berbobot {}% namun skor belum tersedia.", src.short_label(), w.weight_pct)],
+            }));
+        }
+
+        src_4dp.insert(key, sc_opt_4dp.clone());
+        weights_snapshot.insert(
+            key.to_string(),
+            json!({
+                "label": src.label(),
+                "weight_pct": w.weight_pct,
+                "is_required": w.is_required,
+                "version": w.version,
+                "source_score": sc_opt_4dp,
+                "weighted_contribution": contrib_str,
+                "is_complete": is_src_complete,
+            }),
+        );
+    }
+
+    let is_complete = missing_sources.is_empty();
+    let completeness_status = if is_complete {
+        "complete".to_string()
+    } else {
+        "pending_assessment".to_string()
+    };
+    let final_score = if is_complete {
+        Some(format_e4(
+            round2_from_e4(weighted_final_sum_e4.clamp(0, 1_000_000)) * 100,
+        ))
+    } else {
+        None
+    };
+
+    persist_result_and_snapshot(PersistSnapshotInput {
+        employee_id,
+        period_id: period.id,
+        profile_id: profile.map(|p| p.id),
+        dept_at_period,
+        sec_at_period,
+        pos_at_period,
+        hrd_score: src_4dp["hrd"].clone(),
+        production_score: src_4dp["production"].clone(),
+        qc_score: src_4dp["qc"].clone(),
+        ie_score: src_4dp["ie"].clone(),
+        hse_score: src_4dp["hse"].clone(),
+        five_s_score: src_4dp["five_s"].clone(),
+        final_score,
+        completeness_status,
+        missing_sources: Value::Array(missing_sources),
+        weights_snapshot: Value::Object(weights_snapshot),
+        formula_versions: json!({
+            "historical_archive": {
+                "note": reason,
+                "profile": profile.map(|p| p.code.clone()),
+                "reweighted": true,
+            }
+        }),
+        source_metrics: json!({ "archived_period": period.code, "reweighted": true }),
+        indicator_breakdown: json!({}),
+        calculated_at_str: None,
+        run_id: run_id.to_string(),
+        actor_id,
+        write_audit: false,
+        reason: reason.to_string(),
+        request: None,
+    })
+    .await
+}
+
+/// Targeted recalculation for employees belonging to a single KPI profile after admin confirms
+/// a newly published source-weight version.
+///
+/// Enforces:
+/// - Stale version check (`expected_version == latest_version`)
+/// - Double-submission & concurrent-run protection (`confirmation_token` + PostgreSQL advisory lock)
+/// - Period governance (`open`/`reopened` only; `locked` periods rejected; `end_date >= effective_date`)
+/// - Targeted scope (NEVER touches employees of other KPI profiles)
+/// - Immutable snapshot append + full audit trail (approval + outcome; never records success on failure)
+#[allow(clippy::too_many_arguments)]
+pub async fn recalculate_profile_weights(
+    profile_id: i64,
+    expected_version: i32,
+    selected_period_ids: &[i64],
+    confirmation_token: &str,
+    actor_id: Option<i64>,
+    reason: &str,
+    request: Option<&Request>,
+) -> laravel::Result<ProfileWeightRecalcReport> {
+    let token = confirmation_token.trim().to_string();
+    if token.is_empty() {
+        invalid!(confirmation_token => "Token konfirmasi rekalkulasi wajib disertakan.");
+    }
+    if selected_period_ids.is_empty() {
+        invalid!(period_ids => "Pilih minimal satu periode terbuka/dibuka kembali untuk direkalkulasi.");
+    }
+
+    let prof_row = db::query!("SELECT id, code, name FROM assessment_profiles WHERE id = {profile_id} LIMIT 1")
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+    let profile_code: String = prof_row.try_get("code")?;
+    let profile_name: String = prof_row.try_get("name")?;
+
+    // 1. Stale version guard (Requirement 5.1 #17)
+    let latest_ver: i32 = db::query!(
+        "SELECT COALESCE(MAX(version), 0) FROM assessment_weights WHERE assessment_profile_id = {profile_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if latest_ver != expected_version {
+        invalid!(
+            expected_version => format!(
+                "Versi bobot profil {} telah berubah menjadi v{} setelah dialog dibuka (dialog ini untuk v{}). Muat ulang pratinjau sebelum menyetujui rekalkulasi.",
+                profile_code, latest_ver, expected_version
+            )
+        );
+    }
+
+    let eff_str_opt: Option<String> = db::query!(
+        "SELECT TO_CHAR(effective_date, 'YYYY-MM-DD')
+         FROM assessment_weights
+         WHERE assessment_profile_id = {profile_id} AND version = {expected_version}
+         LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    let Some(eff_str) = eff_str_opt else {
+        invalid!(expected_version => format!("Versi bobot v{expected_version} tidak ditemukan."));
+    };
+    let weight_eff_date = NaiveDate::parse_from_str(&eff_str, "%Y-%m-%d").unwrap_or_default();
+
+    // 2. Idempotency & double-submission check (in-flight set + audit_logs replay check)
+    let already_done: i64 = db::query!(
+        "SELECT COUNT(*) FROM audit_logs
+         WHERE action IN ('kpi_weight_recalculation_completed', 'kpi_weight_recalculation_approved')
+           AND auditable_id = {profile_id}
+           AND CAST(new_values AS jsonb)->>'confirmation_token' = {token}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if already_done > 0 {
+        invalid!(confirmation_token => "Konfirmasi rekalkulasi dengan token ini sudah diproses (pengiriman ganda dicegah).");
+    }
+
+    let flight_key = format!("{profile_id}:{expected_version}:{token}");
+    {
+        let mut k_guard = in_flight_keys().lock().unwrap_or_else(|e| e.into_inner());
+        if !k_guard.insert(flight_key.clone()) {
+            invalid!(confirmation_token => "Proses rekalkulasi untuk konfirmasi ini sedang berjalan.");
+        }
+        let mut p_guard = in_flight_profiles().lock().unwrap_or_else(|e| e.into_inner());
+        if !p_guard.insert(profile_id) {
+            k_guard.remove(&flight_key);
+            invalid!(confirmation_token => "Rekalkulasi lain sedang aktif pada profil KPI ini. Tunggu hingga selesai.");
+        }
+    }
+    let _exec_guard = RecalcExecutionGuard { flight_key, profile_id };
+
+    execute_targeted_weight_recalculation(
+        profile_id,
+        &profile_code,
+        &profile_name,
+        expected_version,
+        weight_eff_date,
+        &eff_str,
+        selected_period_ids,
+        &token,
+        actor_id,
+        reason,
+        request,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_targeted_weight_recalculation(
+    profile_id: i64,
+    profile_code: &str,
+    profile_name: &str,
+    expected_version: i32,
+    weight_eff_date: NaiveDate,
+    eff_str: &str,
+    selected_period_ids: &[i64],
+    token: &str,
+    actor_id: Option<i64>,
+    reason: &str,
+    request: Option<&Request>,
+) -> laravel::Result<ProfileWeightRecalcReport> {
+    // Deduplicate & validate every selected period strictly against DB
+    let mut unique_pids: Vec<i64> = Vec::new();
+    let mut seen_p = HashSet::new();
+    for &pid in selected_period_ids {
+        if seen_p.insert(pid) {
+            unique_pids.push(pid);
+        }
+    }
+
+    let mut validated_periods: Vec<PeriodInfo> = Vec::with_capacity(unique_pids.len());
+    let mut period_names: HashMap<i64, String> = HashMap::new();
+    for pid in unique_pids {
+        let row = db::query!(
+            "SELECT id, code, name, TO_CHAR(start_date, 'YYYY-MM-DD') AS s_str,
+                    TO_CHAR(end_date, 'YYYY-MM-DD') AS e_str, status
+             FROM assessment_periods WHERE id = {pid} LIMIT 1"
+        )
+        .select_one()
+        .await?;
+        let Some(r) = row else {
+            invalid!(period_ids => format!("Periode ID #{pid} tidak ditemukan."));
+        };
+        let p_code: String = r.try_get("code")?;
+        let p_name: String = r.try_get("name")?;
+        let s_str: String = r.try_get("s_str")?;
+        let e_str: String = r.try_get("e_str")?;
+        let p_status: String = r.try_get("status")?;
+        let p_start = NaiveDate::parse_from_str(&s_str, "%Y-%m-%d").unwrap_or_default();
+        let p_end = NaiveDate::parse_from_str(&e_str, "%Y-%m-%d").unwrap_or_default();
+
+        if !matches!(p_status.as_str(), "open" | "reopened") {
+            invalid!(
+                period_ids => format!(
+                    "Periode {} berstatus '{}' (terkunci) dan tidak boleh direkalkulasi sebelum reopen resmi.",
+                    p_code, p_status
+                )
+            );
+        }
+        if p_end < weight_eff_date {
+            invalid!(
+                period_ids => format!(
+                    "Periode {} berakhir pada {} (sebelum tanggal efektif bobot v{} yaitu {}).",
+                    p_code, e_str, expected_version, eff_str
+                )
+            );
+        }
+        let winning_ver = resolve_effective_weight_version(profile_id, p_end).await?;
+        if winning_ver != Some(expected_version) {
+            invalid!(
+                period_ids => format!(
+                    "Periode {} tidak dikendalikan oleh bobot versi v{} pada tanggal akhir {}.",
+                    p_code, expected_version, e_str
+                )
+            );
+        }
+
+        period_names.insert(pid, p_name);
+        validated_periods.push(PeriodInfo {
+            id: pid,
+            code: p_code,
+            start_date: p_start,
+            end_date: p_end,
+            status: p_status,
+        });
+    }
+
+    let approved_period_ids: Vec<i64> = validated_periods.iter().map(|p| p.id).collect();
+    let approval_reason = if reason.trim().is_empty() {
+        format!("Persetujuan admin rekalkulasi bobot profil {profile_code} v{expected_version}")
+    } else {
+        reason.trim().to_string()
+    };
+
+    // Audit Event #2: Admin approval before executing recalculation
+    let approval_payload = json!({
+        "profile_id": profile_id,
+        "profile_code": profile_code,
+        "weight_version": expected_version,
+        "effective_date": eff_str,
+        "period_ids": approved_period_ids,
+        "confirmation_token": token,
+    });
+    audit::record(
+        actor_id,
+        "kpi_weight_recalculation_approved",
+        AUDITABLE_PROFILE,
+        Some(profile_id),
+        None,
+        Some(&approval_payload),
+        Some(&approval_reason),
+        None,
+        request,
+    )
+    .await?;
+
+    let mut outcomes = Vec::with_capacity(validated_periods.len());
+    let mut succeeded_periods = 0usize;
+    let mut failed_periods = 0usize;
+    let mut total_employees_recalculated = 0usize;
+
+    for period in &validated_periods {
+        let p_id = period.id;
+        let p_name = period_names.get(&p_id).cloned().unwrap_or_else(|| period.code.clone());
+        let run_id = generate_run_id("WGT");
+
+        let res_emp_rows = db::query!(
+            "SELECT employee_id FROM assessment_results
+             WHERE assessment_period_id = {p_id}
+             ORDER BY employee_id ASC"
+        )
+        .select()
+        .await?;
+        let candidate_emp_ids: Vec<i64> = res_emp_rows
+            .iter()
+            .filter_map(|r| r.try_get::<i64>("employee_id").ok())
+            .collect();
+
+        let prof_map = resolve_employee_profiles_at_batch(&candidate_emp_ids, period.end_date).await?;
+        let target_emp_ids: Vec<i64> = candidate_emp_ids
+            .into_iter()
+            .filter(|eid| prof_map.get(eid).and_then(|p| p.as_ref()).map(|p| p.id) == Some(profile_id))
+            .collect();
+
+        // Detect which affected rows were historical archives (preserve verified source scores)
+        let mut archived_emp_ids: HashSet<i64> = HashSet::new();
+        if !target_emp_ids.is_empty() {
+            let ids_json = serde_json::to_string(&target_emp_ids)?;
+            let arch_rows = db::query!(
+                "SELECT DISTINCT ON (employee_id) employee_id,
+                        (CAST(formula_versions_json AS jsonb)->'historical_archive' IS NOT NULL) AS is_arch
+                 FROM assessment_snapshots
+                 WHERE assessment_period_id = {p_id}
+                   AND employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
+                 ORDER BY employee_id, version_number DESC"
+            )
+            .select()
+            .await?;
+            for ar in arch_rows {
+                if ar.try_get::<bool>("is_arch").unwrap_or(false)
+                    && let Ok(eid) = ar.try_get::<i64>("employee_id")
+                {
+                    archived_emp_ids.insert(eid);
+                }
+            }
+        }
+
+        let mut complete_count = 0usize;
+        let mut pending_count = 0usize;
+        let mut processed = 0usize;
+        let mut period_error: Option<String> = None;
+
+        let target_prof = prof_map.values().flatten().find(|p| p.id == profile_id).cloned();
+        let target_weights_map = resolve_weights_map(target_prof.as_ref(), period.end_date).await?;
+
+        for chunk in target_emp_ids.chunks(RECALC_BATCH_SIZE) {
+            for &eid in chunk {
+                let step = if archived_emp_ids.contains(&eid) {
+                    reweight_archived_result_with_period(
+                        eid,
+                        period,
+                        target_prof.as_ref(),
+                        &target_weights_map,
+                        &run_id,
+                        actor_id,
+                        &approval_reason,
+                    )
+                    .await
+                } else {
+                    calculate_employee_with_period(eid, period, &run_id, actor_id, false, &approval_reason, None).await
+                };
+
+                match step {
+                    Ok(summary) => {
+                        processed += 1;
+                        if summary.completeness_status == "complete" {
+                            complete_count += 1;
+                        } else {
+                            pending_count += 1;
+                        }
+                    }
+                    Err(err) => {
+                        period_error = Some(format!("Gagal menghitung ulang karyawan #{eid}: {err}"));
+                        break;
+                    }
+                }
+            }
+            if period_error.is_some() {
+                break;
+            }
+        }
+
+        if let Some(err_msg) = period_error {
+            failed_periods += 1;
+            outcomes.push(PeriodRecalcOutcome {
+                period_id: p_id,
+                period_code: period.code.clone(),
+                period_name: p_name,
+                period_status: period.status.clone(),
+                run_id,
+                status: "failed",
+                total_processed: processed,
+                complete_count,
+                pending_count,
+                error: Some(err_msg),
+            });
+        } else {
+            succeeded_periods += 1;
+            total_employees_recalculated += processed;
+            outcomes.push(PeriodRecalcOutcome {
+                period_id: p_id,
+                period_code: period.code.clone(),
+                period_name: p_name,
+                period_status: period.status.clone(),
+                run_id,
+                status: "success",
+                total_processed: processed,
+                complete_count,
+                pending_count,
+                error: None,
+            });
+        }
+    }
+
+    // Audit Event #3: Outcome audit (NEVER claim success when any period failed!)
+    let outcome_action = if failed_periods == 0 {
+        "kpi_weight_recalculation_completed"
+    } else {
+        "kpi_weight_recalculation_failed"
+    };
+    let outcome_payload = json!({
+        "profile_id": profile_id,
+        "profile_code": profile_code,
+        "weight_version": expected_version,
+        "effective_date": eff_str,
+        "confirmation_token": token,
+        "succeeded_periods": succeeded_periods,
+        "failed_periods": failed_periods,
+        "total_employees_recalculated": total_employees_recalculated,
+        "outcomes": outcomes,
+    });
+    audit::record(
+        actor_id,
+        outcome_action,
+        AUDITABLE_PROFILE,
+        Some(profile_id),
+        None,
+        Some(&outcome_payload),
+        Some(&approval_reason),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(ProfileWeightRecalcReport {
+        profile_id,
+        profile_code: profile_code.to_string(),
+        profile_name: profile_name.to_string(),
+        weight_version: expected_version,
+        effective_date: eff_str.to_string(),
+        confirmation_token: token.to_string(),
+        succeeded_periods,
+        failed_periods,
+        total_employees_recalculated,
+        outcomes,
+    })
 }
 
 #[allow(dead_code)]

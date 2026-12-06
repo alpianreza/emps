@@ -68,6 +68,7 @@ struct EmployeeOrg {
     section_id: Option<i64>,
     position_id: i64,
     job_family: Option<String>,
+    join_date: Option<NaiveDate>,
 }
 
 struct ProfileRow {
@@ -379,9 +380,10 @@ pub async fn evaluate_employees_batch(
     let start_str = period_start.format("%Y-%m-%d").to_string();
     let end_str = period_end.format("%Y-%m-%d").to_string();
 
-    // 1. Load target employees and their current position job_family
+    // 1. Load target employees, join_date, and their current position job_family
     let emp_rows = db::query!(
-        "SELECT e.id, e.department_id, e.section_id, e.position_id, p.job_family
+        "SELECT e.id, e.department_id, e.section_id, e.position_id, p.job_family,
+                TO_CHAR(e.join_date, 'YYYY-MM-DD') AS join_date_str
          FROM employees e
          LEFT JOIN positions p ON p.id = e.position_id
          WHERE e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))"
@@ -392,6 +394,10 @@ pub async fn evaluate_employees_batch(
     let mut org_by_emp: HashMap<i64, EmployeeOrg> = HashMap::with_capacity(emp_rows.len());
     for row in emp_rows {
         let id: i64 = row.try_get("id")?;
+        let join_str: Option<String> = row.try_get("join_date_str")?;
+        let join_date = join_str
+            .as_deref()
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
         org_by_emp.insert(
             id,
             EmployeeOrg {
@@ -399,6 +405,7 @@ pub async fn evaluate_employees_batch(
                 section_id: row.try_get("section_id")?,
                 position_id: row.try_get("position_id")?,
                 job_family: row.try_get("job_family")?,
+                join_date,
             },
         );
     }
@@ -470,7 +477,9 @@ pub async fn evaluate_employees_batch(
                     LIMIT 1
                 ) AS formula_params
          FROM assessment_indicators i
-         WHERE i.source_module = 'hrd' AND i.is_active = true
+         WHERE i.source_module = 'hrd'
+           AND i.is_active = true
+           AND i.effective_date <= CAST({end_str} AS date)
          ORDER BY i.id ASC"
     )
     .select()
@@ -616,13 +625,13 @@ pub async fn evaluate_employees_batch(
         }
     }
 
-    // 8. Lifetime disciplinary_records received during employment up to period_end
-    //    (revoked records remain excluded; expired/older SPs keep counting by total occurrences)
+    // 8. Lifetime verified disciplinary_records received during employment up to period_end
+    //    (explicit whitelist: only verified 'active' / historical 'expired' count; revoked/draft/pending/cancelled excluded)
     let disc_rows = db::query!(
         "SELECT employee_id, letter_type, letter_number
          FROM disciplinary_records
          WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
-           AND status <> 'revoked'
+           AND status IN ('active', 'expired')
            AND issued_date <= CAST({end_str} AS date)
          ORDER BY issued_date ASC, id ASC"
     )
@@ -643,9 +652,10 @@ pub async fn evaluate_employees_batch(
     }
 
     // 9. Lifetime non-excused certificates & trainings up to period_end (valid forever)
-    //    (certification = high, mandatory/drill = medium, routine = low)
+    //    (certification = high, mandatory/drill = medium, routine = low; future completed_date > period_end does NOT count as completed)
     let trn_rows = db::query!(
         "SELECT employee_id, training_tier, is_mandatory, completion_status,
+                TO_CHAR(completed_date, 'YYYY-MM-DD') AS comp_date_str,
                 CAST(score AS text) AS score_text
          FROM training_records
          WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
@@ -661,11 +671,12 @@ pub async fn evaluate_employees_batch(
         let tier_raw: Option<String> = row.try_get("training_tier")?;
         let is_mandatory: bool = row.try_get("is_mandatory")?;
         let status: String = row.try_get("completion_status")?;
-        let score_text: Option<String> = row.try_get("score_text")?;
-        let score_e2 = score_text
+        let comp_date_str: Option<String> = row.try_get("comp_date_str")?;
+        let completed_date = comp_date_str
             .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(parse_e2);
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+        let score_text: Option<String> = row.try_get("score_text")?;
+        let score_e2 = score_text.as_deref().filter(|s| !s.trim().is_empty()).map(parse_e2);
         let tier = tier_raw
             .as_deref()
             .and_then(TrainingTier::from_db)
@@ -674,18 +685,21 @@ pub async fn evaluate_employees_batch(
             } else {
                 TrainingTier::Routine
             });
+        let completed_by_period_end = status == "completed" && completed_date.is_none_or(|cd| cd <= period_end);
         trn_entries_by_emp.entry(emp_id).or_default().push(TrainingEntry {
             tier,
-            completed: status == "completed",
+            completed: completed_by_period_end,
             score_e2,
         });
     }
 
-    // 10. Core documents + contracts for Administrative Compliance (HRD-ADM)
+    // 10. Valid non-expired core documents + valid active/completed contracts for Administrative Compliance (HRD-ADM)
     let doc_rows = db::query!(
         "SELECT DISTINCT employee_id, document_type
          FROM employee_documents
-         WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))"
+         WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
+           AND (issued_date IS NULL OR issued_date <= CAST({end_str} AS date))
+           AND (expiry_date IS NULL OR expiry_date >= CAST({end_str} AS date))"
     )
     .select()
     .await?;
@@ -700,7 +714,10 @@ pub async fn evaluate_employees_batch(
     let contract_rows = db::query!(
         "SELECT DISTINCT employee_id
          FROM employee_contracts
-         WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))"
+         WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
+           AND status IN ('active', 'completed')
+           AND start_date <= CAST({end_str} AS date)
+           AND (end_date IS NULL OR end_date >= CAST({start_str} AS date))"
     )
     .select()
     .await?;
@@ -717,9 +734,16 @@ pub async fn evaluate_employees_batch(
         let profile = resolve_profile(&profiles, org);
         let weights = resolve_weights(profile.map(|p| p.id), &overrides_by_profile);
 
-        let schedules = schedules_by_emp.get(&emp_id).map(Vec::as_slice).unwrap_or(&[]);
+        let all_schedules = schedules_by_emp.get(&emp_id).map(Vec::as_slice).unwrap_or(&[]);
+        // Exclude pre-join schedules for mid-period new hires so denominator only counts post-join workdays
+        let schedules: Vec<&ScheduleEntry> = all_schedules
+            .iter()
+            .filter(|s| org.join_date.is_none_or(|jd| s.work_date >= jd))
+            .collect();
         let records = records_by_emp.get(&emp_id);
-        let records_count = records.map_or(0, HashMap::len);
+        let records_count = records.map_or(0, |m| {
+            m.keys().filter(|d| org.join_date.is_none_or(|jd| **d >= jd)).count()
+        });
 
         // Completeness guard: missing operational data is NEVER scored as 0
         let mut missing_reasons = Vec::new();
@@ -782,12 +806,15 @@ pub async fn evaluate_employees_batch(
             if let Some(rec) = records.and_then(|m| m.get(&sched.work_date)) {
                 match rec.status {
                     Some(AttendanceStatus::Present | AttendanceStatus::Late) => {
-                        if rec.status == Some(AttendanceStatus::Late) {
+                        let eff_late = if rec.status == Some(AttendanceStatus::Late) {
                             late_days += 1;
-                            total_late_minutes += rec.late_minutes.max(0);
+                            let lm = rec.late_minutes.max(0);
+                            total_late_minutes += lm;
+                            lm
                         } else {
                             present_on_time_days += 1;
-                        }
+                            0
+                        };
                         expected_attended_minutes += sched.scheduled_minutes;
                         let line_target_met = target_met_line_dates.contains(&(org.department_id, sched.work_date));
                         let eff_early = if rec.early_leave_minutes > 0 && line_target_met {
@@ -798,8 +825,8 @@ pub async fn evaluate_employees_batch(
                             total_early_leave_minutes += el;
                             el
                         };
-                        let eff_late = rec.late_minutes.max(0);
-                        let day_worked = (sched.scheduled_minutes - eff_late - eff_early).clamp(0, sched.scheduled_minutes);
+                        let day_worked =
+                            (sched.scheduled_minutes - eff_late - eff_early).clamp(0, sched.scheduled_minutes);
                         compliant_worked_minutes += day_worked;
                     }
                     Some(AttendanceStatus::SickVerified) => {
@@ -893,11 +920,32 @@ pub async fn evaluate_employees_batch(
         if susp_cnt > 0 {
             sp_summary_parts.push(format!("Skorsing {susp_cnt}x"));
         }
-        if reg_cnt > 0 {
-            sp_summary_parts.push(format!("Pelanggaran PP {reg_cnt}x"));
-        }
         let sp_numbers_summary = effective_disc
             .iter()
+            .filter(|d| dsp_cfg.penalty_for(d.letter_type) > 0)
+            .map(|d| d.letter_number.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let mut reg_summary_parts = Vec::new();
+        if sp1_cnt > 0 {
+            reg_summary_parts.push(format!("SP1 {sp1_cnt}x"));
+        }
+        if sp2_cnt > 0 {
+            reg_summary_parts.push(format!("SP2 {sp2_cnt}x"));
+        }
+        if sp3_cnt > 0 {
+            reg_summary_parts.push(format!("SP3 {sp3_cnt}x"));
+        }
+        if susp_cnt > 0 {
+            reg_summary_parts.push(format!("Skorsing {susp_cnt}x"));
+        }
+        if reg_cnt > 0 {
+            reg_summary_parts.push(format!("Pelanggaran PP {reg_cnt}x"));
+        }
+        let reg_numbers_summary = effective_disc
+            .iter()
+            .filter(|d| d.letter_type.regulation_penalty_e2() > 0)
             .map(|d| d.letter_number.as_str())
             .collect::<Vec<_>>()
             .join(", ");
@@ -975,7 +1023,9 @@ pub async fn evaluate_employees_batch(
                         "Patuh penuh terhadap Peraturan Perusahaan".to_string()
                     } else {
                         format!(
-                            "Potongan akumulasi pelanggaran peraturan (-{})",
+                            "Pelanggaran peraturan: {} [{}] · Pengurangan -{}",
+                            reg_summary_parts.join(", "),
+                            reg_numbers_summary,
                             format_e2(reg_penalty_e2)
                         )
                     },
@@ -994,7 +1044,9 @@ pub async fn evaluate_employees_batch(
                         note_bits.push(format!("pulang cepat -{total_early_leave_minutes}m"));
                     }
                     if target_exempt_days > 0 {
-                        note_bits.push(format!("{target_exempt_days}h pulang cepat target line tercapai (tidak dipotong)"));
+                        note_bits.push(format!(
+                            "{target_exempt_days}h pulang cepat target line tercapai (tidak dipotong)"
+                        ));
                     }
                     let suffix = if note_bits.is_empty() {
                         String::new()
@@ -1003,7 +1055,9 @@ pub async fn evaluate_employees_batch(
                     };
                     (
                         work_hour_score_e2,
-                        format!("{compliant_worked_minutes}/{expected_attended_minutes} menit kerja efektif terpenuhi{suffix}"),
+                        format!(
+                            "{compliant_worked_minutes}/{expected_attended_minutes} menit kerja efektif terpenuhi{suffix}"
+                        ),
                     )
                 }
                 _ => (10_000, "-".to_string()),

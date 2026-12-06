@@ -3,14 +3,17 @@ import {
     AlertTriangle,
     Archive,
     Calculator,
+    CheckCircle2,
     Code2,
     Database,
     HelpCircle,
     History,
+    Lock,
     Pencil,
     Plus,
     RefreshCw,
     Search,
+    ShieldAlert,
     SlidersHorizontal,
     Sparkles,
     Users,
@@ -125,9 +128,76 @@ interface ProfileSyncSummary {
     formulas_published: number;
 }
 
+interface WeightSnapshotItem {
+    source_module: string;
+    source_label: string;
+    weight_pct: string;
+    is_required: boolean;
+}
+
+interface AffectedPeriodPreview {
+    period_id: number;
+    code: string;
+    name: string;
+    start_date: string;
+    end_date: string;
+    status: string;
+    affected_employees_count: number;
+    eligible_profile_employees_count: number;
+    has_existing_results: boolean;
+    can_recalculate: boolean;
+    requires_reopen: boolean;
+    reason: string;
+}
+
+interface WeightRecalcPreview {
+    profile_id: number;
+    profile_code: string;
+    profile_name: string;
+    weight_version: number;
+    latest_version: number;
+    is_stale: boolean;
+    effective_date: string;
+    change_notes: string;
+    weights: WeightSnapshotItem[];
+    confirmation_token: string;
+    total_affected_employees: number;
+    recalculable_periods_count: number;
+    locked_periods_count: number;
+    unaffected_before_effective_count: number;
+    periods: AffectedPeriodPreview[];
+}
+
+interface PeriodRecalcOutcome {
+    period_id: number;
+    period_code: string;
+    period_name: string;
+    period_status: string;
+    run_id: string;
+    status: 'success' | 'failed';
+    total_processed: number;
+    complete_count: number;
+    pending_count: number;
+    error: string | null;
+}
+
+interface ProfileWeightRecalcReport {
+    profile_id: number;
+    profile_code: string;
+    profile_name: string;
+    weight_version: number;
+    effective_date: string;
+    confirmation_token: string;
+    succeeded_periods: number;
+    failed_periods: number;
+    total_employees_recalculated: number;
+    outcomes: PeriodRecalcOutcome[];
+}
+
 interface PageProps {
     auth?: { user?: SharedUser };
     canManage: boolean;
+    canRunScoring?: boolean;
     smvEnabled: boolean;
     filters: {
         profileId: number | null;
@@ -223,6 +293,7 @@ function SlideOverDrawer({
 
 export default function KpiIndex({
     canManage,
+    canRunScoring = false,
     smvEnabled,
     filters,
     profiles,
@@ -237,15 +308,114 @@ export default function KpiIndex({
     const errors = page.props.errors ?? {};
     const flash = (page.flash ?? {}) as Record<string, unknown>;
     const toast = typeof flash.toast === 'string' ? flash.toast : null;
+    const flashError = typeof flash.error === 'string' ? flash.error : null;
     const syncSummary =
         flash.syncSummary && typeof flash.syncSummary === 'object'
             ? (flash.syncSummary as ProfileSyncSummary)
+            : null;
+    const flashRecalcConfirm =
+        flash.weightRecalcConfirm && typeof flash.weightRecalcConfirm === 'object'
+            ? (flash.weightRecalcConfirm as WeightRecalcPreview)
+            : null;
+    const flashRecalcResult =
+        flash.weightRecalcResult && typeof flash.weightRecalcResult === 'object'
+            ? (flash.weightRecalcResult as ProfileWeightRecalcReport)
             : null;
 
     const selectedProfile = useMemo(
         () => profiles.find((p) => p.id === filters.profileId) ?? profiles[0] ?? null,
         [profiles, filters.profileId],
     );
+
+    // CONFIRM Weight Recalculation Dialog & Result State
+    const [recalcConfirm, setRecalcConfirm] = useState<WeightRecalcPreview | null>(null);
+    const [lastConfirmToken, setLastConfirmToken] = useState<string | null>(null);
+    const [selectedRecalcPeriodIds, setSelectedRecalcPeriodIds] = useState<number[]>([]);
+    const [recalcReason, setRecalcReason] = useState('');
+    const [recalcBusy, setRecalcBusy] = useState(false);
+    const [recalcPreviewLoading, setRecalcPreviewLoading] = useState(false);
+    const [recalcPreviewError, setRecalcPreviewError] = useState<string | null>(null);
+    const [recalcResult, setRecalcResult] = useState<ProfileWeightRecalcReport | null>(null);
+    const [lastResultToken, setLastResultToken] = useState<string | null>(null);
+
+    if (flashRecalcConfirm && flashRecalcConfirm.confirmation_token !== lastConfirmToken) {
+        setLastConfirmToken(flashRecalcConfirm.confirmation_token);
+        setRecalcConfirm(flashRecalcConfirm);
+        setSelectedRecalcPeriodIds(
+            flashRecalcConfirm.periods.filter((p) => p.can_recalculate).map((p) => p.period_id),
+        );
+        setRecalcReason('');
+        setRecalcPreviewError(null);
+    }
+
+    if (flashRecalcResult && flashRecalcResult.confirmation_token !== lastResultToken) {
+        setLastResultToken(flashRecalcResult.confirmation_token);
+        setRecalcResult(flashRecalcResult);
+        setRecalcConfirm(null);
+    }
+
+    async function loadWeightRecalcPreview(profileId: number) {
+        if (recalcPreviewLoading) return;
+        setRecalcPreviewLoading(true);
+        setRecalcPreviewError(null);
+        try {
+            const resp = await fetch(`/kpi/profiles/${profileId}/weights/recalculate-preview`, {
+                headers: { Accept: 'application/json' },
+                credentials: 'same-origin',
+            });
+            if (!resp.ok) {
+                const payload = await resp.json().catch(() => null);
+                const msg =
+                    (payload && typeof payload.message === 'string' && payload.message) ||
+                    `Gagal memuat pratinjau rekalkulasi (HTTP ${resp.status}).`;
+                setRecalcPreviewError(msg);
+                return;
+            }
+            const data = (await resp.json()) as WeightRecalcPreview;
+            setRecalcConfirm(data);
+            setSelectedRecalcPeriodIds(
+                data.periods.filter((p) => p.can_recalculate).map((p) => p.period_id),
+            );
+            setRecalcReason('');
+        } catch {
+            setRecalcPreviewError('Tidak dapat terhubung ke server untuk memuat pratinjau bobot.');
+        } finally {
+            setRecalcPreviewLoading(false);
+        }
+    }
+
+    function toggleRecalcPeriod(periodId: number) {
+        setSelectedRecalcPeriodIds((prev) =>
+            prev.includes(periodId) ? prev.filter((id) => id !== periodId) : [...prev, periodId],
+        );
+    }
+
+    function handleConfirmRecalculate(e: FormEvent) {
+        e.preventDefault();
+        if (
+            !recalcConfirm ||
+            recalcBusy ||
+            !canRunScoring ||
+            recalcConfirm.is_stale ||
+            selectedRecalcPeriodIds.length === 0
+        ) {
+            return;
+        }
+        setRecalcBusy(true);
+        router.post(
+            `/kpi/profiles/${recalcConfirm.profile_id}/weights/recalculate`,
+            {
+                expected_version: recalcConfirm.weight_version,
+                period_ids_json: JSON.stringify(selectedRecalcPeriodIds),
+                confirmation_token: recalcConfirm.confirmation_token,
+                reason: recalcReason.trim() || null,
+            },
+            {
+                preserveScroll: true,
+                onFinish: () => setRecalcBusy(false),
+            },
+        );
+    }
 
     // Local UI toggles (instant client-side interactivity like Livewire)
     const [showGuide, setShowGuide] = useState(false);
@@ -938,6 +1108,133 @@ export default function KpiIndex({
                     </div>
                 )}
 
+                {flashError && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" aria-hidden="true" />
+                        <p className="font-semibold">{flashError}</p>
+                    </div>
+                )}
+
+                {recalcPreviewError && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 flex items-center justify-between gap-3">
+                        <div className="flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" aria-hidden="true" />
+                            <span>{recalcPreviewError}</span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setRecalcPreviewError(null)}
+                            className="text-red-500 hover:text-red-700 cursor-pointer"
+                            aria-label="Tutup pesan error pratinjau"
+                        >
+                            <X className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                    </div>
+                )}
+
+                {recalcResult && (
+                    <div
+                        className={`rounded-xl border p-4 space-y-3 ${
+                            recalcResult.failed_periods === 0
+                                ? 'border-emerald-200 bg-emerald-50/70'
+                                : 'border-red-200 bg-red-50/70'
+                        }`}
+                    >
+                        <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-start gap-2.5">
+                                {recalcResult.failed_periods === 0 ? (
+                                    <CheckCircle2
+                                        className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600"
+                                        aria-hidden="true"
+                                    />
+                                ) : (
+                                    <ShieldAlert
+                                        className="w-4 h-4 shrink-0 mt-0.5 text-red-600"
+                                        aria-hidden="true"
+                                    />
+                                )}
+                                <div>
+                                    <p
+                                        className={`text-xs font-semibold ${
+                                            recalcResult.failed_periods === 0
+                                                ? 'text-emerald-900'
+                                                : 'text-red-900'
+                                        }`}
+                                    >
+                                        {recalcResult.failed_periods === 0
+                                            ? `Rekalkulasi Bobot ${recalcResult.profile_code} v${recalcResult.weight_version} Berhasil`
+                                            : `Rekalkulasi Bobot ${recalcResult.profile_code} v${recalcResult.weight_version} Selesai dengan Kegagalan`}
+                                    </p>
+                                    <p className="mt-0.5 text-[11px] text-slate-600">
+                                        Efektif {formatIdDate(recalcResult.effective_date)} ·{' '}
+                                        <strong>{recalcResult.succeeded_periods}</strong> periode berhasil ·{' '}
+                                        <strong>{recalcResult.failed_periods}</strong> gagal ·{' '}
+                                        <strong>{recalcResult.total_employees_recalculated}</strong> karyawan
+                                        diperbarui (snapshot baru ditambahkan, snapshot lama tetap utuh).
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setRecalcResult(null)}
+                                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                                aria-label="Tutup ringkasan rekalkulasi"
+                            >
+                                <X className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                        </div>
+
+                        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                            <table className="w-full text-left text-xs">
+                                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                    <tr>
+                                        <th className="px-3 py-2">Periode</th>
+                                        <th className="px-3 py-2">Run ID</th>
+                                        <th className="px-3 py-2 text-right">Diproses</th>
+                                        <th className="px-3 py-2">Status</th>
+                                        <th className="px-3 py-2">Keterangan</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                    {recalcResult.outcomes.map((o) => (
+                                        <tr key={o.period_id}>
+                                            <td className="px-3 py-2">
+                                                <span className="font-semibold text-slate-900">
+                                                    {o.period_name}
+                                                </span>{' '}
+                                                <span className="font-mono text-[11px] text-slate-500">
+                                                    ({o.period_code})
+                                                </span>
+                                            </td>
+                                            <td className="px-3 py-2 font-mono text-[11px] text-slate-600">
+                                                {o.run_id}
+                                            </td>
+                                            <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-800">
+                                                {o.total_processed} ({o.complete_count} lengkap,{' '}
+                                                {o.pending_count} pending)
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                <span
+                                                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                                        o.status === 'success'
+                                                            ? 'bg-emerald-50 text-emerald-700'
+                                                            : 'bg-red-50 text-red-700'
+                                                    }`}
+                                                >
+                                                    {o.status === 'success' ? 'Berhasil' : 'Gagal'}
+                                                </span>
+                                            </td>
+                                            <td className="px-3 py-2 text-slate-600">
+                                                {o.error ?? 'Final score & snapshot baru tersimpan.'}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                )}
+
                 {Object.keys(errors).length > 0 && (
                     <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
                         <p className="font-semibold">Validasi gagal:</p>
@@ -1225,7 +1522,7 @@ export default function KpiIndex({
                                                 departemen penilai terhadap skor akhir karyawan.
                                             </p>
                                         </div>
-                                        <div className="flex items-center gap-2 shrink-0">
+                                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                                             <button
                                                 type="button"
                                                 onClick={() => setShowWeightHistoryDrawer(true)}
@@ -1237,6 +1534,24 @@ export default function KpiIndex({
                                                 />
                                                 Riwayat
                                             </button>
+                                            {canManage && canRunScoring && activeWeights.length > 0 && (
+                                                <button
+                                                    type="button"
+                                                    disabled={recalcPreviewLoading}
+                                                    onClick={() =>
+                                                        loadWeightRecalcPreview(selectedProfile.id)
+                                                    }
+                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#C7DCF5] bg-[#EEF4FC] px-3 py-1.5 text-xs font-semibold text-[#1E4D8C] hover:bg-[#DCEAF9] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                                                >
+                                                    <Calculator
+                                                        className={`w-3.5 h-3.5 ${recalcPreviewLoading ? 'animate-pulse' : ''}`}
+                                                        aria-hidden="true"
+                                                    />
+                                                    {recalcPreviewLoading
+                                                        ? 'Memeriksa Dampak...'
+                                                        : 'Rekalkulasi Dampak'}
+                                                </button>
+                                            )}
                                             {canManage && (
                                                 <button
                                                     type="button"
@@ -3350,6 +3665,339 @@ export default function KpiIndex({
                     })
                 )}
             </SlideOverDrawer>
+
+            {/* MODAL 7: Confirm Targeted Weight Recalculation (CONFIRM Flow) */}
+            <Modal
+                open={recalcConfirm !== null}
+                onClose={() => {
+                    if (!recalcBusy) setRecalcConfirm(null);
+                }}
+                preventClose={recalcBusy}
+                size="xl"
+                tone={recalcConfirm?.is_stale ? 'warning' : 'default'}
+                title="Konfirmasi Rekalkulasi Bobot KPI"
+                subtitle={
+                    recalcConfirm
+                        ? `${recalcConfirm.profile_name} (${recalcConfirm.profile_code}) · Versi Bobot v${recalcConfirm.weight_version}`
+                        : undefined
+                }
+                footer={
+                    recalcConfirm && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 w-full">
+                            <p className="text-[11px] text-slate-500">
+                                Pembatalan hanya membatalkan rekalkulasi; bobot versi{' '}
+                                <strong>v{recalcConfirm.weight_version}</strong> tetap tersimpan.
+                            </p>
+                            <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                    type="button"
+                                    disabled={recalcBusy}
+                                    onClick={() => setRecalcConfirm(null)}
+                                    className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    form="confirm-weight-recalc-form"
+                                    disabled={
+                                        recalcBusy ||
+                                        !canRunScoring ||
+                                        recalcConfirm.is_stale ||
+                                        selectedRecalcPeriodIds.length === 0
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E4D8C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                                >
+                                    <RefreshCw
+                                        className={`w-3.5 h-3.5 ${recalcBusy ? 'animate-spin' : ''}`}
+                                        aria-hidden="true"
+                                    />
+                                    <span>
+                                        {recalcBusy
+                                            ? 'Merekalkulasi...'
+                                            : `Setujui dan Rekalkulasi (${selectedRecalcPeriodIds.length} Periode)`}
+                                    </span>
+                                </button>
+                            </div>
+                        </div>
+                    )
+                }
+            >
+                {recalcConfirm && (
+                    <form
+                        id="confirm-weight-recalc-form"
+                        onSubmit={handleConfirmRecalculate}
+                        className="space-y-4"
+                    >
+                        {/* Published Weight Metadata */}
+                        <div className="rounded-xl border border-[#C7DCF5] bg-[#EEF4FC]/50 p-4 space-y-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                                <div>
+                                    <p className="text-[10px] uppercase tracking-wider text-slate-500">
+                                        Profil KPI
+                                    </p>
+                                    <p className="font-semibold text-slate-900 mt-0.5">
+                                        {recalcConfirm.profile_name}
+                                    </p>
+                                    <p className="font-mono text-[11px] text-slate-500">
+                                        {recalcConfirm.profile_code}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-[10px] uppercase tracking-wider text-slate-500">
+                                        Versi &amp; Tanggal Efektif
+                                    </p>
+                                    <p className="font-semibold text-slate-900 mt-0.5">
+                                        Versi{' '}
+                                        <span className="font-mono">
+                                            v{recalcConfirm.weight_version}
+                                        </span>{' '}
+                                        · Efektif {formatIdDate(recalcConfirm.effective_date)}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-[10px] uppercase tracking-wider text-slate-500">
+                                        Catatan Perubahan
+                                    </p>
+                                    <p className="text-slate-700 mt-0.5">
+                                        {recalcConfirm.change_notes || '-'}
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#D8E5F8]">
+                                {recalcConfirm.weights
+                                    .filter((w) => Number.parseFloat(w.weight_pct) > 0)
+                                    .map((w) => (
+                                        <span
+                                            key={w.source_module}
+                                            className="inline-flex items-center gap-1 rounded-md border border-[#C7DCF5] bg-white px-2 py-0.5 text-[11px] text-slate-700"
+                                        >
+                                            <span>{w.source_label}</span>
+                                            <strong className="font-mono tabular-nums text-[#1E4D8C]">
+                                                {formatPct(w.weight_pct)}%
+                                            </strong>
+                                        </span>
+                                    ))}
+                            </div>
+                        </div>
+
+                        {/* Stale Version Guard */}
+                        {recalcConfirm.is_stale && (
+                            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div className="flex items-start gap-2">
+                                    <AlertTriangle
+                                        className="w-4 h-4 shrink-0 mt-0.5 text-amber-600"
+                                        aria-hidden="true"
+                                    />
+                                    <p>
+                                        Versi bobot profil ini telah berubah menjadi{' '}
+                                        <strong>v{recalcConfirm.latest_version}</strong> setelah
+                                        dialog dibuka. Muat ulang pratinjau sebelum menyetujui
+                                        rekalkulasi.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        loadWeightRecalcPreview(recalcConfirm.profile_id)
+                                    }
+                                    className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 cursor-pointer shrink-0"
+                                >
+                                    Muat Ulang Pratinjau
+                                </button>
+                            </div>
+                        )}
+
+                        {/* Permission Guard */}
+                        {!canRunScoring && (
+                            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
+                                <ShieldAlert
+                                    className="w-4 h-4 shrink-0 mt-0.5 text-amber-600"
+                                    aria-hidden="true"
+                                />
+                                <p>
+                                    Akun Anda memiliki izin <code>kpi.manage</code> untuk menerbitkan
+                                    bobot, namun membutuhkan izin <code>scoring.run</code> untuk
+                                    menjalankan rekalkulasi. Minta admin scoring menyetujui dari menu
+                                    ini.
+                                </p>
+                            </div>
+                        )}
+
+                        {/* Summary Stat Counters */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                            <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                                <p className="text-[10px] uppercase tracking-wider text-slate-500">
+                                    Siap Direkalkulasi
+                                </p>
+                                <p className="mt-0.5 text-lg font-bold font-mono tabular-nums text-[#1E4D8C]">
+                                    {recalcConfirm.recalculable_periods_count}
+                                </p>
+                            </div>
+                            <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                                <p className="text-[10px] uppercase tracking-wider text-slate-500">
+                                    Karyawan Terdampak
+                                </p>
+                                <p className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-900">
+                                    {recalcConfirm.total_affected_employees}
+                                </p>
+                            </div>
+                            <div className="rounded-lg border border-amber-200 bg-amber-50/50 px-3 py-2">
+                                <p className="text-[10px] uppercase tracking-wider text-amber-700">
+                                    Perlu Reopen Resmi
+                                </p>
+                                <p className="mt-0.5 text-lg font-bold font-mono tabular-nums text-amber-800">
+                                    {recalcConfirm.locked_periods_count}
+                                </p>
+                            </div>
+                            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                                <p className="text-[10px] uppercase tracking-wider text-slate-500">
+                                    Sebelum Tgl Efektif
+                                </p>
+                                <p className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-600">
+                                    {recalcConfirm.unaffected_before_effective_count}
+                                </p>
+                            </div>
+                        </div>
+
+                        {/* Affected Periods Table */}
+                        <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                                <p className="text-xs font-semibold text-slate-800">
+                                    Daftar Periode Terdampak (Hanya Karyawan Profil{' '}
+                                    {recalcConfirm.profile_code})
+                                </p>
+                                <span className="text-[11px] text-slate-500">
+                                    Profil lain tidak akan disentuh
+                                </span>
+                            </div>
+
+                            {recalcConfirm.periods.length === 0 ? (
+                                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
+                                    Tidak ada periode penilaian dengan tanggal akhir &ge;{' '}
+                                    <strong>{formatIdDate(recalcConfirm.effective_date)}</strong>{' '}
+                                    yang dikendalikan versi v{recalcConfirm.weight_version}. Versi
+                                    bobot sudah tersimpan dan akan otomatis digunakan pada periode
+                                    mendatang.
+                                </div>
+                            ) : (
+                                <div className="overflow-x-auto rounded-lg border border-slate-200">
+                                    <table className="w-full text-left text-xs">
+                                        <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                            <tr>
+                                                <th className="px-3 py-2 w-8">Pilih</th>
+                                                <th className="px-3 py-2">Periode</th>
+                                                <th className="px-3 py-2">Status</th>
+                                                <th className="px-3 py-2 text-right">
+                                                    Karyawan Profil Ini
+                                                </th>
+                                                <th className="px-3 py-2">Keterangan</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {recalcConfirm.periods.map((p) => {
+                                                const checked = selectedRecalcPeriodIds.includes(
+                                                    p.period_id,
+                                                );
+                                                return (
+                                                    <tr
+                                                        key={p.period_id}
+                                                        className={
+                                                            p.requires_reopen
+                                                                ? 'bg-amber-50/40'
+                                                                : ''
+                                                        }
+                                                    >
+                                                        <td className="px-3 py-2.5 align-top">
+                                                            <input
+                                                                type="checkbox"
+                                                                disabled={
+                                                                    !p.can_recalculate || recalcBusy
+                                                                }
+                                                                checked={checked}
+                                                                onChange={() =>
+                                                                    toggleRecalcPeriod(p.period_id)
+                                                                }
+                                                                aria-label={`Pilih periode ${p.name}`}
+                                                                className="h-4 w-4 rounded border-slate-300 text-[#1E4D8C] focus:ring-[#1E4D8C] disabled:opacity-40 cursor-pointer"
+                                                            />
+                                                        </td>
+                                                        <td className="px-3 py-2.5 align-top">
+                                                            <p className="font-semibold text-slate-900">
+                                                                {p.name}
+                                                            </p>
+                                                            <p className="text-[11px] font-mono text-slate-500">
+                                                                {p.code} · {formatIdDate(p.start_date)}{' '}
+                                                                – {formatIdDate(p.end_date)}
+                                                            </p>
+                                                        </td>
+                                                        <td className="px-3 py-2.5 align-top">
+                                                            <span
+                                                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                                                                    p.status === 'locked'
+                                                                        ? 'bg-amber-100 text-amber-800'
+                                                                        : p.status === 'reopened'
+                                                                          ? 'bg-indigo-100 text-indigo-800'
+                                                                          : 'bg-emerald-50 text-emerald-700'
+                                                                }`}
+                                                            >
+                                                                {p.status === 'locked' && (
+                                                                    <Lock
+                                                                        className="w-2.5 h-2.5"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                )}
+                                                                {p.status}
+                                                            </span>
+                                                        </td>
+                                                        <td className="px-3 py-2.5 text-right align-top font-mono tabular-nums text-slate-900">
+                                                            {p.affected_employees_count}
+                                                        </td>
+                                                        <td className="px-3 py-2.5 align-top text-slate-600">
+                                                            <p>{p.reason}</p>
+                                                            {p.requires_reopen && (
+                                                                <Link
+                                                                    href="/periods"
+                                                                    className="mt-1 inline-block text-[11px] font-semibold text-amber-800 underline hover:text-amber-950"
+                                                                >
+                                                                    Buka Manajemen Periode untuk
+                                                                    Reopen Resmi →
+                                                                </Link>
+                                                            )}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Approval Reason */}
+                        {recalcConfirm.recalculable_periods_count > 0 && (
+                            <div>
+                                <label
+                                    htmlFor="recalc-reason"
+                                    className="block text-xs font-medium text-slate-700 mb-1"
+                                >
+                                    Catatan Persetujuan Rekalkulasi (Dicatat di Audit Log)
+                                </label>
+                                <input
+                                    id="recalc-reason"
+                                    type="text"
+                                    value={recalcReason}
+                                    disabled={recalcBusy}
+                                    onChange={(e) => setRecalcReason(e.target.value)}
+                                    placeholder={`Persetujuan rekalkulasi bobot ${recalcConfirm.profile_code} v${recalcConfirm.weight_version}`}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-[#1E4D8C] focus:outline-none focus:ring-1 focus:ring-[#1E4D8C]"
+                                />
+                            </div>
+                        )}
+                    </form>
+                )}
+            </Modal>
         </div>
     );
 }

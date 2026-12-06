@@ -16,6 +16,19 @@ use crate::kpi::{
     SourceWeightInput, UpdateIndicatorPayload,
 };
 use crate::models::User;
+use crate::scoring::engine::{WeightRecalcPreview, preview_profile_weight_recalculation, recalculate_profile_weights};
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct RecalculateProfileWeightsInput {
+    #[validate(required, min_value(1))]
+    expected_version: i32,
+    #[validate(required)]
+    period_ids_json: String,
+    #[validate(required, max_length(120))]
+    confirmation_token: String,
+    reason: Option<String>,
+}
 
 #[laravel::query]
 pub struct KpiIndexQuery {
@@ -270,6 +283,7 @@ pub async fn index(
 ) -> laravel::Result<Page> {
     user.require_permission("kpi.view").await?;
     let can_manage = user.can("kpi.manage").await?;
+    let can_run_scoring = user.can("scoring.run").await?;
     let smv_enabled = governance::is_smv_enabled().await?;
 
     let search = query.search.unwrap_or_default().trim().to_string();
@@ -600,6 +614,7 @@ pub async fn index(
         "Kpi/Index",
         props! {
             canManage => can_manage,
+            canRunScoring => can_run_scoring,
             smvEnabled => smv_enabled,
             filters => props! {
                 profileId => selected_id,
@@ -726,11 +741,87 @@ pub async fn save_weights(
     )
     .await?;
 
+    // CONFIRM flow: compute read-only impact preview for admin approval; NEVER auto-recalculate.
+    let preview = preview_profile_weight_recalculation(profile_id, next_ver).await?;
+    inertia::flash("weightRecalcConfirm", &preview)?;
     inertia::flash(
         "toast",
-        format!("Bobot sumber versi {next_ver} berhasil dipublikasikan (histori lama tetap utuh)."),
+        format!(
+            "Bobot sumber versi v{next_ver} berhasil dipublikasikan (histori lama tetap utuh). Tinjau dialog konfirmasi untuk menjalankan rekalkulasi."
+        ),
     )?;
-    Ok(Redirect::back())
+    Ok(Redirect::to(format!("/kpi?profile_id={profile_id}")))
+}
+
+pub async fn recalculate_weights_preview(
+    Params(profile_id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+) -> laravel::Result<Json<WeightRecalcPreview>> {
+    user.require_permission("kpi.manage").await?;
+    let latest_ver: i32 = db::query!(
+        "SELECT COALESCE(MAX(version), 0) FROM assessment_weights WHERE assessment_profile_id = {profile_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if latest_ver <= 0 {
+        invalid!(weights => "Profil KPI ini belum memiliki versi bobot sumber.");
+    }
+    let preview = preview_profile_weight_recalculation(profile_id, latest_ver).await?;
+    Ok(Json(preview))
+}
+
+pub async fn recalculate_weights(
+    Params(profile_id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("kpi.manage").await?;
+    user.require_permission("scoring.run").await?;
+
+    let form: RecalculateProfileWeightsInput = request.validate().await?;
+    let period_ids: Vec<i64> = match serde_json::from_str(&form.period_ids_json) {
+        Ok(ids) => ids,
+        Err(_) => invalid!(period_ids => "Daftar periode yang dipilih tidak valid."),
+    };
+    if period_ids.is_empty() {
+        invalid!(period_ids => "Pilih minimal satu periode terbuka/dibuka kembali untuk direkalkulasi.");
+    }
+
+    let report = recalculate_profile_weights(
+        profile_id,
+        form.expected_version,
+        &period_ids,
+        &form.confirmation_token,
+        Some(user.id),
+        form.reason.as_deref().unwrap_or(""),
+        Some(&request),
+    )
+    .await?;
+
+    inertia::flash("weightRecalcResult", &report)?;
+    if report.failed_periods == 0 {
+        inertia::flash(
+            "toast",
+            format!(
+                "Rekalkulasi bobot {} v{} selesai: {} periode berhasil ({} karyawan diperbarui, snapshot baru ditambahkan).",
+                report.profile_code,
+                report.weight_version,
+                report.succeeded_periods,
+                report.total_employees_recalculated
+            ),
+        )?;
+    } else {
+        inertia::flash(
+            "error",
+            format!(
+                "Rekalkulasi bobot {} v{} selesai dengan kendala: {} periode berhasil, {} periode gagal. Tinjau detail per periode pada ringkasan hasil.",
+                report.profile_code, report.weight_version, report.succeeded_periods, report.failed_periods
+            ),
+        )?;
+    }
+
+    Ok(Redirect::to(format!("/kpi?profile_id={profile_id}")))
 }
 
 pub async fn store_indicator(

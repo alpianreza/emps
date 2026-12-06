@@ -346,9 +346,7 @@ async fn hrd_index_enforces_rbac_renders_inertia_props_and_detail_breakdown(app:
 }
 
 #[laravel::test]
-async fn lifetime_sp_counts_lifetime_trainings_and_custom_training_categories(
-    app: Application,
-) -> laravel::Result<()> {
+async fn lifetime_sp_counts_lifetime_trainings_and_custom_training_categories(app: Application) -> laravel::Result<()> {
     let hr_mgr = User::factory().create().await?;
     let model_type = SPATIE_USER_MODEL_TYPE;
     db::query!(
@@ -451,18 +449,16 @@ async fn lifetime_sp_counts_lifetime_trainings_and_custom_training_categories(
         .await
         .assert_redirect();
 
-    let saved_cat_name: Option<String> = db::query!(
-        "SELECT name FROM training_categories WHERE code = 'kualitas_obras_ekspor' LIMIT 1"
-    )
-    .scalar()
-    .await?;
+    let saved_cat_name: Option<String> =
+        db::query!("SELECT name FROM training_categories WHERE code = 'kualitas_obras_ekspor' LIMIT 1")
+            .scalar()
+            .await?;
     assert_eq!(saved_cat_name.as_deref(), Some("Kualitas Obras Ekspor"));
 
-    let saved_trn_cat: Option<String> = db::query!(
-        "SELECT category FROM training_records WHERE training_code = 'TRN-CUSTOM-01' LIMIT 1"
-    )
-    .scalar()
-    .await?;
+    let saved_trn_cat: Option<String> =
+        db::query!("SELECT category FROM training_records WHERE training_code = 'TRN-CUSTOM-01' LIMIT 1")
+            .scalar()
+            .await?;
     assert_eq!(saved_trn_cat.as_deref(), Some("kualitas_obras_ekspor"));
 
     Ok(())
@@ -557,6 +553,692 @@ async fn working_hour_compliance_credits_missing_checkout_deducts_late_early_and
     assert_eq!(whc71.score.as_deref(), Some("91.67"));
     assert!(whc71.detail.contains("1320/1440 menit kerja efektif terpenuhi"));
     assert!(whc71.detail.contains("1h pulang cepat target line tercapai"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn new_hire_mid_period_excludes_pre_join_schedules_from_denominator(_app: Application) -> laravel::Result<()> {
+    db::query!("INSERT INTO departments (id, code, name, is_active) VALUES (1, 'SEW', 'Sewing', true)")
+        .insert()
+        .await?;
+    db::query!(
+        "INSERT INTO positions (id, department_id, code, name, level, job_family, is_active)
+         VALUES (1, 1, 'OP-SEW', 'Operator Sewing', 1, 'production_sewing', true)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO employees (id, employee_code, nik, full_name, join_date, department_id, position_id, employment_status)
+         VALUES (81, 'YHS81081', '3200000000000081', 'Karyawan Baru Mid-Period', '2026-11-16', 1, 1, 'probation')"
+    )
+    .insert()
+    .await?;
+
+    // Pre-join schedules (Nov 2-6) MUST be ignored; only post-join schedules (Nov 16-20) enter denominator.
+    for day in [2_u32, 3, 4, 5, 6, 16, 17, 18, 19, 20] {
+        let d = format!("2026-11-{day:02}");
+        db::query!(
+            "INSERT INTO attendance_schedules (employee_id, work_date, scheduled_minutes, break_minutes, is_working_day)
+             VALUES (81, CAST({d} AS date), 480, 60, true)"
+        )
+        .insert()
+        .await?;
+    }
+    for day in 16..=20_u32 {
+        let d = format!("2026-11-{day:02}");
+        db::query!(
+            "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, actual_work_minutes)
+             VALUES (81, CAST({d} AS date), 'present', 0, 480)"
+        )
+        .insert()
+        .await?;
+    }
+    db::query!(
+        "INSERT INTO employee_documents (employee_id, document_type, title)
+         VALUES (81, 'ktp', 'KTP'), (81, 'kk', 'KK'), (81, 'ijazah', 'Ijazah')"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO employee_contracts (employee_id, contract_number, contract_type, start_date, status)
+         VALUES (81, 'PKWT-81', 'pkwt_1', '2026-11-16', 'active')"
+    )
+    .insert()
+    .await?;
+
+    let ev = evaluate_employee(
+        81,
+        NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+    )
+    .await?
+    .expect("new hire evaluated");
+
+    assert!(ev.is_complete);
+    assert_eq!(ev.metrics.scheduled_working_days, 5);
+    assert_eq!(ev.metrics.attended_days, 5);
+    assert_eq!(ev.total_score.as_deref(), Some("100.00"));
+    for code in [
+        "HRD-ATT", "HRD-PNC", "HRD-DSP", "HRD-REG", "HRD-TRN", "HRD-ADM", "HRD-WHC",
+    ] {
+        let score = ev.indicators.iter().find(|i| i.code == code).unwrap().score.as_deref();
+        assert_eq!(score, Some("100.00"), "indicator {code}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn disciplinary_status_whitelist_excludes_unverified_cancelled_and_verifies_dsp_reg_matrix(
+    _app: Application,
+) -> laravel::Result<()> {
+    db::query!("INSERT INTO departments (id, code, name, is_active) VALUES (1, 'SEW', 'Sewing', true)")
+        .insert()
+        .await?;
+    db::query!(
+        "INSERT INTO positions (id, department_id, code, name, level, job_family, is_active)
+         VALUES (1, 1, 'OP-SEW', 'Operator Sewing', 1, 'production_sewing', true)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO employees (id, employee_code, nik, full_name, join_date, department_id, position_id, employment_status) VALUES
+            (82, 'YHS82082', '3200000000000082', 'Emp Mixed SP Matrix', '2024-01-01', 1, 1, 'active'),
+            (83, 'YHS83083', '3200000000000083', 'Emp Unverified Only', '2024-01-01', 1, 1, 'active'),
+            (84, 'YHS84084', '3200000000000084', 'Emp Floor Clamp', '2024-01-01', 1, 1, 'active')"
+    )
+    .insert()
+    .await?;
+
+    for eid in [82_i64, 83, 84] {
+        for day in 2..=5_u32 {
+            let d = format!("2026-11-{day:02}");
+            db::query!(
+                "INSERT INTO attendance_schedules (employee_id, work_date, scheduled_minutes, break_minutes, is_working_day)
+                 VALUES ({eid}, CAST({d} AS date), 480, 60, true)"
+            )
+            .insert()
+            .await?;
+            db::query!(
+                "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, actual_work_minutes)
+                 VALUES ({eid}, CAST({d} AS date), 'present', 0, 480)"
+            )
+            .insert()
+            .await?;
+        }
+        db::query!(
+            "INSERT INTO employee_documents (employee_id, document_type, title)
+             VALUES ({eid}, 'ktp', 'KTP'), ({eid}, 'kk', 'KK'), ({eid}, 'ijazah', 'Ijazah')"
+        )
+        .insert()
+        .await?;
+        let cnum = format!("PKWT-{eid}");
+        db::query!(
+            "INSERT INTO employee_contracts (employee_id, contract_number, contract_type, start_date, status)
+             VALUES ({eid}, {cnum}, 'pkwt_1', '2024-01-01', 'active')"
+        )
+        .insert()
+        .await?;
+    }
+
+    // Emp 82: verified Coaching (-5 DSP / 0 REG), expired SP1 (-15 DSP / -5 REG), active RegViolation (0 DSP / -15 REG),
+    // PLUS unverified/cancelled/future records that MUST be excluded.
+    db::query!(
+        "INSERT INTO disciplinary_records
+            (employee_id, letter_type, letter_number, issued_date, valid_until, violation_category, description, status)
+         VALUES
+            (82, 'sp3', 'SP3-DRAFT-82', '2026-11-01', '2027-05-01', 'Disiplin', 'Belum diverifikasi', 'draft'),
+            (82, 'sp2', 'SP2-PEND-82', '2026-11-02', '2027-05-02', 'Disiplin', 'Menunggu approval', 'pending'),
+            (82, 'sp1', 'SP1-CANC-82', '2026-11-03', '2027-05-03', 'Disiplin', 'Dibatalkan', 'cancelled'),
+            (82, 'suspension', 'SUSP-REV-82', '2026-11-04', '2027-05-04', 'Disiplin', 'Dicabut', 'revoked'),
+            (82, 'coaching', 'COACH-82', '2026-05-01', '2026-11-01', 'Disiplin', 'Coaching resmi', 'active'),
+            (82, 'sp1', 'SP1-82', '2026-06-01', '2026-10-01', 'Disiplin', 'SP1 lampau', 'expired'),
+            (82, 'regulation_violation', 'PP-82', '2026-11-10', '2027-05-10', 'Peraturan', 'Pelanggaran PP', 'active'),
+            (82, 'sp3', 'SP3-FUT-82', '2026-12-05', '2027-06-05', 'Disiplin', 'Periode depan', 'active')"
+    )
+    .insert()
+    .await?;
+
+    // Emp 83: ONLY unverified / revoked / cancelled records -> 100.00 across both DSP & REG
+    db::query!(
+        "INSERT INTO disciplinary_records
+            (employee_id, letter_type, letter_number, issued_date, valid_until, violation_category, description, status)
+         VALUES
+            (83, 'sp3', 'SP3-DRAFT-83', '2026-11-01', '2027-05-01', 'Disiplin', 'Draft', 'draft'),
+            (83, 'sp2', 'SP2-REV-83', '2026-11-02', '2027-05-02', 'Disiplin', 'Revoked', 'revoked'),
+            (83, 'sp1', 'SP1-CANC-83', '2026-11-03', '2027-05-03', 'Disiplin', 'Cancelled', 'cancelled')"
+    )
+    .insert()
+    .await?;
+
+    // Emp 84: 3x active SP3 (-150 DSP -> floor 0.00; -60 REG -> 40.00)
+    for idx in 1..=3_u32 {
+        let num = format!("SP3-84-{idx}");
+        db::query!(
+            "INSERT INTO disciplinary_records
+                (employee_id, letter_type, letter_number, issued_date, valid_until, violation_category, description, status)
+             VALUES (84, 'sp3', {num}, '2026-11-01', '2027-05-01', 'Disiplin', 'Berat', 'active')"
+        )
+        .insert()
+        .await?;
+    }
+
+    let map = evaluate_employees_batch(
+        &[82, 83, 84],
+        NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+    )
+    .await?;
+
+    let ev82 = &map[&82];
+    let dsp82 = ev82.indicators.iter().find(|i| i.code == "HRD-DSP").unwrap();
+    let reg82 = ev82.indicators.iter().find(|i| i.code == "HRD-REG").unwrap();
+    assert_eq!(dsp82.score.as_deref(), Some("80.00"));
+    assert_eq!(reg82.score.as_deref(), Some("80.00"));
+    assert!(dsp82.detail.contains("COACH-82") && dsp82.detail.contains("SP1-82"));
+    assert!(!dsp82.detail.contains("PP-82") && !dsp82.detail.contains("SP3-DRAFT-82"));
+    assert!(reg82.detail.contains("SP1-82") && reg82.detail.contains("PP-82"));
+    assert!(!reg82.detail.contains("COACH-82"));
+    assert_eq!(ev82.total_score.as_deref(), Some("94.00"));
+
+    let ev83 = &map[&83];
+    assert_eq!(
+        ev83.indicators
+            .iter()
+            .find(|i| i.code == "HRD-DSP")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("100.00")
+    );
+    assert_eq!(
+        ev83.indicators
+            .iter()
+            .find(|i| i.code == "HRD-REG")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("100.00")
+    );
+    assert_eq!(ev83.total_score.as_deref(), Some("100.00"));
+
+    let ev84 = &map[&84];
+    assert_eq!(
+        ev84.indicators
+            .iter()
+            .find(|i| i.code == "HRD-DSP")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("0.00")
+    );
+    assert_eq!(
+        ev84.indicators
+            .iter()
+            .find(|i| i.code == "HRD-REG")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("40.00")
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn training_future_completion_and_adm_expiry_and_contract_validity(_app: Application) -> laravel::Result<()> {
+    db::query!("INSERT INTO departments (id, code, name, is_active) VALUES (1, 'SEW', 'Sewing', true)")
+        .insert()
+        .await?;
+    db::query!(
+        "INSERT INTO positions (id, department_id, code, name, level, job_family, is_active)
+         VALUES (1, 1, 'OP-SEW', 'Operator Sewing', 1, 'production_sewing', true)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO employees (id, employee_code, nik, full_name, join_date, department_id, position_id, employment_status) VALUES
+            (85, 'YHS85085', '3200000000000085', 'Emp Expired Docs & Future Trn', '2024-01-01', 1, 1, 'active'),
+            (86, 'YHS86086', '3200000000000086', 'Emp Valid Historical Contract', '2024-01-01', 1, 1, 'active'),
+            (87, 'YHS87087', '3200000000000087', 'Emp Partial Docs Zero Overlap', '2024-01-01', 1, 1, 'active')"
+    )
+    .insert()
+    .await?;
+
+    for eid in [85_i64, 86, 87] {
+        for d in ["2026-11-02", "2026-12-07"] {
+            db::query!(
+                "INSERT INTO attendance_schedules (employee_id, work_date, scheduled_minutes, break_minutes, is_working_day)
+                 VALUES ({eid}, CAST({d} AS date), 480, 60, true)"
+            )
+            .insert()
+            .await?;
+            db::query!(
+                "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, actual_work_minutes)
+                 VALUES ({eid}, CAST({d} AS date), 'present', 0, 480)"
+            )
+            .insert()
+            .await?;
+        }
+    }
+
+    // Emp 85: Mandatory training scheduled Nov 5 but completed Dec 3 -> INCOMPLETE in Nov (0.00), COMPLETE in Dec (80.00)!
+    // Excused routine training excluded from denominator.
+    db::query!(
+        "INSERT INTO training_records
+            (employee_id, training_code, training_name, category, training_tier, scheduled_date, completed_date, is_mandatory, completion_status)
+         VALUES
+            (85, 'DRL-85', 'Drill K3', 'hse', 'mandatory', '2026-11-05', '2026-12-03', true, 'completed'),
+            (85, 'RTN-EXC-85', 'Briefing Izin', 'sop', 'routine', '2026-11-06', NULL, false, 'excused')"
+    )
+    .insert()
+    .await?;
+
+    // Emp 85 docs: expired KTP (2026-10-31), valid KK, future Ijazah (2026-12-05), expired certificate (2026-10-15)
+    db::query!(
+        "INSERT INTO employee_documents (employee_id, document_type, title, issued_date, expiry_date) VALUES
+            (85, 'ktp', 'KTP Lama', '2020-01-01', '2026-10-31'),
+            (85, 'kk', 'KK Valid', '2020-01-01', NULL),
+            (85, 'ijazah', 'Ijazah Baru', '2026-12-05', NULL),
+            (85, 'certificate', 'Sertifikat Expired', '2024-01-01', '2026-10-15')"
+    )
+    .insert()
+    .await?;
+    // Emp 85 contracts: terminated + expired + future -> NONE valid in Nov 2026!
+    db::query!(
+        "INSERT INTO employee_contracts (employee_id, contract_number, contract_type, start_date, end_date, status) VALUES
+            (85, 'TERM-85', 'pkwt_1', '2026-01-01', '2026-12-31', 'terminated'),
+            (85, 'OLD-85', 'pkwt_1', '2025-01-01', '2026-10-31', 'completed'),
+            (85, 'FUT-85', 'pkwt_2', '2026-12-01', '2027-12-01', 'active')"
+    )
+    .insert()
+    .await?;
+
+    // Emp 86: all 3 core docs valid + completed contract covering Nov 2026 -> 4/4 (100.00)
+    db::query!(
+        "INSERT INTO employee_documents (employee_id, document_type, title, issued_date, expiry_date) VALUES
+            (86, 'ktp', 'KTP Valid', '2020-01-01', '2027-01-01'),
+            (86, 'kk', 'KK Valid', '2020-01-01', NULL),
+            (86, 'ijazah', 'Ijazah Valid', '2020-01-01', NULL)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO employee_contracts (employee_id, contract_number, contract_type, start_date, end_date, status)
+         VALUES (86, 'COMP-86', 'pkwt_1', '2026-01-01', '2026-11-30', 'completed')"
+    )
+    .insert()
+    .await?;
+
+    // Emp 87: incomplete docs (KTP + KK only -> 2/4 = 50.00) & no trainings -> TRN = 100.00 (zero TRN+ADM overlap)
+    db::query!(
+        "INSERT INTO employee_documents (employee_id, document_type, title) VALUES
+            (87, 'ktp', 'KTP'), (87, 'kk', 'KK')"
+    )
+    .insert()
+    .await?;
+
+    let nov_map = evaluate_employees_batch(
+        &[85, 86, 87],
+        NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+    )
+    .await?;
+
+    // Emp 85 in Nov: TRN = 0.00 (completed_date Dec 3 > Nov 30), ADM = 25.00 (1/4 valid: KK only)
+    assert_eq!(
+        nov_map[&85]
+            .indicators
+            .iter()
+            .find(|i| i.code == "HRD-TRN")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("0.00")
+    );
+    assert_eq!(
+        nov_map[&85]
+            .indicators
+            .iter()
+            .find(|i| i.code == "HRD-ADM")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("25.00")
+    );
+    assert_eq!(nov_map[&85].metrics.core_documents_fulfilled, 1);
+
+    // Emp 86 in Nov: ADM = 100.00 (4/4)
+    assert_eq!(
+        nov_map[&86]
+            .indicators
+            .iter()
+            .find(|i| i.code == "HRD-ADM")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("100.00")
+    );
+
+    // Emp 87 in Nov: ADM = 50.00 (2/4), TRN = 100.00 (independent)
+    assert_eq!(
+        nov_map[&87]
+            .indicators
+            .iter()
+            .find(|i| i.code == "HRD-ADM")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("50.00")
+    );
+    assert_eq!(
+        nov_map[&87]
+            .indicators
+            .iter()
+            .find(|i| i.code == "HRD-TRN")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("100.00")
+    );
+
+    // Emp 85 in Dec: now completed_date Dec 3 <= Dec 31 -> TRN = 80.00; future Ijazah & future active contract become valid -> 3/4 (75.00)!
+    let dec_ev85 = evaluate_employee(
+        85,
+        NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+    )
+    .await?
+    .expect("dec 85");
+    assert_eq!(
+        dec_ev85
+            .indicators
+            .iter()
+            .find(|i| i.code == "HRD-TRN")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("80.00")
+    );
+    assert_eq!(
+        dec_ev85
+            .indicators
+            .iter()
+            .find(|i| i.code == "HRD-ADM")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("75.00")
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn grace_period_special_shifts_alpha_cap_rounding_nulls_and_php_rust_parity_reference(
+    _app: Application,
+) -> laravel::Result<()> {
+    db::query!("INSERT INTO departments (id, code, name, is_active) VALUES (1, 'SEW', 'Sewing', true)")
+        .insert()
+        .await?;
+    db::query!(
+        "INSERT INTO positions (id, department_id, code, name, level, job_family, is_active)
+         VALUES (1, 1, 'OP-SEW', 'Operator Sewing', 1, 'production_sewing', true)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO employees (id, employee_code, nik, full_name, join_date, department_id, section_id, position_id, employment_status) VALUES
+            (88, 'YHS88088', '3200000000000088', 'Emp Grace & Special Shifts', '2024-01-01', 1, NULL, 1, 'active'),
+            (89, 'YHS89089', '3200000000000089', 'Emp 5 Alpha Rounding & Nulls', '2024-01-01', 1, NULL, 1, 'active'),
+            (90, 'YHS90090', '3200000000000090', 'Emp 3 Alpha Cap Triggered', '2024-01-01', 1, NULL, 1, 'active'),
+            (91, 'YHS91091', '3200000000000091', 'Emp PHP Rust Parity Ref', '2024-01-01', 1, NULL, 1, 'active')"
+    )
+    .insert()
+    .await?;
+
+    // --- Emp 88: Grace period (status='present', residual late=4m -> 0 penalty), late 20m, Fri 90m break, Sat half-day 240m ---
+    let shifts_88 = [
+        ("2026-11-02", 480, 60, "present", 4, 476), // within 5m grace -> present, 0 WHC deduction
+        ("2026-11-03", 480, 60, "late", 20, 460),   // beyond grace -> late 20m
+        ("2026-11-06", 480, 90, "present", 0, 480), // Friday 90m break shift
+        ("2026-11-07", 240, 0, "present", 0, 240),  // Half-day special shift
+    ];
+    for (d, sm, bm, st, lm, awm) in shifts_88 {
+        db::query!(
+            "INSERT INTO attendance_schedules (employee_id, work_date, scheduled_minutes, break_minutes, is_working_day)
+             VALUES (88, CAST({d} AS date), {sm}, {bm}, true)"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, actual_work_minutes)
+             VALUES (88, CAST({d} AS date), {st}, {lm}, {awm})"
+        )
+        .insert()
+        .await?;
+    }
+
+    // --- Emp 89: 1 present + 5 alpha -> 1/6 = 16.67% half-up rounding, progressive 0.00, alpha cap 55.00 ---
+    for day in 2..=7_u32 {
+        let d = format!("2026-11-{day:02}");
+        db::query!(
+            "INSERT INTO attendance_schedules (employee_id, work_date, scheduled_minutes, break_minutes, is_working_day)
+             VALUES (89, CAST({d} AS date), 480, 60, true)"
+        )
+        .insert()
+        .await?;
+        let st = if day == 2 { "present" } else { "unexcused_absent" };
+        let awm = if day == 2 { 480 } else { 0 };
+        db::query!(
+            "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, actual_work_minutes)
+             VALUES (89, CAST({d} AS date), {st}, 0, {awm})"
+        )
+        .insert()
+        .await?;
+    }
+    db::query!(
+        "INSERT INTO employee_documents (employee_id, document_type, title)
+         VALUES (89, 'ktp', 'KTP'), (89, 'kk', 'KK'), (89, 'ijazah', 'Ijazah'), (89, 'pkwt', 'PKWT')"
+    )
+    .insert()
+    .await?;
+
+    // --- Emp 90: 7 present + 3 alpha -> uncapped 77.25 > 75.00 cap -> Alpha Cap ACTIVE -> 75.00 ---
+    for day in 2..=11_u32 {
+        let d = format!("2026-11-{day:02}");
+        db::query!(
+            "INSERT INTO attendance_schedules (employee_id, work_date, scheduled_minutes, break_minutes, is_working_day)
+             VALUES (90, CAST({d} AS date), 480, 60, true)"
+        )
+        .insert()
+        .await?;
+        let st = if day <= 8 { "present" } else { "unexcused_absent" };
+        let awm = if day <= 8 { 480 } else { 0 };
+        db::query!(
+            "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, actual_work_minutes)
+             VALUES (90, CAST({d} AS date), {st}, 0, {awm})"
+        )
+        .insert()
+        .await?;
+    }
+    db::query!(
+        "INSERT INTO employee_documents (employee_id, document_type, title)
+         VALUES (90, 'ktp', 'KTP'), (90, 'kk', 'KK'), (90, 'ijazah', 'Ijazah'), (90, 'sk_pengangkatan', 'SK')"
+    )
+    .insert()
+    .await?;
+
+    // --- Emp 91: Canonical PHP HrdScoringService.php vs Rust parity reference dataset ---
+    for day in 2..=7_u32 {
+        let d = format!("2026-11-{day:02}");
+        db::query!(
+            "INSERT INTO attendance_schedules (employee_id, work_date, scheduled_minutes, break_minutes, is_working_day)
+             VALUES (91, CAST({d} AS date), 480, 60, true)"
+        )
+        .insert()
+        .await?;
+    }
+    db::query!(
+        "INSERT INTO line_production_records
+            (department_id, record_date, target_output, actual_output, standard_manpower, actual_manpower, standard_working_minutes, actual_working_minutes)
+         VALUES
+            (1, '2026-11-02', 500, 500, 20, 20, 480, 420),
+            (1, '2026-11-03', 500, 300, 20, 20, 480, 450)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO attendance_records
+            (employee_id, attendance_date, clock_in, clock_out, late_minutes, early_leave_minutes, actual_work_minutes, status)
+         VALUES
+            (91, '2026-11-02', '07:25:00', '15:30:00', 0, 60, 420, 'present'),
+            (91, '2026-11-03', '08:00:00', '16:00:00', 30, 30, 420, 'late'),
+            (91, '2026-11-04', '07:20:00', NULL, 0, 0, 0, 'present'),
+            (91, '2026-11-05', NULL, NULL, 0, 0, 0, 'unexcused_absent'),
+            (91, '2026-11-06', NULL, NULL, 0, 0, 0, 'unexcused_absent'),
+            (91, '2026-11-07', NULL, NULL, 0, 0, 0, 'sick_verified')"
+    )
+    .insert()
+    .await?;
+    // Approved excused leave overrides Day 4 unexcused_absent -> zero penalty!
+    db::query!(
+        "INSERT INTO leave_records (employee_id, leave_type, start_date, end_date, total_days, reason, is_excused, approval_status)
+         VALUES (91, 'annual', '2026-11-05', '2026-11-05', 1, 'Cuti tahunan resmi', true, 'approved')"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO disciplinary_records
+            (employee_id, letter_type, letter_number, issued_date, valid_until, violation_category, description, status)
+         VALUES
+            (91, 'sp1', 'SP1-91', '2026-04-01', '2026-10-01', 'Disiplin', 'SP1', 'expired'),
+            (91, 'coaching', 'COACH-91', '2026-08-01', '2027-02-01', 'Disiplin', 'Coaching', 'active'),
+            (91, 'regulation_violation', 'PP-91', '2026-11-01', '2027-05-01', 'Peraturan', 'PP', 'active'),
+            (91, 'sp3', 'SP3-DRAFT-91', '2026-11-01', '2027-05-01', 'Disiplin', 'Draft', 'draft')"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO training_records
+            (employee_id, training_code, training_name, category, training_tier, scheduled_date, completed_date, is_mandatory, completion_status, score)
+         VALUES
+            (91, 'CERT-91', 'Sertifikasi QC', 'technical', 'certification', '2026-10-10', '2026-10-15', true, 'completed', 90.00),
+            (91, 'DRL-91', 'Drill APAR', 'hse', 'mandatory', '2026-11-08', '2026-11-10', true, 'completed', NULL),
+            (91, 'RTN-91', 'Briefing Rutin', 'sop', 'routine', '2026-11-12', NULL, false, 'assigned', NULL)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO employee_documents (employee_id, document_type, title) VALUES
+            (91, 'ktp', 'KTP'), (91, 'kk', 'KK')"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO employee_contracts (employee_id, contract_number, contract_type, start_date, status)
+         VALUES (91, 'PKWT-91', 'pkwt_1', '2024-01-01', 'active')"
+    )
+    .insert()
+    .await?;
+
+    let map = evaluate_employees_batch(
+        &[88, 89, 90, 91],
+        NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+    )
+    .await?;
+
+    // Verify Emp 88 (Grace period + Special shifts)
+    let ev88 = &map[&88];
+    assert_eq!(ev88.metrics.expected_attended_minutes, 1680);
+    assert_eq!(ev88.metrics.compliant_worked_minutes, 1660);
+    assert_eq!(
+        ev88.indicators
+            .iter()
+            .find(|i| i.code == "HRD-ATT")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("100.00")
+    );
+    assert_eq!(
+        ev88.indicators
+            .iter()
+            .find(|i| i.code == "HRD-PNC")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("75.00")
+    );
+    assert_eq!(
+        ev88.indicators
+            .iter()
+            .find(|i| i.code == "HRD-WHC")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("98.81")
+    );
+    assert_eq!(ev88.total_score.as_deref(), Some("89.88"));
+
+    // Verify Emp 89 (5 Alpha + half-up rounding 1/6 = 16.67 + nulls)
+    let ev89 = &map[&89];
+    assert_eq!(
+        ev89.indicators
+            .iter()
+            .find(|i| i.code == "HRD-ATT")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("0.00")
+    );
+    assert_eq!(
+        ev89.indicators
+            .iter()
+            .find(|i| i.code == "HRD-PNC")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("16.67")
+    );
+    assert_eq!(
+        ev89.indicators
+            .iter()
+            .find(|i| i.code == "HRD-WHC")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("16.67")
+    );
+    assert_eq!(ev89.metrics.alpha_score_cap.as_deref(), Some("55.00"));
+    assert_eq!(ev89.total_score.as_deref(), Some("50.00"));
+
+    // Verify Emp 90 (3 Alpha triggers Alpha Cap 75.00 over uncapped 77.25)
+    let ev90 = &map[&90];
+    assert_eq!(ev90.metrics.uncapped_total_score.as_deref(), Some("77.25"));
+    assert!(ev90.metrics.alpha_score_cap_applied);
+    assert_eq!(ev90.total_score.as_deref(), Some("75.00"));
+
+    // Verify Emp 91 (Exact 1:1 PHP HrdScoringService.php bcmath parity reference)
+    let ev91 = &map[&91];
+    let s91 = |code: &str| {
+        ev91.indicators
+            .iter()
+            .find(|i| i.code == code)
+            .unwrap()
+            .score
+            .as_deref()
+    };
+    assert_eq!(s91("HRD-ATT"), Some("83.33"));
+    assert_eq!(s91("HRD-PNC"), Some("50.00"));
+    assert_eq!(s91("HRD-DSP"), Some("80.00"));
+    assert_eq!(s91("HRD-REG"), Some("80.00"));
+    assert_eq!(s91("HRD-TRN"), Some("75.00"));
+    assert_eq!(s91("HRD-ADM"), Some("75.00"));
+    assert_eq!(s91("HRD-WHC"), Some("71.88"));
+    assert_eq!(ev91.total_score.as_deref(), Some("73.27"));
 
     Ok(())
 }

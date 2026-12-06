@@ -711,15 +711,25 @@ class AutomatedScoringEngine
             return $map;
         }
 
+        $resolvedVersion = (int) $weights->first()->version;
+        $versionMap = [];
+        foreach (AssessmentSource::cases() as $source) {
+            $versionMap[$source->value] = [
+                'weight_pct' => '0.00',
+                'is_required' => false,
+                'version' => $resolvedVersion,
+            ];
+        }
+
         foreach ($weights as $w) {
-            $map[$w->source_module->value] = [
+            $versionMap[$w->source_module->value] = [
                 'weight_pct' => number_format((float) $w->weight_pct, 2, '.', ''),
                 'is_required' => (bool) $w->is_required,
                 'version' => (int) $w->version,
             ];
         }
 
-        return $map;
+        return $versionMap;
     }
 
     private function clampScore(string $value): string
