@@ -1,5 +1,6 @@
 import { router } from '@inertiajs/react';
 import { FormEvent, useState } from 'react';
+import Modal from './Modal';
 
 export interface ModuleIndicatorScore {
     code: string;
@@ -68,6 +69,10 @@ interface OpFilterProps {
     baseUrl: string;
     month: string;
     monthLabel: string;
+    periodScope?: 'monthly' | 'yearly';
+    year?: number;
+    hidePeriodFilter?: boolean;
+    hideDepartmentFilter?: boolean;
     activeTab: string;
     search: string;
     departmentId: number | null;
@@ -99,6 +104,10 @@ export default function OpScoreBoard({
     baseUrl,
     month,
     monthLabel,
+    periodScope,
+    year,
+    hidePeriodFilter = false,
+    hideDepartmentFilter = false,
     activeTab,
     search,
     departmentId,
@@ -116,9 +125,11 @@ export default function OpScoreBoard({
             tab: activeTab,
             page,
         };
+        if (periodScope) params.scope = periodScope;
+        if (year) params.year = year;
         if (nextSearch.trim()) params.search = nextSearch.trim();
-        if (nextDept) params.department_id = Number(nextDept);
-        router.get(baseUrl, params, { preserveScroll: true });
+        if (!hideDepartmentFilter && nextDept) params.department_id = Number(nextDept);
+        router.get(baseUrl, params, { preserveState: true, preserveScroll: true });
     }
 
     function handleSearchSubmit(e: FormEvent) {
@@ -155,30 +166,34 @@ export default function OpScoreBoard({
                 onSubmit={handleSearchSubmit}
                 className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs flex flex-wrap items-center gap-3 text-xs"
             >
-                <input
-                    type="month"
-                    value={monthInput}
-                    onChange={(e) => {
-                        setMonthInput(e.target.value);
-                        applyFilter(1, deptInput, e.target.value, searchInput);
-                    }}
-                    className="rounded-lg border border-slate-300 px-3 py-1.5"
-                />
-                <select
-                    value={deptInput}
-                    onChange={(e) => {
-                        setDeptInput(e.target.value);
-                        applyFilter(1, e.target.value, monthInput, searchInput);
-                    }}
-                    className="rounded-lg border border-slate-300 px-3 py-1.5"
-                >
-                    <option value="">Semua Departemen / Line</option>
-                    {departments.map((d) => (
-                        <option key={d.id} value={d.id}>
-                            {d.name}
-                        </option>
-                    ))}
-                </select>
+                {!hidePeriodFilter && (
+                    <input
+                        type="month"
+                        value={monthInput}
+                        onChange={(e) => {
+                            setMonthInput(e.target.value);
+                            applyFilter(1, deptInput, e.target.value, searchInput);
+                        }}
+                        className="rounded-lg border border-slate-300 px-3 py-1.5"
+                    />
+                )}
+                {!hideDepartmentFilter && (
+                    <select
+                        value={deptInput}
+                        onChange={(e) => {
+                            setDeptInput(e.target.value);
+                            applyFilter(1, e.target.value, monthInput, searchInput);
+                        }}
+                        className="rounded-lg border border-slate-300 px-3 py-1.5"
+                    >
+                        <option value="">Semua Departemen / Line</option>
+                        {departments.map((d) => (
+                            <option key={d.id} value={d.id}>
+                                {d.name}
+                            </option>
+                        ))}
+                    </select>
+                )}
                 <input
                     type="text"
                     value={searchInput}
@@ -280,65 +295,71 @@ export default function OpScoreBoard({
             </div>
 
             {/* Indicator Breakdown Modal */}
-            {modalRow && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto text-xs">
-                        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-                            <div>
-                                <h3 className="text-sm font-bold text-slate-900">
-                                    {modalRow.employee.full_name} ({modalRow.employee.employee_code})
-                                </h3>
-                                <p className="text-[11px] text-slate-500">
-                                    Profil KPI: {modalRow.evaluation.profile_code ?? 'Canonical Default'} · Skor:{' '}
-                                    {modalRow.evaluation.total_score ?? 'PENDING'}
-                                </p>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={() => setModalRow(null)}
-                                className="rounded-lg border border-slate-300 px-3 py-1 cursor-pointer"
-                            >
-                                Tutup
-                            </button>
-                        </div>
-
+            <Modal
+                open={modalRow !== null}
+                onClose={() => setModalRow(null)}
+                size="lg"
+                title={
+                    modalRow
+                        ? `${modalRow.employee.full_name} (${modalRow.employee.employee_code})`
+                        : ''
+                }
+                subtitle={
+                    modalRow
+                        ? `Profil KPI: ${modalRow.evaluation.profile_code ?? 'Canonical Default'} · Skor: ${modalRow.evaluation.total_score ?? 'PENDING'}`
+                        : undefined
+                }
+                footer={
+                    <button
+                        type="button"
+                        onClick={() => setModalRow(null)}
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                        Tutup
+                    </button>
+                }
+            >
+                {modalRow && (
+                    <div className="space-y-4">
                         {modalRow.evaluation.missing_reasons.length > 0 && (
-                            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-800">
+                            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 space-y-1">
                                 {modalRow.evaluation.missing_reasons.map((m, i) => (
                                     <p key={i}>{m}</p>
                                 ))}
                             </div>
                         )}
 
-                        <table className="w-full text-left">
-                            <thead className="border-b border-slate-200 text-[11px] text-slate-500">
-                                <tr>
-                                    <th className="py-1.5">Indikator</th>
-                                    <th className="py-1.5">Bobot</th>
-                                    <th className="py-1.5">Nilai</th>
-                                    <th className="py-1.5">Kontribusi</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100">
-                                {modalRow.evaluation.indicators.map((ind) => (
-                                    <tr key={ind.code}>
-                                        <td className="py-2 pr-3">
-                                            <p className="font-semibold text-slate-900">
-                                                <span className="font-mono text-indigo-700">{ind.code}</span> ·{' '}
-                                                {ind.name}
-                                            </p>
-                                            <p className="text-[11px] text-slate-500">{ind.detail}</p>
-                                        </td>
-                                        <td className="py-2 pr-3 font-mono">{ind.weight_pct}%</td>
-                                        <td className="py-2 pr-3 font-mono font-bold">{ind.score ?? '—'}</td>
-                                        <td className="py-2 font-mono">{ind.weighted_score ?? '—'}</td>
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left">
+                                <thead className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
+                                    <tr>
+                                        <th className="py-2 pr-3">Indikator</th>
+                                        <th className="py-2 pr-3">Bobot</th>
+                                        <th className="py-2 pr-3">Nilai</th>
+                                        <th className="py-2">Kontribusi</th>
                                     </tr>
-                                ))}
-                            </tbody>
-                        </table>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                    {modalRow.evaluation.indicators.map((ind) => (
+                                        <tr key={ind.code}>
+                                            <td className="py-2.5 pr-3">
+                                                <p className="font-semibold text-slate-900">
+                                                    <span className="font-mono text-[#1E4D8C]">{ind.code}</span> ·{' '}
+                                                    {ind.name}
+                                                </p>
+                                                <p className="text-[11px] text-slate-500">{ind.detail}</p>
+                                            </td>
+                                            <td className="py-2.5 pr-3 font-mono">{ind.weight_pct}%</td>
+                                            <td className="py-2.5 pr-3 font-mono font-bold">{ind.score ?? '—'}</td>
+                                            <td className="py-2.5 font-mono">{ind.weighted_score ?? '—'}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
-                </div>
-            )}
+                )}
+            </Modal>
         </div>
     );
 }

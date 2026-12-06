@@ -1976,3 +1976,803 @@ async fn php_fractional_parity_across_all_5_modules(_app: Application) -> larave
 
     Ok(())
 }
+
+#[laravel::test]
+async fn line_manpower_hrd_attendance_sync_and_style_edit(
+    _app: Application,
+) -> laravel::Result<()> {
+    let actor = User::factory().create().await?;
+    seed_core_org().await?;
+    // Three active operators on Line 1 (department_id = 1)
+    seed_employee(501, "YHS50501", "3204000000000501", "Op Hadir 1", 1, Some(1)).await?;
+    seed_employee(502, "YHS50502", "3204000000000502", "Op Telat 2", 1, Some(1)).await?;
+    seed_employee(503, "YHS50503", "3204000000000503", "Op Alpha 3", 1, Some(1)).await?;
+
+    let d10 = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+    // Before HRD attendance is recorded on Nov 10 -> has_attendance_data = false
+    let before = production::resolve_line_manpower(1, d10).await?;
+    assert_eq!(before.standard_manpower, 3);
+    assert_eq!(before.attended_manpower, 0);
+    assert!(!before.has_attendance_data);
+
+    // Record HRD attendance: 501 present, 502 late, 503 unexcused_absent
+    db::query!(
+        "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, actual_work_minutes)
+         VALUES
+            (501, '2026-11-10', 'present', 0, 480),
+            (502, '2026-11-10', 'late', 10, 470),
+            (503, '2026-11-10', 'unexcused_absent', 0, 0)"
+    )
+    .insert()
+    .await?;
+
+    let snap = production::resolve_line_manpower(1, d10).await?;
+    assert!(snap.has_attendance_data);
+    assert_eq!(snap.standard_manpower, 3);
+    assert_eq!(snap.present_count, 1);
+    assert_eq!(snap.late_count, 1);
+    assert_eq!(snap.attended_manpower, 2);
+    assert_eq!(snap.absent_or_leave_count, 1);
+
+    // Record line output and then update its Style & actual output
+    let rec_id = production::record_line_production(
+        RecordLineProductionPayload {
+            department_id: 1,
+            section_id: Some(1),
+            production_order_id: None,
+            style_code: Some("STY-OLD".into()),
+            record_date: d10,
+            target_output: 300,
+            actual_output: 280,
+            standard_manpower: 3,
+            actual_manpower: i16::try_from(snap.attended_manpower).unwrap(),
+            standard_working_minutes: 480,
+            actual_working_minutes: 480,
+            rework_qty: 0,
+            notes: Some("Awal".into()),
+        },
+        actor.id,
+        None,
+    )
+    .await?;
+
+    production::update_line_production(
+        rec_id,
+        RecordLineProductionPayload {
+            department_id: 1,
+            section_id: Some(1),
+            production_order_id: None,
+            style_code: Some("STY-REV-02".into()),
+            record_date: d10,
+            target_output: 300,
+            actual_output: 310,
+            standard_manpower: 3,
+            actual_manpower: i16::try_from(snap.attended_manpower).unwrap(),
+            standard_working_minutes: 480,
+            actual_working_minutes: 480,
+            rework_qty: 2,
+            notes: Some("Revisi style".into()),
+        },
+        actor.id,
+        None,
+    )
+    .await?;
+
+    let updated_style: Option<String> =
+        db::query!("SELECT style_code FROM line_production_records WHERE id = {rec_id}")
+            .scalar()
+            .await?;
+    assert_eq!(updated_style.as_deref(), Some("STY-REV-02"));
+
+    // Record & edit QC line inspection style
+    let qc_id = qc::record_line_qc_inspection(
+        RecordLineQcPayload {
+            department_id: 1,
+            section_id: Some(1),
+            production_order_id: None,
+            style_code: Some("STY-OLD".into()),
+            inspection_date: d10,
+            stage: "endline".into(),
+            inspection_qty: 200,
+            defect_qty: 4,
+            rework_qty: 4,
+            defect_category_id: None,
+            notes: None,
+        },
+        actor.id,
+        None,
+    )
+    .await?;
+
+    qc::update_line_qc_inspection(
+        qc_id,
+        RecordLineQcPayload {
+            department_id: 1,
+            section_id: Some(1),
+            production_order_id: None,
+            style_code: Some("STY-REV-02".into()),
+            inspection_date: d10,
+            stage: "endline".into(),
+            inspection_qty: 200,
+            defect_qty: 2,
+            rework_qty: 2,
+            defect_category_id: None,
+            notes: Some("Style diperbarui".into()),
+        },
+        actor.id,
+        None,
+    )
+    .await?;
+
+    let qc_style: Option<String> =
+        db::query!("SELECT style_code FROM line_qc_inspections WHERE id = {qc_id}")
+            .scalar()
+            .await?;
+    assert_eq!(qc_style.as_deref(), Some("STY-REV-02"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn qc_inline_per_employee_daily_output_sync_and_saved_styles(
+    app: Application,
+) -> laravel::Result<()> {
+    let actor = User::factory().create().await?;
+    grant_permissions(&actor, &["qc.view", "qc.manage", "production.manage"]).await?;
+    seed_core_org().await?;
+    seed_employee(301, "YHS301", "3200000000000301", "Ani Inline", 1, Some(1)).await?;
+    seed_employee(302, "YHS302", "3200000000000302", "Budi Inline", 1, Some(1)).await?;
+
+    db::query!(
+        "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, actual_work_minutes)
+         VALUES
+            (301, '2026-11-12', 'present', 0, 480),
+            (302, '2026-11-12', 'present', 0, 480)"
+    )
+    .insert()
+    .await?;
+
+    update_settings(
+        &SystemSettingsValues {
+            enable_smv_module: false,
+            ..Default::default()
+        },
+        "Non-SMV Inline Test",
+        Some(actor.id),
+        None,
+    )
+    .await?;
+
+    let d12 = NaiveDate::from_ymd_opt(2026, 11, 12).unwrap();
+    let nov_start = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+    let nov_end = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+
+    // Recording daily line output auto-saves style_code into `styles` table and provides daily qty to QC inline context.
+    production::record_line_production(
+        RecordLineProductionPayload {
+            department_id: 1,
+            section_id: Some(1),
+            production_order_id: None,
+            style_code: Some("sty-auto-99".into()),
+            record_date: d12,
+            target_output: 400,
+            actual_output: 350,
+            standard_manpower: 2,
+            actual_manpower: 2,
+            standard_working_minutes: 480,
+            actual_working_minutes: 480,
+            rework_qty: 0,
+            notes: None,
+        },
+        actor.id,
+        None,
+    )
+    .await?;
+
+    let styles_after_prod = app::operations::list_saved_styles().await?;
+    assert!(styles_after_prod.iter().any(|s| s == "STY-AUTO-99"));
+
+    // HTTP /qc/inline-context shows 350 pcs line output, STY-AUTO-99, and both pending operators.
+    app.get("/qc/inline-context?department_id=1&date=2026-11-12")
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_json_path("line_daily_output", 350)
+        .assert_json_path("line_style_code", "STY-AUTO-99")
+        .assert_json_path("total_line_employees", 2)
+        .assert_json_path("completed_count", 0);
+
+    // Inline inspection via HTTP requires employee_id.
+    app.post("/qc/line-inspections")
+        .acting_as(&actor)
+        .form([
+            ("department_id", "1"),
+            ("inspection_date", "2026-11-12"),
+            ("stage", "inline"),
+            ("style_code", "STY-QC-88"),
+            ("inspection_qty", "350"),
+            ("defect_qty", "7"),
+            ("rework_qty", "7"),
+        ])
+        .await
+        .assert_invalid(&["employee_id"]);
+
+    // Submit Inline inspection for Ani (301) with custom style STY-QC-88.
+    app.post("/qc/line-inspections")
+        .acting_as(&actor)
+        .form([
+            ("department_id", "1"),
+            ("employee_id", "301"),
+            ("inspection_date", "2026-11-12"),
+            ("stage", "inline"),
+            ("style_code", "sty-qc-88"),
+            ("inspection_qty", "350"),
+            ("defect_qty", "7"),
+            ("rework_qty", "7"),
+        ])
+        .await
+        .assert_redirect();
+
+    // Ani (301) automatically disappears from pending_employees for that day, leaving Budi (302).
+    let ctx_after = qc::resolve_qc_inline_context(1, d12).await?;
+    assert_eq!(ctx_after.completed_count, 1);
+    assert_eq!(ctx_after.pending_employees.len(), 1);
+    assert_eq!(ctx_after.pending_employees[0].id, 302);
+    assert_eq!(ctx_after.pending_employees[0].attendance_status.as_deref(), Some("present"));
+
+    let styles_after_qc = app::operations::list_saved_styles().await?;
+    assert!(styles_after_qc.iter().any(|s| s == "STY-AUTO-99"));
+    assert!(styles_after_qc.iter().any(|s| s == "STY-QC-88"));
+
+    // Per-employee Inline score applies to Ani (301), without leaking onto uninspected Budi (302).
+    let ev_ani = qc::evaluate(301, nov_start, nov_end).await?;
+    assert!(ev_ani.is_complete);
+    assert!(ev_ani.total_score.is_some());
+    let ev_budi = qc::evaluate(302, nov_start, nov_end).await?;
+    assert!(!ev_budi.is_complete);
+    assert!(ev_budi.total_score.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn prod_qc_zero_emp_lines_omitted_two_way_style_sync_ddmmyyyy_and_yearly_scope(
+    app: Application,
+) -> laravel::Result<()> {
+    let actor = User::factory().create().await?;
+    seed_core_org().await?;
+
+    // Grant production & qc permissions to actor via Super Admin role.
+    let role_id: i64 = db::query!(
+        "INSERT INTO roles (name, guard_name, created_at, updated_at)
+         VALUES ('Super Admin', 'web', NOW(), NOW())
+         ON CONFLICT (name, guard_name) DO UPDATE SET updated_at = NOW()
+         RETURNING id"
+    )
+    .scalar()
+    .await?
+    .expect("super admin role id");
+    let uid = actor.id;
+    db::query!(
+        "INSERT INTO model_has_roles (role_id, model_type, model_id)
+         VALUES ({role_id}, 'App\\Models\\User', {uid})
+         ON CONFLICT DO NOTHING"
+    )
+    .insert()
+    .await?;
+
+    // Seed 3 sewing lines: L04 (1 active emp), L05 (1 active emp, no logs), L99 (0 active emps).
+    let l04_id: i64 = 104;
+    let l05_id: i64 = 105;
+    db::query!(
+        "INSERT INTO departments (id, code, name, is_active, created_at, updated_at) VALUES
+            (104, 'SEW-L04', 'Sewing L04', true, NOW(), NOW()),
+            (105, 'SEW-L05', 'Sewing L05', true, NOW(), NOW()),
+            (199, 'SEW-L99', 'Sewing L99 Kosong', true, NOW(), NOW())"
+    )
+    .insert()
+    .await?;
+
+    seed_employee(401, "YHS40401", "3204000000000401", "Operator L04", l04_id, None).await?;
+    seed_employee(402, "YHS40402", "3204000000000402", "Operator L05", l05_id, None).await?;
+
+    update_settings(
+        &SystemSettingsValues {
+            enable_smv_module: false,
+            ..Default::default()
+        },
+        "Non-SMV Sync & Yearly Test",
+        Some(actor.id),
+        None,
+    )
+    .await?;
+
+    // 1) QC fills endline on 04/12/2026 (dd/mm/yyyy format!) with style HQ272842 first.
+    app.post("/qc/line-inspections")
+        .acting_as(&actor)
+        .form([
+            ("department_id", l04_id.to_string().as_str()),
+            ("inspection_date", "04/12/2026"),
+            ("stage", "endline"),
+            ("style_code", "hq272842"),
+            ("inspection_qty", "200"),
+            ("defect_qty", "2"),
+            ("rework_qty", "1"),
+        ])
+        .await
+        .assert_redirect();
+
+    // Production manpower endpoint picks up QC's style on 04/12/2026 with source="qc".
+    app.get(format!("/production/line-manpower?department_id={l04_id}&date=04/12/2026"))
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_json_path("line_style_code", "HQ272842")
+        .assert_json_path("line_style_source", "qc");
+
+    // Production submits daily output on 04/12/2026 WITHOUT re-entering style -> auto-inherits HQ272842!
+    app.post("/production/line-outputs")
+        .acting_as(&actor)
+        .form([
+            ("department_id", l04_id.to_string().as_str()),
+            ("record_date", "04/12/2026"),
+            ("target_output", "500"),
+            ("actual_output", "500"),
+            ("standard_manpower", "1"),
+            ("actual_manpower", "1"),
+            ("style_code", ""),
+        ])
+        .await
+        .assert_redirect();
+
+    let prod_dec_style: Option<String> = db::query!(
+        "SELECT style_code FROM line_production_records
+         WHERE department_id = {l04_id} AND record_date = DATE '2026-12-04' LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(prod_dec_style.as_deref(), Some("HQ272842"));
+
+    // 2) Reverse direction + backfill: QC enters 15/11/2026 with empty style, then Production enters SN18615888981.
+    app.post("/qc/line-inspections")
+        .acting_as(&actor)
+        .form([
+            ("department_id", l04_id.to_string().as_str()),
+            ("inspection_date", "15/11/2026"),
+            ("stage", "endline"),
+            ("style_code", ""),
+            ("inspection_qty", "300"),
+            ("defect_qty", "3"),
+            ("rework_qty", "2"),
+        ])
+        .await
+        .assert_redirect();
+
+    app.post("/production/line-outputs")
+        .acting_as(&actor)
+        .form([
+            ("department_id", l04_id.to_string().as_str()),
+            ("record_date", "15/11/2026"),
+            ("target_output", "400"),
+            ("actual_output", "400"),
+            ("standard_manpower", "1"),
+            ("actual_manpower", "1"),
+            ("style_code", "SN18615888981"),
+        ])
+        .await
+        .assert_redirect();
+
+    // QC's 15/11/2026 row is automatically backfilled with SN18615888981.
+    let qc_nov_style: Option<String> = db::query!(
+        "SELECT style_code FROM line_qc_inspections
+         WHERE department_id = {l04_id} AND inspection_date = DATE '2026-11-15' LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(qc_nov_style.as_deref(), Some("SN18615888981"));
+
+    // QC inline-context endpoint picks up Production's style with source="production".
+    app.get(format!("/qc/inline-context?department_id={l04_id}&date=15/11/2026"))
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_json_path("line_style_code", "SN18615888981")
+        .assert_json_path("line_style_source", "production");
+
+    // 3) Zero-employee line SEW-L99 omitted; BOTH staffed lines (SEW-L04 & SEW-L05) shown in lineSummaries & prodLines.
+    app.get("/production?scope=monthly&month=2026-12")
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Operations/Production")
+        .equals("periodScope", "monthly")
+        .equals("monthLabel", "Desember 2026")
+        .equals("prodLines.0.code", "SEW-L04")
+        .equals("prodLines.1.code", "SEW-L05")
+        .missing("prodLines.2")
+        .equals("lineSummaries.0.department_code", "SEW-L04")
+        .equals("lineSummaries.1.department_code", "SEW-L05")
+        .missing("lineSummaries.2")
+        .equals("lineLogs.0.record_date", "2026-12-04")
+        .missing("lineLogs.1");
+
+    // 4) Yearly scope aggregates BOTH Nov + Dec on /production and /qc.
+    app.get("/production?scope=yearly&year=2026")
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Operations/Production")
+        .equals("periodScope", "yearly")
+        .equals("monthLabel", "Tahun 2026")
+        .equals("lineLogs.0.record_date", "2026-12-04")
+        .equals("lineLogs.1.record_date", "2026-11-15")
+        .missing("lineLogs.2");
+
+    app.get("/qc?scope=yearly&year=2026")
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Operations/Qc")
+        .equals("periodScope", "yearly")
+        .equals("monthLabel", "Tahun 2026")
+        .equals("prodLines.0.code", "SEW-L04")
+        .equals("prodLines.1.code", "SEW-L05")
+        .missing("prodLines.2")
+        .equals("lineLogs.0.inspection_date", "2026-12-04")
+        .equals("lineLogs.1.inspection_date", "2026-11-15")
+        .missing("lineLogs.2");
+
+    // 5) Dedicated Line Profile page (`/production/lines/{id}` & `/qc/lines/{id}`) shows Spv, As. Spv, ADM,
+    //    isolated per-line logs, scoped employee scoreboard, and 12-month yearly trend.
+    db::query!(
+        "INSERT INTO positions (id, department_id, code, name, level, is_active, created_at, updated_at) VALUES
+            (501, 104, 'POS-SPV', 'Spv. Sewing', 3, true, NOW(), NOW()),
+            (502, 104, 'POS-ASSPV', 'As. Spv Sewing', 2, true, NOW(), NOW()),
+            (503, 104, 'POS-ADM', 'ADM', 2, true, NOW(), NOW())"
+    )
+    .insert()
+    .await?;
+    seed_employee(411, "YHS40411", "3204000000000411", "Ajat Sudrajat", l04_id, None).await?;
+    seed_employee(412, "YHS40412", "3204000000000412", "Asep Herdi Maulana", l04_id, None).await?;
+    seed_employee(413, "YHS40413", "3204000000000413", "Siti Rukmana", l04_id, None).await?;
+    db::query!("UPDATE employees SET position_id = 501 WHERE id = 411").update().await?;
+    db::query!("UPDATE employees SET position_id = 502 WHERE id = 412").update().await?;
+    db::query!("UPDATE employees SET position_id = 503 WHERE id = 413").update().await?;
+
+    // Record another line (L05) on Dec 4 to prove L04 profile logs never mix with L05.
+    app.post("/production/line-outputs")
+        .acting_as(&actor)
+        .form([
+            ("department_id", l05_id.to_string().as_str()),
+            ("record_date", "04/12/2026"),
+            ("target_output", "300"),
+            ("actual_output", "300"),
+            ("standard_manpower", "1"),
+            ("actual_manpower", "1"),
+        ])
+        .await
+        .assert_redirect();
+
+    app.get(format!("/production/lines/{l04_id}?scope=monthly&month=2026-12"))
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Operations/LineProfile")
+        .equals("module", "production")
+        .equals("profile.department_code", "SEW-L04")
+        .equals("profile.total_members", 4)
+        .equals("profile.leaders.0.role_group", "spv")
+        .equals("profile.leaders.0.full_name", "Ajat Sudrajat")
+        .equals("profile.leaders.1.role_group", "as_spv")
+        .equals("profile.leaders.1.full_name", "Asep Herdi Maulana")
+        .equals("profile.leaders.2.role_group", "adm")
+        .equals("profile.leaders.2.full_name", "Siti Rukmana")
+        .equals("prodLogs.0.record_date", "2026-12-04")
+        .missing("prodLogs.1")
+        .equals("board.total", 4);
+
+    app.get(format!("/qc/lines/{l04_id}?scope=yearly&year=2026"))
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Operations/LineProfile")
+        .equals("module", "qc")
+        .equals("periodScope", "yearly")
+        .equals("profile.monthly_trend.11.ym", "2026-12")
+        .equals("qcLogs.0.inspection_date", "2026-12-04")
+        .equals("qcLogs.1.inspection_date", "2026-11-15")
+        .missing("qcLogs.2")
+        .equals("board.total", 4);
+
+    app.get("/production/lines/999999")
+        .acting_as(&actor)
+        .await
+        .assert_status(404);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn ie_skill_category_auto_code_kpi_departments_and_a_to_d_grading(app: Application) -> laravel::Result<()> {
+    let actor = User::factory().create().await?;
+    seed_core_org().await?;
+
+    let role_id: i64 = db::query!(
+        "INSERT INTO roles (name, guard_name, created_at, updated_at)
+         VALUES ('Super Admin', 'web', NOW(), NOW())
+         ON CONFLICT (name, guard_name) DO UPDATE SET updated_at = NOW()
+         RETURNING id"
+    )
+    .scalar()
+    .await?
+    .expect("super admin role id");
+    let uid = actor.id;
+    db::query!(
+        "INSERT INTO model_has_roles (role_id, model_type, model_id)
+         VALUES ({role_id}, 'App\\Models\\User', {uid})
+         ON CONFLICT DO NOTHING"
+    )
+    .insert()
+    .await?;
+
+    // Seed Sewing (via SEW-L04), Cutting, Finishing, and an empty SEW-A01 line + KPI profiles.
+    db::query!(
+        "INSERT INTO departments (id, code, name, is_active, created_at, updated_at) VALUES
+            (201, 'SEW-L04', 'Sewing L04', true, NOW(), NOW()),
+            (202, 'SEW-A01', 'Sewing A01', true, NOW(), NOW()),
+            (203, 'CUT', 'Cutting', true, NOW(), NOW()),
+            (204, 'FIN', 'Finishing', true, NOW(), NOW())"
+    )
+    .insert()
+    .await?;
+    seed_employee(501, "YHS40501", "3204000000000501", "Op Sewing", 201, None).await?;
+    seed_employee(502, "YHS40502", "3204000000000502", "Op Cutting", 203, None).await?;
+    seed_employee(503, "YHS40503", "3204000000000503", "Op Finishing", 204, None).await?;
+
+    db::query!(
+        "INSERT INTO assessment_profiles (id, code, name, department_id, job_family, effective_date, version, is_active, created_at, updated_at) VALUES
+            (301, 'KPI-SEWING', 'Sewing (L02-L16)', 1, 'sewing', DATE '2026-01-01', 1, true, NOW(), NOW()),
+            (302, 'KPI-CUTTING', 'Cutting', 203, 'cutting', DATE '2026-01-01', 1, true, NOW(), NOW()),
+            (303, 'KPI-FINISHING', 'Finishing', 204, 'finishing', DATE '2026-01-01', 1, true, NOW(), NOW())"
+    )
+    .insert()
+    .await?;
+
+    // 1) Creating skill category WITHOUT code and WITHOUT section_id auto-generates unique codes.
+    app.post("/ie/skill-categories")
+        .acting_as(&actor)
+        .form([
+            ("name", "Jahit Single Needle"),
+            ("skill_type", "machine"),
+            ("department_id", "1"),
+            ("description", "Standar Grade A-D"),
+        ])
+        .await
+        .assert_redirect();
+
+    app.post("/ie/skill-categories")
+        .acting_as(&actor)
+        .form([
+            ("name", "Jahit Single Needle"),
+            ("skill_type", "machine"),
+            ("department_id", "1"),
+        ])
+        .await
+        .assert_redirect();
+
+    let generated_codes: Vec<String> = db::query!(
+        "SELECT code FROM skill_categories WHERE name = 'Jahit Single Needle' ORDER BY id ASC"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .map(|r| r.try_get::<String>("code").unwrap())
+    .collect();
+    assert_eq!(generated_codes.len(), 2);
+    assert!(generated_codes[0].starts_with("SKL-MCH-"));
+    assert_ne!(generated_codes[0], generated_codes[1]);
+
+    // 2) GET /ie returns clean KPI departments: Sewing, Cutting, Finishing (no Sewing L04 / Sewing A01).
+    app.get("/ie")
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Operations/Ie")
+        .equals("kpiDepartments.0.name", "Sewing")
+        .equals("kpiDepartments.1.name", "Cutting")
+        .equals("kpiDepartments.2.name", "Finishing")
+        .missing("kpiDepartments.3");
+
+    // 3) Grade A-D mapping & numeric scores.
+    assert_eq!(ie::skill_grade_label(4), "A");
+    assert_eq!(ie::skill_grade_label(3), "B");
+    assert_eq!(ie::skill_grade_label(2), "C");
+    assert_eq!(ie::skill_grade_label(1), "D");
+    assert_eq!(ie::skill_grade_label(0), "-");
+    assert_eq!(ie::skill_level_score_e2(4), Some(10_000));
+    assert_eq!(ie::skill_level_score_e2(3), Some(7500));
+    assert_eq!(ie::skill_level_score_e2(2), Some(5000));
+    assert_eq!(ie::skill_level_score_e2(1), Some(2500));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn ie_optional_photo_batch_matrix_import_and_audited_deletes(app: Application) -> laravel::Result<()> {
+    let actor = User::factory().create().await?;
+    seed_core_org().await?;
+    let role_id: i64 = db::query!(
+        "INSERT INTO roles (name, guard_name, created_at, updated_at)
+         VALUES ('Super Admin', 'web', NOW(), NOW())
+         ON CONFLICT (name, guard_name) DO UPDATE SET updated_at = NOW()
+         RETURNING id"
+    )
+    .scalar()
+    .await?
+    .unwrap();
+    let uid = actor.id;
+    db::query!(
+        "INSERT INTO model_has_roles (role_id, model_type, model_id)
+         VALUES ({role_id}, 'App\\Models\\User', {uid})
+         ON CONFLICT DO NOTHING"
+    )
+    .insert()
+    .await?;
+
+    seed_employee(601, "YHS14265", "3204000000000601", "Agung Suherlan", 1, Some(1)).await?;
+    seed_employee(602, "YHS14276", "3204000000000602", "Agus Hasanudin", 1, Some(1)).await?;
+
+    // 1) Skill Matrix CSV import matching the factory Sewing 9-machine layout (with double-spaced "JARUM  2").
+    let csv = "\
+Skill Matrix Opperator Sewing 2026,,,,,,,,,,,,,,,,,,,,,,,,,\n\
+,,,,,,,,,,,,Line,:,2 (Dua),,,,,,,,,,,,\n\
+,,,,,,,,,,,,Update,:,2026-12-01,,,,,,,,,,,,\n\
+,No,NIK,Nama,Dept,JENIS MESIN,,,,,,,,,RUMUS,12,,10,,8,,6,,Total Nilai,,Grade,Keterangan Hasil Training,Link Dokumentasi Training\n\
+,,,,,JARUM 1,JARUM  2,OBRAS,OVERDECK,DACO,MAKE UP,BARTACK,PASANG KANCING,LUBANG KANCING,,A,,B,,C,,D,,,,,,\n\
+,1,YHS14265,Agung Suherlan,Sewing Line 2,A,A,A,A,C,C,C,C,C,AAAACCCCC,4,48,0,0,5,40,0,0,88,,A,Lulus uji mesin,https://drive.example/doc1\n\
+,2,YHS14276,Agus Hasanudin,Sewing Line 2,A,B,A,B,C,C,B,C,C,ABABCCBCC,2,24,3,30,4,32,0,0,86,,A,,\n\
+,3,YHS99999,Tidak Terdaftar,Sewing Line 2,A,A,A,A,A,A,A,A,A,,,,,,,,,,,,,\n";
+
+    let rep = ie::import_skill_matrix_bytes(
+        csv.as_bytes(),
+        "Skill_Matrik_Sewing_2026.csv",
+        Some(1),
+        NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+        actor.id,
+        None,
+    )
+    .await?;
+    assert_eq!(rep.employees_matched, 2);
+    assert_eq!(rep.categories_created, 9);
+    assert_eq!(rep.skills_saved, 18);
+    assert_eq!(rep.unmatched_niks, vec!["YHS99999".to_string()]);
+
+    // Re-importing the identical file skips all 18 unchanged skills (idempotent).
+    let rep2 = ie::import_skill_matrix_bytes(
+        csv.as_bytes(),
+        "Skill_Matrik_Sewing_2026.csv",
+        Some(1),
+        NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+        actor.id,
+        None,
+    )
+    .await?;
+    assert_eq!(rep2.skills_saved, 0);
+    assert_eq!(rep2.skills_unchanged, 18);
+
+    // 2) Assessment succeeds with NO photo AND NO evidence notes!
+    let jarum1_id: i64 = db::query!("SELECT id FROM skill_categories WHERE name = 'Jarum 1' LIMIT 1")
+        .scalar()
+        .await?
+        .unwrap();
+    let d04 = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+    let no_photo_asm_id = ie::record_skill_assessment(
+        RecordSkillAssessmentPayload {
+            employee_id: 601,
+            skill_category_id: jarum1_id,
+            assessment_date: d04,
+            new_level: 3, // downgrade A -> B on 2026-12-04
+            evidence_notes: None,
+            verification_notes: None,
+            notes: None,
+            auto_verify: true,
+            evidence: None,
+        },
+        actor.id,
+        None,
+    )
+    .await?;
+    let cur_lvl: i16 = db::query!(
+        "SELECT current_level FROM employee_skills WHERE employee_id = 601 AND skill_category_id = {jarum1_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap();
+    assert_eq!(cur_lvl, 3);
+
+    // 3) Raw SQL DELETE on skill_assessments MUST STILL FAIL (trigger immutability intact!).
+    let raw_del = db::query!("DELETE FROM skill_assessments WHERE id = {no_photo_asm_id}")
+        .delete()
+        .await;
+    assert!(raw_del.is_err());
+
+    // 4) Audited endpoint POST /ie/assessments/{id}/delete succeeds & recomputes employee_skills back to A (4)!
+    app.post(format!("/ie/assessments/{no_photo_asm_id}/delete"))
+        .acting_as(&actor)
+        .await
+        .assert_redirect();
+    let restored_lvl: i16 = db::query!(
+        "SELECT current_level FROM employee_skills WHERE employee_id = 601 AND skill_category_id = {jarum1_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap();
+    assert_eq!(restored_lvl, 4);
+
+    // 5) Audited delete on line_production_records & line_qc_inspections.
+    let lp_id = production::record_line_production(
+        RecordLineProductionPayload {
+            department_id: 1,
+            section_id: None,
+            production_order_id: None,
+            style_code: Some("ST-DEL-01".into()),
+            record_date: d04,
+            target_output: 500,
+            actual_output: 480,
+            standard_manpower: 20,
+            actual_manpower: 20,
+            standard_working_minutes: 480,
+            actual_working_minutes: 480,
+            rework_qty: 0,
+            notes: None,
+        },
+        actor.id,
+        None,
+    )
+    .await?;
+    app.post(format!("/production/line-outputs/{lp_id}/delete"))
+        .acting_as(&actor)
+        .await
+        .assert_redirect();
+    let lp_left: i64 = db::query!("SELECT COUNT(*) FROM line_production_records WHERE id = {lp_id}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    assert_eq!(lp_left, 0);
+
+    let lq_id = qc::record_line_qc_inspection(
+        RecordLineQcPayload {
+            department_id: 1,
+            section_id: None,
+            production_order_id: None,
+            style_code: Some("ST-DEL-01".into()),
+            inspection_date: d04,
+            stage: "endline".into(),
+            inspection_qty: 100,
+            defect_qty: 2,
+            rework_qty: 1,
+            defect_category_id: None,
+            notes: None,
+        },
+        actor.id,
+        None,
+    )
+    .await?;
+    app.post(format!("/qc/line-inspections/{lq_id}/delete"))
+        .acting_as(&actor)
+        .await
+        .assert_redirect();
+    let lq_left: i64 = db::query!("SELECT COUNT(*) FROM line_qc_inspections WHERE id = {lq_id}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    assert_eq!(lq_left, 0);
+
+    Ok(())
+}

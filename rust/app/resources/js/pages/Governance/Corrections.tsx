@@ -2,6 +2,7 @@ import { Head, router, usePage } from '@inertiajs/react';
 import { FormEvent, useEffect, useState } from 'react';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
 import EmployeePicker from '../../components/EmployeePicker';
+import Modal from '../../components/Modal';
 
 interface WorkflowStepView {
     step_order: number;
@@ -196,7 +197,7 @@ export default function Corrections({
         const params: Record<string, string> = {};
         if (nextStatus) params.status = nextStatus;
         if (nextSearch.trim()) params.search = nextSearch.trim();
-        router.get('/corrections', params, { preserveScroll: true });
+        router.get('/corrections', params, { preserveState: true, preserveScroll: true });
     }
 
     function handleSubmitCorrection(e: FormEvent) {
@@ -636,16 +637,20 @@ export default function Corrections({
             </main>
 
             {/* Approve / Reject Modal */}
-            {reviewModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <form
-                        onSubmit={handleReviewSubmit}
-                        className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl space-y-3 text-xs"
-                    >
-                        <h3 className="text-sm font-bold text-slate-900">
-                            {reviewModal.mode === 'approve' ? 'Setujui' : 'Tolak'} Koreksi{' '}
-                            {reviewModal.row.request_number}
-                        </h3>
+            <Modal
+                open={reviewModal !== null}
+                onClose={() => setReviewModal(null)}
+                size="sm"
+                tone={reviewModal?.mode === 'reject' ? 'danger' : 'default'}
+                title={
+                    reviewModal
+                        ? `${reviewModal.mode === 'approve' ? 'Setujui' : 'Tolak'} Koreksi ${reviewModal.row.request_number}`
+                        : ''
+                }
+                subtitle="Keputusan dan catatan akan dicatat permanen pada jejak audit persetujuan."
+            >
+                {reviewModal && (
+                    <form onSubmit={handleReviewSubmit} className="space-y-4">
                         <div>
                             <label className="block font-medium mb-1">
                                 Catatan Keputusan (min 5 karakter)
@@ -659,17 +664,17 @@ export default function Corrections({
                                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
                             />
                         </div>
-                        <div className="flex justify-end gap-2 pt-2">
+                        <div className="epms-modal-footer">
                             <button
                                 type="button"
                                 onClick={() => setReviewModal(null)}
-                                className="rounded-lg border border-slate-300 px-3 py-1.5 cursor-pointer"
+                                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                             >
                                 Batal
                             </button>
                             <button
                                 type="submit"
-                                className={`rounded-lg px-4 py-1.5 font-semibold text-white cursor-pointer ${
+                                className={`rounded-lg px-4 py-1.5 text-xs font-semibold text-white cursor-pointer ${
                                     reviewModal.mode === 'approve'
                                         ? 'bg-emerald-600 hover:bg-emerald-700'
                                         : 'bg-red-600 hover:bg-red-700'
@@ -679,8 +684,8 @@ export default function Corrections({
                             </button>
                         </div>
                     </form>
-                </div>
-            )}
+                )}
+            </Modal>
         </div>
     );
 }

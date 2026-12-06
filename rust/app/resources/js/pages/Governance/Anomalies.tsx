@@ -2,6 +2,7 @@ import { Head, Link, router, usePage } from '@inertiajs/react';
 import { FormEvent, useState } from 'react';
 
 import AppHeader from '../../components/AppHeader';
+import Modal from '../../components/Modal';
 
 interface PeriodOpt {
     id: number;
@@ -84,7 +85,7 @@ export default function Anomalies() {
                 status: next.status ?? filters.status ?? '',
                 severity: next.severity ?? filters.severity ?? '',
             },
-            { preserveState: true, replace: true },
+            { preserveState: true, preserveScroll: true, replace: true },
         );
     }
 
@@ -314,64 +315,64 @@ export default function Anomalies() {
                     </div>
                 </div>
 
-                {resolvingId !== null && (
-                    <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-                        <form
-                            onSubmit={submitResolve}
-                            className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-5 space-y-4 shadow-lg"
-                        >
-                            <h2 className="text-sm font-semibold text-slate-900">
-                                Tindak Lanjut Anomali #{resolvingId}
-                            </h2>
-                            <div>
-                                <label className="block text-xs font-medium text-slate-700 mb-1">
-                                    Status Baru
-                                </label>
-                                <select
-                                    value={newStatus}
-                                    onChange={(e) => setNewStatus(e.target.value)}
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                                >
-                                    <option value="investigating">Investigating</option>
-                                    <option value="resolved">Resolved (Selesai)</option>
-                                    <option value="dismissed">Dismissed (False Positive)</option>
-                                </select>
-                            </div>
-                            <div>
-                                <label className="block text-xs font-medium text-slate-700 mb-1">
-                                    Catatan Tindak Lanjut Audit (min. 5 karakter)
-                                </label>
-                                <textarea
-                                    rows={3}
-                                    value={notes}
-                                    onChange={(e) => setNotes(e.target.value)}
-                                    required
-                                    minLength={5}
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                                />
-                                {errors.resolution_notes && (
-                                    <p className="text-xs text-red-600 mt-1">{errors.resolution_notes}</p>
-                                )}
-                            </div>
-                            <div className="flex justify-end gap-2">
-                                <button
-                                    type="button"
-                                    onClick={() => setResolvingId(null)}
-                                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
-                                >
-                                    Batal
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={busyResolve}
-                                    className="rounded-lg bg-slate-900 text-white px-4 py-1.5 text-xs font-medium hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-                                >
-                                    {busyResolve ? 'Menyimpan...' : 'Simpan'}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                )}
+                <Modal
+                    open={resolvingId !== null}
+                    onClose={() => setResolvingId(null)}
+                    preventClose={busyResolve}
+                    size="sm"
+                    tone="warning"
+                    title={resolvingId !== null ? `Tindak Lanjut Anomali #${resolvingId}` : ''}
+                    subtitle="Catat status resolusi dan temuan verifikasi untuk jejak audit."
+                >
+                    <form onSubmit={submitResolve} className="space-y-4">
+                        <div>
+                            <label className="block text-xs font-medium text-slate-700 mb-1">
+                                Status Baru
+                            </label>
+                            <select
+                                value={newStatus}
+                                onChange={(e) => setNewStatus(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                            >
+                                <option value="investigating">Investigating</option>
+                                <option value="resolved">Resolved (Selesai)</option>
+                                <option value="dismissed">Dismissed (False Positive)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-slate-700 mb-1">
+                                Catatan Tindak Lanjut Audit (min. 5 karakter)
+                            </label>
+                            <textarea
+                                rows={3}
+                                value={notes}
+                                onChange={(e) => setNotes(e.target.value)}
+                                required
+                                minLength={5}
+                                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                            />
+                            {errors.resolution_notes && (
+                                <p className="text-xs text-red-600 mt-1">{errors.resolution_notes}</p>
+                            )}
+                        </div>
+                        <div className="epms-modal-footer">
+                            <button
+                                type="button"
+                                onClick={() => setResolvingId(null)}
+                                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                                Batal
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={busyResolve}
+                                className="rounded-lg bg-[#1E4D8C] text-white px-4 py-1.5 text-xs font-semibold hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
+                            >
+                                {busyResolve ? 'Menyimpan...' : 'Simpan'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
             </main>
         </div>
     );

@@ -61,6 +61,46 @@ impl EmploymentType {
     }
 }
 
+/// Overtime / payroll duty scheme (`Kontrak` = overtime eligible vs `All-In` = flat pay without overtime).
+/// Distinct from `EmploymentType` (`PKWT`/`PKWTT`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DutyKind {
+    Contract,
+    AllIn,
+}
+
+impl DutyKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Contract => "contract",
+            Self::AllIn => "all_in",
+        }
+    }
+
+    pub fn from_db(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "contract" | "kontrak" => Some(Self::Contract),
+            "all_in" | "all-in" | "all in" => Some(Self::AllIn),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Contract => "Kontrak (Lembur Dibayar)",
+            Self::AllIn => "All-In (Tanpa Lembur)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Contract => "Kontrak",
+            Self::AllIn => "All-In",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmploymentStatus {
@@ -166,6 +206,8 @@ impl MovementType {
 pub struct CreateEmployeePayload {
     pub employee_code: String,
     pub nik: String,
+    pub kk_number: Option<String>,
+    pub education_level: Option<String>,
     pub full_name: String,
     pub gender: String,
     pub join_date: NaiveDate,
@@ -173,6 +215,7 @@ pub struct CreateEmployeePayload {
     pub section_id: Option<i64>,
     pub position_id: i64,
     pub employment_type: EmploymentType,
+    pub duty_kind: DutyKind,
     pub contract_start: Option<NaiveDate>,
     pub contract_end: Option<NaiveDate>,
     pub supervisor_id: Option<i64>,
@@ -188,6 +231,9 @@ pub struct CreateEmployeePayload {
 pub struct UpdateEmployeeProfilePayload {
     pub employee_code: String,
     pub nik: String,
+    pub kk_number: Option<String>,
+    pub education_level: Option<String>,
+    pub duty_kind: DutyKind,
     pub full_name: String,
     pub gender: String,
     pub join_date: NaiveDate,
@@ -266,6 +312,14 @@ pub async fn create_employee(
 ) -> laravel::Result<i64> {
     let code = payload.employee_code.trim().to_uppercase();
     let nik = payload.nik.trim().to_string();
+    let kk_number = payload
+        .kk_number
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let education_level = payload
+        .education_level
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let full_name = payload.full_name.trim().to_string();
     let gender = if payload.gender.trim().eq_ignore_ascii_case("P") {
         "P".to_string()
@@ -278,6 +332,7 @@ pub async fn create_employee(
     let pos_id = payload.position_id;
     let emp_type = payload.employment_type;
     let emp_type_str = emp_type.as_str();
+    let duty_kind_str = payload.duty_kind.as_str();
     let emp_status = payload.employment_status;
     let emp_status_str = emp_status.as_str();
     let c_start_str = payload.contract_start.map(|d| d.format("%Y-%m-%d").to_string());
@@ -319,6 +374,7 @@ pub async fn create_employee(
         "section_id": sec_id,
         "position_id": pos_id,
         "employment_type": emp_type_str,
+        "duty_kind": duty_kind_str,
         "employment_status": emp_status_str,
         "work_location_id": loc_id,
     });
@@ -327,13 +383,13 @@ pub async fn create_employee(
         let row = db::query!(
             tx,
             "INSERT INTO employees (
-                employee_code, nik, full_name, gender, join_date,
-                department_id, section_id, position_id, employment_type,
+                employee_code, nik, kk_number, education_level, full_name, gender, join_date,
+                department_id, section_id, position_id, employment_type, duty_kind,
                 contract_start, contract_end, supervisor_id, work_location_id,
                 employment_status, email, phone, notes, created_by, updated_by, created_at, updated_at
              ) VALUES (
-                {code}, {nik}, {full_name}, {gender}, CAST({join_str} AS date),
-                {dept_id}, {sec_id}, {pos_id}, {emp_type_str},
+                {code}, {nik}, {kk_number}, {education_level}, {full_name}, {gender}, CAST({join_str} AS date),
+                {dept_id}, {sec_id}, {pos_id}, {emp_type_str}, {duty_kind_str},
                 CAST({c_start_str} AS date), CAST({c_end_str} AS date), {supervisor_id}, {loc_id},
                 {emp_status_str}, {email}, {phone}, {notes}, {actor_id}, {actor_id}, NOW(), NOW()
              ) RETURNING id"
@@ -419,8 +475,8 @@ pub async fn update_employee_profile(
     request: Option<&Request>,
 ) -> laravel::Result<()> {
     let existing = db::query!(
-        "SELECT employee_code, nik, full_name, gender, TO_CHAR(join_date, 'YYYY-MM-DD') AS join_date,
-                email, phone, notes
+        "SELECT employee_code, nik, kk_number, education_level, duty_kind, full_name, gender,
+                TO_CHAR(join_date, 'YYYY-MM-DD') AS join_date, email, phone, notes
          FROM employees WHERE id = {emp_id} AND deleted_at IS NULL LIMIT 1"
     )
     .select_one()
@@ -429,6 +485,15 @@ pub async fn update_employee_profile(
 
     let code = payload.employee_code.trim().to_uppercase();
     let nik = payload.nik.trim().to_string();
+    let kk_number = payload
+        .kk_number
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let education_level = payload
+        .education_level
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let duty_kind_str = payload.duty_kind.as_str().to_string();
     let full_name = payload.full_name.trim().to_string();
     let gender = if payload.gender.trim().eq_ignore_ascii_case("P") {
         "P".to_string()
@@ -452,6 +517,9 @@ pub async fn update_employee_profile(
 
     let old_vals = json!({
         "employee_code": existing.try_get::<String>("employee_code")?,
+        "kk_number": existing.try_get::<Option<String>>("kk_number")?,
+        "education_level": existing.try_get::<Option<String>>("education_level")?,
+        "duty_kind": existing.try_get::<String>("duty_kind")?,
         "full_name": existing.try_get::<String>("full_name")?,
         "gender": existing.try_get::<String>("gender")?,
         "join_date": existing.try_get::<String>("join_date")?,
@@ -462,7 +530,8 @@ pub async fn update_employee_profile(
 
     db::query!(
         "UPDATE employees
-         SET employee_code = {code}, nik = {nik}, full_name = {full_name}, gender = {gender},
+         SET employee_code = {code}, nik = {nik}, kk_number = {kk_number}, education_level = {education_level},
+             duty_kind = {duty_kind_str}, full_name = {full_name}, gender = {gender},
              join_date = CAST({join_str} AS date), email = {email}, phone = {phone},
              notes = {notes}, updated_by = {actor_id}, updated_at = NOW()
          WHERE id = {emp_id}"
@@ -472,6 +541,9 @@ pub async fn update_employee_profile(
 
     let audit_new = json!({
         "employee_code": code,
+        "kk_number": kk_number,
+        "education_level": education_level,
+        "duty_kind": duty_kind_str,
         "full_name": full_name,
         "gender": gender,
         "join_date": join_str,
@@ -1166,7 +1238,9 @@ pub async fn delete_document(
     db::query!("DELETE FROM employee_documents WHERE id = {document_id}")
         .delete()
         .await?;
-    storage_compat::delete_private_file(&file_path).await?;
+    if !file_path.starts_with("masterlist:") {
+        storage_compat::delete_private_file(&file_path).await?;
+    }
 
     audit::record(
         actor_id,

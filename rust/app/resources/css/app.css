@@ -8,7 +8,234 @@
 
 @theme {
     --font-sans:
-        'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
-        'Segoe UI Symbol', 'Noto Color Emoji';
-    --font-serif: 'Instrument Serif', ui-serif, Georgia, serif;
+        'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif,
+        'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* ==========================================================================
+   EPMS PT YoungHyun Star — Industrial Precision / Swiss Ledger Design System
+   Anchored to YHS brand cobalt (#1E4D8C), neutral stone-slate canvas,
+   high-contrast AA/AAA inks, and zero decorative gradients.
+   ========================================================================== */
+:root {
+    --epms-canvas: #f6f7f9;
+    --epms-surface: #ffffff;
+    --epms-surface-muted: #f1f3f6;
+    --epms-border: #e4e7ec;
+    --epms-border-strong: #cbd2dc;
+
+    --epms-ink: #0f172a;
+    --epms-ink-secondary: #475569;
+    --epms-ink-muted: #64748b;
+
+    --epms-brand: #1e4d8c;
+    --epms-brand-hover: #173d70;
+    --epms-brand-soft: #eef4fc;
+    --epms-brand-border: #c7dcf5;
+    --epms-ring: #2563eb;
+
+    --epms-sidebar-w: 16rem;
+    --epms-header-h: 3.5rem;
+}
+
+html[data-sidebar-collapsed='true'] {
+    --epms-sidebar-w: 4.5rem;
+}
+
+html {
+    background-color: var(--epms-canvas);
+    color: var(--epms-ink);
+    scroll-padding-top: calc(var(--epms-header-h) + 1rem);
+}
+
+body {
+    background-color: var(--epms-canvas);
+    color: var(--epms-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums,
+.font-mono {
+    font-variant-numeric: tabular-nums;
+}
+
+/* Keyboard-only visible focus rings (WCAG 2.2 AA) */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--epms-ring);
+    outline-offset: 2px;
+}
+
+/* ==========================================================================
+   App Shell: Responsive Sidebar Rail Offset (zero-churn across all 22 pages)
+   Synchronously toggled via `html.epms-has-sidebar` in AppHeader's
+   useLayoutEffect so frame-1 paint after Inertia login never overlaps.
+   ========================================================================== */
+html.epms-has-sidebar body {
+    background-color: var(--epms-canvas);
+}
+
+@media (min-width: 1024px) {
+    html.epms-has-sidebar body {
+        padding-left: var(--epms-sidebar-w);
+    }
+
+    html.epms-has-sidebar.epms-sidebar-animate body {
+        transition: padding-left 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+}
+
+.epms-scroll-thin {
+    scrollbar-width: thin;
+    scrollbar-color: #d5dbe5 transparent;
+}
+
+.epms-scroll-thin::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+.epms-scroll-thin::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.epms-scroll-thin::-webkit-scrollbar-thumb {
+    background-color: #d5dbe5;
+    border-radius: 999px;
+}
+
+.epms-scroll-thin::-webkit-scrollbar-thumb:hover {
+    background-color: #aeb8c7;
+}
+
+/* ==========================================================================
+   Modal & Drawer Surfaces + Motion (respects prefers-reduced-motion)
+   ========================================================================== */
+@keyframes epmsFadeIn {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+
+@keyframes epmsModalEnter {
+    from {
+        opacity: 0;
+        transform: translateY(6px) scale(0.985);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes epmsDrawerEnter {
+    from {
+        transform: translateX(-100%);
+    }
+    to {
+        transform: translateX(0);
+    }
+}
+
+.epms-backdrop {
+    animation: epmsFadeIn 140ms ease-out;
+}
+
+.epms-modal-panel {
+    animation: epmsModalEnter 160ms cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow:
+        0 20px 50px -12px rgba(15, 23, 42, 0.24),
+        0 4px 12px -2px rgba(15, 23, 42, 0.08),
+        0 0 0 1px rgba(15, 23, 42, 0.05);
+}
+
+.epms-drawer-panel {
+    animation: epmsDrawerEnter 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Uniform crisp form polish inside every <Modal> across all modules */
+.epms-modal-body {
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--epms-ink);
+}
+
+.epms-modal-body label {
+    color: #334155;
+    font-weight: 500;
+}
+
+.epms-modal-body
+    :is(
+        input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='hidden']),
+        select,
+        textarea
+    ) {
+    border-color: var(--epms-border-strong);
+    border-radius: 0.5rem;
+    padding-top: 0.4375rem;
+    padding-bottom: 0.4375rem;
+    background-color: #ffffff;
+    color: var(--epms-ink);
+    transition:
+        border-color 120ms ease,
+        box-shadow 120ms ease;
+}
+
+.epms-modal-body
+    :is(
+        input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='hidden']),
+        select,
+        textarea
+    ):hover:not(:disabled) {
+    border-color: #94a3b8;
+}
+
+.epms-modal-body
+    :is(
+        input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='hidden']),
+        select,
+        textarea
+    ):focus {
+    outline: none;
+    border-color: var(--epms-brand);
+    box-shadow: 0 0 0 3px rgba(30, 77, 140, 0.14);
+}
+
+.epms-modal-body
+    :is(
+        input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='hidden']),
+        select,
+        textarea
+    ):disabled {
+    background-color: var(--epms-surface-muted);
+    color: var(--epms-ink-muted);
+    cursor: not-allowed;
+}
+
+.epms-modal-footer {
+    position: sticky;
+    bottom: -1rem;
+    margin: 1.25rem -1.25rem -1rem;
+    padding: 0.875rem 1.25rem;
+    background-color: #f8fafc;
+    border-top: 1px solid var(--epms-border);
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html.epms-has-sidebar.epms-sidebar-animate body,
+    .epms-backdrop,
+    .epms-modal-panel,
+    .epms-drawer-panel {
+        animation: none !important;
+        transition: none !important;
+    }
 }

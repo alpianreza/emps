@@ -1,3 +1,4 @@
+pub(crate) mod import_masterlist;
 mod inspire;
 
 use laravel::schedule::{self, Schedule};

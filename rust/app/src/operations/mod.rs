@@ -301,3 +301,46 @@ pub async fn resolve_line_attendance(
         missing_reason: None,
     })
 }
+
+/// Automatically persist any typed `style_code` into the `styles` master table
+/// so Production and QC forms immediately remember and suggest saved styles.
+pub async fn upsert_style_code(raw_code: Option<&str>, actor_id: i64) -> laravel::Result<Option<String>> {
+    let Some(clean) = raw_code
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase().chars().take(60).collect::<String>())
+    else {
+        return Ok(None);
+    };
+
+    db::query!(
+        "INSERT INTO styles (style_code, is_active, created_by, created_at, updated_at)
+         VALUES ({clean}, true, {actor_id}, NOW(), NOW())
+         ON CONFLICT (style_code) DO UPDATE SET
+             is_active = true,
+             updated_at = NOW()"
+    )
+    .insert()
+    .await?;
+
+    Ok(Some(clean))
+}
+
+/// List all saved active style codes ordered by most recently used first.
+pub async fn list_saved_styles() -> laravel::Result<Vec<String>> {
+    let rows = db::query!(
+        "SELECT style_code
+         FROM styles
+         WHERE is_active = true
+         ORDER BY updated_at DESC NULLS LAST, style_code ASC
+         LIMIT 200"
+    )
+    .select()
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.push(r.try_get("style_code")?);
+    }
+    Ok(out)
+}

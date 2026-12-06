@@ -1,6 +1,10 @@
 import { Head, router, usePage } from '@inertiajs/react';
-import { useState } from 'react';
+import { Trash2 } from 'lucide-react';
+import { FormEvent, useState } from 'react';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
+import ConfirmDeleteModal, { type DeleteTarget } from '../../components/ConfirmDeleteModal';
+import EmployeePicker from '../../components/EmployeePicker';
+import Modal from '../../components/Modal';
 
 interface DepartmentOption {
     id: number;
@@ -40,6 +44,10 @@ interface HrdMetrics {
     active_disciplinary_count: number;
     mandatory_trainings_total: number;
     mandatory_trainings_completed: number;
+    certification_trainings_total?: number;
+    certification_trainings_completed?: number;
+    routine_trainings_total?: number;
+    routine_trainings_completed?: number;
     core_documents_fulfilled: number;
     expected_attended_minutes: number;
     compliant_worked_minutes: number;
@@ -97,6 +105,7 @@ interface LeaveRow {
     approval_status: string;
     reason: string;
     approved_by_name: string | null;
+    has_document?: boolean;
 }
 
 interface DisciplinaryRow {
@@ -114,6 +123,8 @@ interface DisciplinaryRow {
     description: string;
     status: string;
     issued_by_name: string | null;
+    has_document?: boolean;
+    emp_sp_summary?: string;
 }
 
 interface TrainingRow {
@@ -125,11 +136,16 @@ interface TrainingRow {
     training_code: string;
     training_name: string;
     category: string;
+    category_label?: string;
+    training_tier: string;
+    training_tier_label?: string;
     scheduled_date: string;
     completed_date: string | null;
     is_mandatory: boolean;
     completion_status: string;
+    completion_status_label?: string;
     score: string | null;
+    notes?: string | null;
 }
 
 interface Paginated<T> {
@@ -225,6 +241,7 @@ interface PageProps {
         active_sp_count: number;
     };
     departments: DepartmentOption[];
+    trainingCategories?: Array<{ value: string; label: string }>;
     scores: Paginated<ScoreRow> | null;
     attendance: Paginated<AttendanceLogRow> | null;
     leaves: Paginated<LeaveRow> | null;
@@ -252,6 +269,76 @@ const ATTENDANCE_STATUS_OPTIONS = [
     { value: 'unexcused_absent', label: 'Mangkir (Alpha)' },
     { value: 'holiday', label: 'Hari Libur' },
 ];
+
+const TODAY = new Date().toISOString().slice(0, 10);
+
+const LEAVE_TYPE_OPTIONS = [
+    { value: 'annual', label: 'Cuti Tahunan' },
+    { value: 'sick_doctor', label: 'Sakit (Surat Dokter)' },
+    { value: 'maternity', label: 'Cuti Melahirkan' },
+    { value: 'paternity', label: 'Izin Istri Melahirkan' },
+    { value: 'official_duty', label: 'Tugas / Dinas Resmi' },
+    { value: 'bereavement', label: 'Izin Duka Keluarga' },
+    { value: 'unpaid', label: 'Izin Tidak Dibayar (Resmi)' },
+    { value: 'other', label: 'Izin Resmi Lainnya' },
+];
+
+const LETTER_TYPE_OPTIONS = [
+    { value: 'coaching', label: 'Teguran Lisan / Coaching (-5)' },
+    { value: 'sp1', label: 'Surat Peringatan 1 (SP 1) (-15)' },
+    { value: 'sp2', label: 'Surat Peringatan 2 (SP 2) (-30)' },
+    { value: 'sp3', label: 'Surat Peringatan 3 (SP 3) (-50)' },
+    { value: 'regulation_violation', label: 'Pelanggaran Peraturan Perusahaan' },
+    { value: 'suspension', label: 'Skorsing Resmi (-60)' },
+];
+
+const TRAINING_TIER_OPTIONS = [
+    {
+        value: 'certification',
+        label: 'Sertifikasi / Berpenilaian (Post-Test) — Nilai Tinggi',
+        short: 'Sertifikasi (Tinggi)',
+        desc: 'Ada ujian / post-test atau sertifikat resmi. Nilai maks. 100 (memakai skor post-test aktual) · Bobot 3×.',
+    },
+    {
+        value: 'mandatory',
+        label: 'Training / Drill Wajib — Nilai Sedang',
+        short: 'Wajib / Drill (Sedang)',
+        desc: 'Drill K3 / APAR / Evakuasi atau pelatihan wajib SOP perusahaan. Nilai 80 saat lulus · Bobot 2×.',
+    },
+    {
+        value: 'routine',
+        label: 'Training Rutin Perusahaan — Nilai Kecil',
+        short: 'Rutin (Kecil)',
+        desc: 'Briefing / refresher / pelatihan rutin internal tanpa sertifikasi. Nilai 60 saat selesai · Bobot 1×.',
+    },
+] as const;
+
+const TRAINING_CATEGORY_OPTIONS = [
+    { value: 'hrd', label: 'Orientasi & HRD' },
+    { value: 'sop', label: 'SOP Operasional' },
+    { value: 'hse', label: 'Keselamatan Kerja (K3 / HSE)' },
+    { value: 'technical', label: 'Teknis & Mesin Garmen' },
+    { value: 'five_s', label: 'Budaya Kerja 5R' },
+];
+
+const TRAINING_STATUS_OPTIONS = [
+    { value: 'completed', label: 'Selesai (Lulus)' },
+    { value: 'assigned', label: 'Ditugaskan' },
+    { value: 'in_progress', label: 'Sedang Berlangsung' },
+    { value: 'failed', label: 'Tidak Lulus / Tidak Hadir' },
+    { value: 'excused', label: 'Dibebaskan (Resmi)' },
+];
+
+function tierBadgeClass(tier: string): string {
+    switch (tier) {
+        case 'certification':
+            return 'bg-[#EEF4FC] text-[#1E4D8C] ring-[#1E4D8C]/25';
+        case 'mandatory':
+            return 'bg-amber-50 text-amber-800 ring-amber-600/25';
+        default:
+            return 'bg-slate-100 text-slate-700 ring-slate-500/20';
+    }
+}
 
 function statusBadgeClass(status: string): string {
     switch (status) {
@@ -282,6 +369,7 @@ export default function HrdIndex({
     filters,
     summary,
     departments,
+    trainingCategories = [],
     scores,
     attendance,
     leaves,
@@ -289,11 +377,12 @@ export default function HrdIndex({
     training,
     detail,
 }: PageProps) {
+    const categoryOptions =
+        trainingCategories.length > 0 ? trainingCategories : TRAINING_CATEGORY_OPTIONS;
     const page = usePage<PageProps>();
     const errors = page.props.errors ?? {};
     const flash = (page.flash ?? {}) as Record<string, unknown>;
 
-    const toast = typeof flash.toast === 'string' ? flash.toast : null;
     const fingerprintReport =
         flash.fingerprintReport && typeof flash.fingerprintReport === 'object'
             ? (flash.fingerprintReport as FingerprintReport)
@@ -308,6 +397,7 @@ export default function HrdIndex({
             : null;
 
     const [searchInput, setSearchInput] = useState(filters.search);
+    const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
     const [showFpModal, setShowFpModal] = useState(false);
     const [fpFile, setFpFile] = useState<File | null>(null);
     const [fpBusy, setFpBusy] = useState(false);
@@ -316,6 +406,249 @@ export default function HrdIndex({
     const [excelFile, setExcelFile] = useState<File | null>(null);
     const [excelFilterMonth, setExcelFilterMonth] = useState(true);
     const [excelBusy, setExcelBusy] = useState(false);
+
+    // Modal 1: Generate Monthly Schedules
+    const [showScheduleModal, setShowScheduleModal] = useState(false);
+    const [schedForm, setSchedForm] = useState({
+        shift_code: 'SHIFT-1',
+        scheduled_start: '07:30',
+        scheduled_end: '16:30',
+        break_minutes: '60',
+        include_saturday: false,
+    });
+
+    // Modal 2: Record Single Attendance
+    const [showAttendanceModal, setShowAttendanceModal] = useState(false);
+    const [attEmpId, setAttEmpId] = useState<number | null>(null);
+    const [attEmpLabel, setAttEmpLabel] = useState<string | null>(null);
+    const [attForm, setAttForm] = useState({
+        attendance_date: `${filters.month}-01`,
+        status: '',
+        clock_in: '07:25',
+        clock_out: '16:30',
+        notes: '',
+    });
+
+    // Modal 3: Leave Record
+    const [showLeaveModal, setShowLeaveModal] = useState(false);
+    const [leaveEmpId, setLeaveEmpId] = useState<number | null>(null);
+    const [leaveEmpLabel, setLeaveEmpLabel] = useState<string | null>(null);
+    const [leaveForm, setLeaveForm] = useState({
+        leave_type: 'annual',
+        start_date: TODAY,
+        end_date: TODAY,
+        reason: '',
+        auto_approve: true,
+    });
+    const [leaveDoc, setLeaveDoc] = useState<File | null>(null);
+
+    // Modal 4: Issue Official SP
+    const [showDiscModal, setShowDiscModal] = useState(false);
+    const [discEmpId, setDiscEmpId] = useState<number | null>(null);
+    const [discEmpLabel, setDiscEmpLabel] = useState<string | null>(null);
+    const [discForm, setDiscForm] = useState({
+        letter_type: 'sp1',
+        letter_number: '',
+        issued_date: TODAY,
+        valid_until: '',
+        violation_category: '',
+        description: '',
+    });
+    const [discDoc, setDiscDoc] = useState<File | null>(null);
+
+    // Modal 5: Revoke SP
+    const [revokeTarget, setRevokeTarget] = useState<DisciplinaryRow | null>(null);
+    const [revokeReason, setRevokeReason] = useState('');
+
+    // Modal 6: 3-Tier Training Record (Create / Edit)
+    const [showTrainingModal, setShowTrainingModal] = useState(false);
+    const [editingTrainingId, setEditingTrainingId] = useState<number | null>(null);
+    const [trnEmpId, setTrnEmpId] = useState<number | null>(null);
+    const [trnEmpLabel, setTrnEmpLabel] = useState<string | null>(null);
+    const [trnForm, setTrnForm] = useState({
+        training_code: '',
+        training_name: '',
+        category: 'sop',
+        custom_category: '',
+        training_tier: 'certification',
+        scheduled_date: `${filters.month}-10`,
+        completed_date: '',
+        completion_status: 'completed',
+        score: '',
+        notes: '',
+    });
+
+    function openNewTrainingModal() {
+        setEditingTrainingId(null);
+        setTrnEmpId(null);
+        setTrnEmpLabel(null);
+        setTrnForm({
+            training_code: '',
+            training_name: '',
+            category: categoryOptions[0]?.value ?? 'sop',
+            custom_category: '',
+            training_tier: 'certification',
+            scheduled_date: `${filters.month}-10`,
+            completed_date: '',
+            completion_status: 'completed',
+            score: '',
+            notes: '',
+        });
+        setShowTrainingModal(true);
+    }
+
+    function openEditTrainingModal(row: TrainingRow) {
+        setEditingTrainingId(row.id);
+        setTrnEmpId(row.employee_id);
+        setTrnEmpLabel(`${row.full_name} (${row.employee_code} · ${row.department_name})`);
+        const isKnownCat = categoryOptions.some((c) => c.value === row.category);
+        setTrnForm({
+            training_code: row.training_code,
+            training_name: row.training_name,
+            category: isKnownCat ? row.category : '__custom__',
+            custom_category: isKnownCat ? '' : row.category_label ?? row.category,
+            training_tier: row.training_tier || (row.is_mandatory ? 'mandatory' : 'routine'),
+            scheduled_date: row.scheduled_date,
+            completed_date: row.completed_date ?? '',
+            completion_status: row.completion_status,
+            score: row.score ?? '',
+            notes: row.notes ?? '',
+        });
+        setShowTrainingModal(true);
+    }
+
+    function submitGenerateSchedules(e: FormEvent) {
+        e.preventDefault();
+        router.post(
+            '/hrd/schedules/generate',
+            {
+                month: filters.month,
+                shift_code: schedForm.shift_code,
+                scheduled_start: schedForm.scheduled_start,
+                scheduled_end: schedForm.scheduled_end,
+                break_minutes: Number(schedForm.break_minutes),
+                include_saturday: schedForm.include_saturday,
+                department_id: filters.departmentId,
+            },
+            { preserveScroll: true, onSuccess: () => setShowScheduleModal(false) },
+        );
+    }
+
+    function submitAttendance(e: FormEvent) {
+        e.preventDefault();
+        if (!attEmpId) return;
+        router.post(
+            '/hrd/attendance',
+            {
+                employee_id: attEmpId,
+                attendance_date: attForm.attendance_date,
+                status: attForm.status || null,
+                clock_in: attForm.clock_in || null,
+                clock_out: attForm.clock_out || null,
+                notes: attForm.notes || null,
+            },
+            { preserveScroll: true, onSuccess: () => setShowAttendanceModal(false) },
+        );
+    }
+
+    function submitLeave(e: FormEvent) {
+        e.preventDefault();
+        if (!leaveEmpId) return;
+        const fd = new FormData();
+        fd.append('employee_id', String(leaveEmpId));
+        fd.append('leave_type', leaveForm.leave_type);
+        fd.append('start_date', leaveForm.start_date);
+        fd.append('end_date', leaveForm.end_date);
+        fd.append('reason', leaveForm.reason);
+        fd.append('auto_approve', leaveForm.auto_approve ? '1' : '0');
+        if (leaveDoc) fd.append('document', leaveDoc);
+        router.post('/hrd/leaves', fd, {
+            forceFormData: true,
+            preserveScroll: true,
+            onSuccess: () => {
+                setShowLeaveModal(false);
+                setLeaveForm((p) => ({ ...p, reason: '' }));
+                setLeaveDoc(null);
+            },
+        });
+    }
+
+    function decideLeave(id: number, decision: 'approved' | 'rejected') {
+        router.post(
+            `/hrd/leaves/${id}/decide`,
+            { decision },
+            { preserveScroll: true },
+        );
+    }
+
+    function submitDisciplinary(e: FormEvent) {
+        e.preventDefault();
+        if (!discEmpId) return;
+        const fd = new FormData();
+        fd.append('employee_id', String(discEmpId));
+        fd.append('letter_type', discForm.letter_type);
+        fd.append('letter_number', discForm.letter_number);
+        fd.append('issued_date', discForm.issued_date);
+        if (discForm.valid_until) fd.append('valid_until', discForm.valid_until);
+        fd.append('violation_category', discForm.violation_category);
+        fd.append('description', discForm.description);
+        if (discDoc) fd.append('document', discDoc);
+        router.post('/hrd/disciplinary', fd, {
+            forceFormData: true,
+            preserveScroll: true,
+            onSuccess: () => {
+                setShowDiscModal(false);
+                setDiscForm((p) => ({
+                    ...p,
+                    letter_number: '',
+                    violation_category: '',
+                    description: '',
+                }));
+                setDiscDoc(null);
+            },
+        });
+    }
+
+    function submitRevoke(e: FormEvent) {
+        e.preventDefault();
+        if (!revokeTarget) return;
+        router.post(
+            `/hrd/disciplinary/${revokeTarget.id}/revoke`,
+            { reason: revokeReason },
+            {
+                preserveScroll: true,
+                onSuccess: () => {
+                    setRevokeTarget(null);
+                    setRevokeReason('');
+                },
+            },
+        );
+    }
+
+    function submitTraining(e: FormEvent) {
+        e.preventDefault();
+        if (!trnEmpId) return;
+        router.post(
+            '/hrd/trainings',
+            {
+                id: editingTrainingId,
+                employee_id: trnEmpId,
+                training_code: trnForm.training_code,
+                training_name: trnForm.training_name,
+                category: trnForm.category,
+                custom_category:
+                    trnForm.category === '__custom__' ? trnForm.custom_category : null,
+                training_tier: trnForm.training_tier,
+                scheduled_date: trnForm.scheduled_date,
+                completed_date: trnForm.completed_date || null,
+                is_mandatory: trnForm.training_tier !== 'routine',
+                completion_status: trnForm.completion_status,
+                score: trnForm.score.trim() !== '' ? trnForm.score : null,
+                notes: trnForm.notes || null,
+            },
+            { preserveScroll: true, onSuccess: () => setShowTrainingModal(false) },
+        );
+    }
 
     function visitHrd(overrides: Record<string, string | number | null | undefined>) {
         const merged: Record<string, string | number> = {};
@@ -409,34 +742,69 @@ export default function HrdIndex({
     return (
         <>
             <Head title="Penilaian HRD — EPMS | PT YoungHyun Star" />
-            <div className="min-h-screen bg-slate-50 text-slate-900">
+            <div className="min-h-screen bg-[#F6F7F9] text-slate-900">
                 <AppHeader active="hrd" />
 
                 <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
                         <div>
-                            <h1 className="text-xl font-semibold text-slate-900">
+                            <h1 className="text-xl font-semibold tracking-[-0.015em] text-slate-900">
                                 Penilaian HRD (Data-Driven)
                             </h1>
                             <p className="text-xs text-slate-500 mt-0.5">
                                 Periode <span className="font-semibold text-slate-700">{filters.periodLabel}</span> · 7 Indikator
-                                Otomatis dari Absensi, Cuti/Sakit Sah, Disiplin SP, Pelatihan &amp; Administrasi
+                                Otomatis dari Absensi, Cuti/Sakit Sah, Disiplin SP, Pelatihan 3-Tingkat &amp; Administrasi
                             </p>
                         </div>
 
                         {canManage && (
-                            <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowScheduleModal(true)}
+                                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                >
+                                    Generate Jadwal
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowAttendanceModal(true)}
+                                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                >
+                                    + Absensi
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowLeaveModal(true)}
+                                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                >
+                                    + Cuti / Sakit
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowDiscModal(true)}
+                                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                >
+                                    + Terbitkan SP
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={openNewTrainingModal}
+                                    className="rounded-lg border border-[#C7DCF5] bg-[#EEF4FC] px-2.5 py-1.5 text-xs font-semibold text-[#1E4D8C] hover:bg-[#DCEAF9] cursor-pointer"
+                                >
+                                    + Pelatihan
+                                </button>
                                 <button
                                     type="button"
                                     onClick={() => setShowFpModal(true)}
-                                    className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                                 >
                                     Impor Fingerprint CSV
                                 </button>
                                 <button
                                     type="button"
                                     onClick={() => setShowExcelModal(true)}
-                                    className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                                    className="rounded-lg bg-[#1E4D8C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
                                 >
                                     Impor Rekap Absen (.xlsx)
                                 </button>
@@ -444,9 +812,13 @@ export default function HrdIndex({
                         )}
                     </div>
 
-                    {toast && (
-                        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
-                            {toast}
+                    {Object.keys(errors).length > 0 && (
+                        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 space-y-0.5">
+                            {Object.entries(errors).map(([k, v]) => (
+                                <p key={k}>
+                                    <span className="font-mono font-semibold">{k}</span>: {v}
+                                </p>
+                            ))}
                         </div>
                     )}
 
@@ -731,13 +1103,16 @@ export default function HrdIndex({
                                             <th className="px-4 py-3 text-center">Telat / Efektif</th>
                                             <th className="px-4 py-3">Status</th>
                                             <th className="px-4 py-3">Sumber</th>
+                                            {canManage && (
+                                                <th className="px-4 py-3 text-right">Aksi</th>
+                                            )}
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
                                         {attendance.rows.length === 0 ? (
                                             <tr>
                                                 <td
-                                                    colSpan={7}
+                                                    colSpan={canManage ? 8 : 7}
                                                     className="px-4 py-8 text-center text-slate-500"
                                                 >
                                                     Belum ada log absensi pada periode ini.
@@ -779,6 +1154,27 @@ export default function HrdIndex({
                                                         {row.source}
                                                         {row.is_locked ? ' [LOCK]' : ''}
                                                     </td>
+                                                    {canManage && (
+                                                        <td className="px-4 py-2.5 text-right">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    setDeleteTarget({
+                                                                        url: `/hrd/attendance/${row.id}/delete`,
+                                                                        title: 'Hapus Log Absensi',
+                                                                        description: `Hapus absensi ${row.full_name} (${row.employee_code}) tanggal ${row.attendance_date} (${row.status_label})?`,
+                                                                    })
+                                                                }
+                                                                className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50/70 px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                                                            >
+                                                                <Trash2
+                                                                    className="h-3 w-3"
+                                                                    aria-hidden="true"
+                                                                />
+                                                                Hapus
+                                                            </button>
+                                                        </td>
+                                                    )}
                                                 </tr>
                                             ))
                                         )}
@@ -800,13 +1196,14 @@ export default function HrdIndex({
                                             <th className="px-4 py-3 text-center">Hari</th>
                                             <th className="px-4 py-3">Status</th>
                                             <th className="px-4 py-3">Keterangan</th>
+                                            <th className="px-4 py-3 text-right">Aksi</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
                                         {leaves.rows.length === 0 ? (
                                             <tr>
                                                 <td
-                                                    colSpan={7}
+                                                    colSpan={8}
                                                     className="px-4 py-8 text-center text-slate-500"
                                                 >
                                                     Belum ada data cuti atau sakit resmi.
@@ -845,6 +1242,53 @@ export default function HrdIndex({
                                                     <td className="px-4 py-2.5 text-slate-600 max-w-xs truncate">
                                                         {row.reason}
                                                     </td>
+                                                    <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                                                        {row.has_document && (
+                                                            <a
+                                                                href={`/hrd/leaves/${row.id}/document`}
+                                                                className="text-[#1E4D8C] hover:underline font-medium"
+                                                            >
+                                                                Lampiran
+                                                            </a>
+                                                        )}
+                                                        {canManage && row.approval_status === 'pending' && (
+                                                            <>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => decideLeave(row.id, 'approved')}
+                                                                    className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                                                                >
+                                                                    Setujui
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => decideLeave(row.id, 'rejected')}
+                                                                    className="rounded border border-red-300 bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                                                                >
+                                                                    Tolak
+                                                                </button>
+                                                            </>
+                                                        )}
+                                                        {canManage && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    setDeleteTarget({
+                                                                        url: `/hrd/leaves/${row.id}/delete`,
+                                                                        title: 'Hapus Data Izin/Cuti/Sakit',
+                                                                        description: `Hapus data ${row.leave_type_label} milik ${row.full_name} (${row.start_date} s/d ${row.end_date})?`,
+                                                                    })
+                                                                }
+                                                                className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50/70 px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                                                            >
+                                                                <Trash2
+                                                                    className="h-3 w-3"
+                                                                    aria-hidden="true"
+                                                                />
+                                                                Hapus
+                                                            </button>
+                                                        )}
+                                                    </td>
                                                 </tr>
                                             ))
                                         )}
@@ -864,13 +1308,14 @@ export default function HrdIndex({
                                             <th className="px-4 py-3">Masa Berlaku</th>
                                             <th className="px-4 py-3">Kategori</th>
                                             <th className="px-4 py-3">Status</th>
+                                            <th className="px-4 py-3 text-right">Aksi</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
                                         {disciplinary.rows.length === 0 ? (
                                             <tr>
                                                 <td
-                                                    colSpan={5}
+                                                    colSpan={6}
                                                     className="px-4 py-8 text-center text-slate-500"
                                                 >
                                                     Tidak ada catatan surat peringatan (SP).
@@ -887,6 +1332,11 @@ export default function HrdIndex({
                                                             {row.employee_code} ·{' '}
                                                             {row.department_name}
                                                         </p>
+                                                        {row.emp_sp_summary && (
+                                                            <p className="mt-0.5 text-[10px] font-semibold text-amber-800">
+                                                                Total SP semasa kerja: {row.emp_sp_summary}
+                                                            </p>
+                                                        )}
                                                     </td>
                                                     <td className="px-4 py-2.5">
                                                         <p className="font-semibold text-slate-900">
@@ -910,6 +1360,47 @@ export default function HrdIndex({
                                                             {row.status}
                                                         </span>
                                                     </td>
+                                                    <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                                                        {row.has_document && (
+                                                            <a
+                                                                href={`/hrd/disciplinary/${row.id}/document`}
+                                                                className="text-[#1E4D8C] hover:underline font-medium"
+                                                            >
+                                                                Scan SP
+                                                            </a>
+                                                        )}
+                                                        {canManage && row.status === 'active' && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setRevokeTarget(row);
+                                                                    setRevokeReason('');
+                                                                }}
+                                                                className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 cursor-pointer"
+                                                            >
+                                                                Cabut SP
+                                                            </button>
+                                                        )}
+                                                        {canManage && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    setDeleteTarget({
+                                                                        url: `/hrd/disciplinary/${row.id}/delete`,
+                                                                        title: 'Hapus Surat Peringatan (SP)',
+                                                                        description: `Hapus ${row.letter_type_label} (${row.letter_number}) milik ${row.full_name}?`,
+                                                                    })
+                                                                }
+                                                                className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50/70 px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                                                            >
+                                                                <Trash2
+                                                                    className="h-3 w-3"
+                                                                    aria-hidden="true"
+                                                                />
+                                                                Hapus
+                                                            </button>
+                                                        )}
+                                                    </td>
                                                 </tr>
                                             ))
                                         )}
@@ -918,25 +1409,30 @@ export default function HrdIndex({
                             </div>
                         )}
 
-                        {/* Tab 5: Training */}
+                        {/* Tab 5: Training (3-Tier Weighted, Lifetime Validity) */}
                         {filters.tab === 'training' && training && (
-                            <div className="overflow-x-auto">
+                            <div className="space-y-2">
+                                <div className="border-b border-[#D8E5F8] bg-[#EEF4FC]/70 px-4 py-2 text-[11px] text-[#1E4D8C]">
+                                    <strong>Berlaku Selamanya:</strong> Sertifikat &amp; riwayat pelatihan yang sudah diikuti tetap tercatat dan terus dihitung pada bulan-bulan berikutnya sepanjang masa kerja.
+                                </div>
+                                <div className="overflow-x-auto">
                                 <table className="w-full text-left text-xs">
                                     <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
                                         <tr>
                                             <th className="px-4 py-3">Karyawan</th>
                                             <th className="px-4 py-3">Pelatihan</th>
+                                            <th className="px-4 py-3">Tingkat (Nilai)</th>
                                             <th className="px-4 py-3">Jadwal</th>
-                                            <th className="px-4 py-3 text-center">Wajib</th>
                                             <th className="px-4 py-3">Status</th>
-                                            <th className="px-4 py-3 text-right">Nilai</th>
+                                            <th className="px-4 py-3 text-right">Post-Test</th>
+                                            <th className="px-4 py-3 text-right">Aksi</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
                                         {training.rows.length === 0 ? (
                                             <tr>
                                                 <td
-                                                    colSpan={6}
+                                                    colSpan={7}
                                                     className="px-4 py-8 text-center text-slate-500"
                                                 >
                                                     Belum ada catatan pelatihan.
@@ -959,30 +1455,70 @@ export default function HrdIndex({
                                                             {row.training_name}
                                                         </p>
                                                         <p className="text-[11px] font-mono text-slate-500">
-                                                            {row.training_code} · {row.category}
+                                                            {row.training_code} ·{' '}
+                                                            {row.category_label ?? row.category}
                                                         </p>
+                                                    </td>
+                                                    <td className="px-4 py-2.5">
+                                                        <span
+                                                            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${tierBadgeClass(row.training_tier)}`}
+                                                        >
+                                                            {row.training_tier_label ??
+                                                                row.training_tier}
+                                                        </span>
                                                     </td>
                                                     <td className="px-4 py-2.5 font-mono text-slate-600">
                                                         {row.scheduled_date}
-                                                    </td>
-                                                    <td className="px-4 py-2.5 text-center">
-                                                        {row.is_mandatory ? 'Ya' : 'Tidak'}
                                                     </td>
                                                     <td className="px-4 py-2.5">
                                                         <span
                                                             className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${statusBadgeClass(row.completion_status)}`}
                                                         >
-                                                            {row.completion_status}
+                                                            {row.completion_status_label ??
+                                                                row.completion_status}
                                                         </span>
                                                     </td>
-                                                    <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                                                    <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold">
                                                         {row.score ?? '—'}
+                                                    </td>
+                                                    <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-1.5">
+                                                        {canManage && (
+                                                            <>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        openEditTrainingModal(row)
+                                                                    }
+                                                                    className="rounded border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                                                >
+                                                                    Edit
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        setDeleteTarget({
+                                                                            url: `/hrd/trainings/${row.id}/delete`,
+                                                                            title: 'Hapus Pelatihan / Sertifikasi',
+                                                                            description: `Hapus data pelatihan "${row.training_name}" (${row.training_code}) milik ${row.full_name}?`,
+                                                                        })
+                                                                    }
+                                                                    className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50/70 px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                                                                >
+                                                                    <Trash2
+                                                                        className="h-3 w-3"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                    Hapus
+                                                                </button>
+                                                            </>
+                                                        )}
                                                     </td>
                                                 </tr>
                                             ))
                                         )}
                                     </tbody>
                                 </table>
+                                </div>
                             </div>
                         )}
 
@@ -1023,228 +1559,210 @@ export default function HrdIndex({
             </div>
 
             {/* 7-Indicator Breakdown Modal */}
-            {detail && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <div className="bg-white rounded-xl border border-slate-200 max-w-3xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
-                        <div className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
+            <Modal
+                open={detail !== null}
+                onClose={() => visitHrd({ page: filters.page, detail: null })}
+                size="xl"
+                title={detail ? `Rincian 7 Indikator HRD — ${detail.employee.full_name}` : ''}
+                subtitle={
+                    detail ? (
+                        <span className="font-mono">
+                            {detail.employee.employee_code} · {detail.employee.department_name}
+                            {detail.employee.position_name
+                                ? ` · ${detail.employee.position_name}`
+                                : ''}
+                            {detail.evaluation.profile_code
+                                ? ` · Profil ${detail.evaluation.profile_code}`
+                                : ''}
+                        </span>
+                    ) : undefined
+                }
+                footer={
+                    <button
+                        type="button"
+                        onClick={() => visitHrd({ page: filters.page, detail: null })}
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                        Tutup
+                    </button>
+                }
+            >
+                {detail && (
+                    <div className="space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50 border border-slate-200 p-4">
                             <div>
-                                <h2 className="text-base font-semibold text-slate-900">
-                                    Rincian 7 Indikator HRD — {detail.employee.full_name}
-                                </h2>
-                                <p className="text-xs text-slate-500 font-mono mt-0.5">
-                                    {detail.employee.employee_code} ·{' '}
-                                    {detail.employee.department_name}
-                                    {detail.employee.position_name
-                                        ? ` · ${detail.employee.position_name}`
-                                        : ''}
-                                    {detail.evaluation.profile_code
-                                        ? ` · Profil ${detail.evaluation.profile_code}`
-                                        : ''}
+                                <p className="text-[11px] uppercase tracking-wider text-slate-500">
+                                    Status Penilaian ({filters.periodLabel})
                                 </p>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={() => visitHrd({ page: filters.page, detail: null })}
-                                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
-                            >
-                                Tutup
-                            </button>
-                        </div>
-
-                        <div className="p-5 space-y-4">
-                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50 border border-slate-200 p-4">
-                                <div>
-                                    <p className="text-[11px] uppercase tracking-wider text-slate-500">
-                                        Status Penilaian ({filters.periodLabel})
+                                <p className="text-sm font-semibold text-slate-900 mt-0.5">
+                                    {detail.evaluation.status}
+                                </p>
+                                {detail.evaluation.metrics.alpha_score_cap_applied && (
+                                    <p className="text-xs text-red-700 mt-1">
+                                        Alpha Cap aktif ({detail.evaluation.metrics.unexcused_absent_days}x Alpha): skor awal{' '}
+                                        <span className="font-mono">
+                                            {detail.evaluation.metrics.uncapped_total_score}
+                                        </span>{' '}
+                                        dibatasi maksimal{' '}
+                                        <span className="font-mono font-semibold">
+                                            {detail.evaluation.metrics.alpha_score_cap}
+                                        </span>
+                                        .
                                     </p>
-                                    <p className="text-sm font-semibold text-slate-900 mt-0.5">
-                                        {detail.evaluation.status}
-                                    </p>
-                                    {detail.evaluation.metrics.alpha_score_cap_applied && (
-                                        <p className="text-xs text-red-700 mt-1">
-                                            Alpha Cap aktif ({detail.evaluation.metrics.unexcused_absent_days}x Alpha): skor awal{' '}
-                                            <span className="font-mono">
-                                                {detail.evaluation.metrics.uncapped_total_score}
-                                            </span>{' '}
-                                            dibatasi maksimal{' '}
-                                            <span className="font-mono font-semibold">
-                                                {detail.evaluation.metrics.alpha_score_cap}
-                                            </span>
-                                            .
-                                        </p>
-                                    )}
-                                </div>
-                                <div className="text-right">
-                                    <p className="text-[11px] uppercase tracking-wider text-slate-500">
-                                        Skor Total HRD
-                                    </p>
-                                    <p className="text-3xl font-bold font-mono tabular-nums text-indigo-700">
-                                        {detail.evaluation.total_score ?? 'PENDING'}
-                                    </p>
-                                </div>
-                            </div>
-
-                            {detail.evaluation.missing_reasons.length > 0 && (
-                                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
-                                    {detail.evaluation.missing_reasons.map((reason) => (
-                                        <p key={reason}>• {reason}</p>
-                                    ))}
-                                </div>
-                            )}
-
-                            <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                                <table className="w-full text-left text-xs">
-                                    <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                                        <tr>
-                                            <th className="px-3 py-2">Indikator</th>
-                                            <th className="px-3 py-2 text-right">Bobot</th>
-                                            <th className="px-3 py-2 text-right">Skor</th>
-                                            <th className="px-3 py-2 text-right">Kontribusi</th>
-                                            <th className="px-3 py-2">Rincian Operasional</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-100">
-                                        {detail.evaluation.indicators.map((ind) => (
-                                            <tr key={ind.code}>
-                                                <td className="px-3 py-2.5">
-                                                    <p className="font-semibold text-slate-900">
-                                                        {ind.name}
-                                                    </p>
-                                                    <p className="text-[10px] font-mono text-slate-500">
-                                                        {ind.code}
-                                                    </p>
-                                                </td>
-                                                <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-600">
-                                                    {ind.weight_pct}%
-                                                </td>
-                                                <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900">
-                                                    {ind.score ?? '—'}
-                                                </td>
-                                                <td className="px-3 py-2.5 text-right font-mono tabular-nums text-indigo-700">
-                                                    {ind.weighted_score ?? '—'}
-                                                </td>
-                                                <td className="px-3 py-2.5 text-slate-600">
-                                                    {ind.detail}
-                                                </td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* Fingerprint CSV Import Modal */}
-            {showFpModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full shadow-xl">
-                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-                            <h2 className="text-sm font-semibold text-slate-900">
-                                Impor Log Mesin Fingerprint (.csv)
-                            </h2>
-                            <button
-                                type="button"
-                                onClick={() => setShowFpModal(false)}
-                                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 cursor-pointer"
-                            >
-                                Tutup
-                            </button>
-                        </div>
-
-                        <form onSubmit={submitFingerprint} className="p-5 space-y-4">
-                            <p className="text-xs text-slate-600">
-                                Mendukung export mentah 3 kolom tanpa header (
-                                <code className="font-mono">YYYY-MM-DD HH:MM:SS,MASUK|PULANG,PIN</code>
-                                ), dedup 10 menit, shift Jumat 90m, lembur pagi/libur, dan 3 shift
-                                Security.
-                            </p>
-
-                            <div>
-                                <input
-                                    type="file"
-                                    accept=".csv,.txt"
-                                    onChange={(e) => setFpFile(e.target.files?.[0] ?? null)}
-                                    className="block w-full text-xs text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-slate-700 hover:file:bg-slate-200"
-                                />
-                                {errors.csv_file && (
-                                    <p className="mt-1.5 text-xs text-red-600">{errors.csv_file}</p>
                                 )}
                             </div>
-
-                            {fingerprintReport && (
-                                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs space-y-1">
-                                    <p className="font-semibold text-emerald-900">
-                                        Hasil Impor Terakhir ({fingerprintReport.date_from} s/d{' '}
-                                        {fingerprintReport.date_to})
-                                    </p>
-                                    <p className="text-emerald-800 font-mono">
-                                        Karyawan: {fingerprintReport.matched_employees} (Security:{' '}
-                                        {fingerprintReport.security_employees}) · Disimpan:{' '}
-                                        {fingerprintReport.imported}
-                                    </p>
-                                    <p className="text-emerald-800 font-mono">
-                                        Hadir: {fingerprintReport.present_days} · Telat:{' '}
-                                        {fingerprintReport.late_days} · Alpha:{' '}
-                                        {fingerprintReport.absent_days} · Lembur Pagi/Libur:{' '}
-                                        {fingerprintReport.morning_overtime_days}/
-                                        {fingerprintReport.holiday_overtime_days}
-                                    </p>
-                                    {fingerprintReport.unmatched_pins.length > 0 && (
-                                        <p className="text-amber-800">
-                                            PIN tak cocok ({fingerprintReport.unmatched_pins.length}):{' '}
-                                            {fingerprintReport.unmatched_pins.slice(0, 8).join(', ')}
-                                        </p>
-                                    )}
-                                </div>
-                            )}
-
-                            <div className="flex justify-end gap-2 pt-2">
-                                <button
-                                    type="button"
-                                    onClick={() => setShowFpModal(false)}
-                                    className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                                >
-                                    Batal
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={!fpFile || fpBusy}
-                                    className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-                                >
-                                    {fpBusy ? 'Memproses...' : 'Jalankan Impor CSV'}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
-            )}
-
-            {/* Daily Absence Excel (.xlsx) Dry-Run Reconciliation Modal */}
-            {showExcelModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <div className="bg-white rounded-xl border border-slate-200 max-w-3xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
-                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-                            <div>
-                                <h2 className="text-sm font-semibold text-slate-900">
-                                    Impor &amp; Rekonsiliasi Rekap Absen Harian (.xlsx)
-                                </h2>
-                                <p className="text-[11px] text-slate-500">
-                                    Dry-Run terlebih dahulu untuk meninjau reklasifikasi SAKIT Nx &amp;
-                                    konflik fingerprint (Rule A1).
+                            <div className="text-right">
+                                <p className="text-[11px] uppercase tracking-wider text-slate-500">
+                                    Skor Total HRD
+                                </p>
+                                <p className="text-3xl font-bold font-mono tabular-nums text-[#1E4D8C]">
+                                    {detail.evaluation.total_score ?? 'PENDING'}
                                 </p>
                             </div>
-                            <button
-                                type="button"
-                                onClick={() => setShowExcelModal(false)}
-                                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 cursor-pointer"
-                            >
-                                Tutup
-                            </button>
                         </div>
 
-                        <div className="p-5 space-y-4">
+                        {detail.evaluation.missing_reasons.length > 0 && (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+                                {detail.evaluation.missing_reasons.map((reason) => (
+                                    <p key={reason}>• {reason}</p>
+                                ))}
+                            </div>
+                        )}
+
+                        <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                            <table className="w-full text-left text-xs">
+                                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                    <tr>
+                                        <th className="px-3 py-2">Indikator</th>
+                                        <th className="px-3 py-2 text-right">Bobot</th>
+                                        <th className="px-3 py-2 text-right">Skor</th>
+                                        <th className="px-3 py-2 text-right">Kontribusi</th>
+                                        <th className="px-3 py-2">Rincian Operasional</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                    {detail.evaluation.indicators.map((ind) => (
+                                        <tr key={ind.code}>
+                                            <td className="px-3 py-2.5">
+                                                <p className="font-semibold text-slate-900">
+                                                    {ind.name}
+                                                </p>
+                                                <p className="text-[10px] font-mono text-slate-500">
+                                                    {ind.code}
+                                                </p>
+                                            </td>
+                                            <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-600">
+                                                {ind.weight_pct}%
+                                            </td>
+                                            <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900">
+                                                {ind.score ?? '—'}
+                                            </td>
+                                            <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#1E4D8C]">
+                                                {ind.weighted_score ?? '—'}
+                                            </td>
+                                            <td className="px-3 py-2.5 text-slate-600">
+                                                {ind.detail}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                )}
+            </Modal>
+
+            {/* Fingerprint CSV Import Modal */}
+            <Modal
+                open={showFpModal}
+                onClose={() => setShowFpModal(false)}
+                preventClose={fpBusy}
+                size="md"
+                title="Impor Log Mesin Fingerprint (.csv)"
+                subtitle="Mendukung export mentah 3 kolom tanpa header (YYYY-MM-DD HH:MM:SS,MASUK|PULANG,PIN)."
+            >
+                <form onSubmit={submitFingerprint} className="space-y-4">
+                    <div className="space-y-1.5 text-xs text-slate-600">
+                        <p>
+                            Otomatis menjalankan dedup 10 menit, shift Jumat 90m, lembur pagi/libur,
+                            dan 3 shift Security.
+                        </p>
+                        <a
+                            href="/hrd/fingerprint-template"
+                            className="inline-block font-semibold text-[#1E4D8C] hover:underline"
+                        >
+                            Unduh Template CSV Terstruktur
+                        </a>
+                    </div>
+
+                    <div>
+                        <input
+                            type="file"
+                            accept=".csv,.txt"
+                            onChange={(e) => setFpFile(e.target.files?.[0] ?? null)}
+                            className="block w-full text-xs text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-[#EEF4FC] file:px-3 file:py-2 file:text-xs file:font-semibold file:text-[#1E4D8C] hover:file:bg-[#DCEAF9]"
+                        />
+                        {errors.csv_file && (
+                            <p className="mt-1.5 text-xs text-red-600">{errors.csv_file}</p>
+                        )}
+                    </div>
+
+                    {fingerprintReport && (
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs space-y-1">
+                            <p className="font-semibold text-emerald-900">
+                                Hasil Impor Terakhir ({fingerprintReport.date_from} s/d{' '}
+                                {fingerprintReport.date_to})
+                            </p>
+                            <p className="text-emerald-800 font-mono">
+                                Karyawan: {fingerprintReport.matched_employees} (Security:{' '}
+                                {fingerprintReport.security_employees}) · Disimpan:{' '}
+                                {fingerprintReport.imported}
+                            </p>
+                            <p className="text-emerald-800 font-mono">
+                                Hadir: {fingerprintReport.present_days} · Telat:{' '}
+                                {fingerprintReport.late_days} · Alpha:{' '}
+                                {fingerprintReport.absent_days} · Lembur Pagi/Libur:{' '}
+                                {fingerprintReport.morning_overtime_days}/
+                                {fingerprintReport.holiday_overtime_days}
+                            </p>
+                            {fingerprintReport.unmatched_pins.length > 0 && (
+                                <p className="text-amber-800">
+                                    PIN tak cocok ({fingerprintReport.unmatched_pins.length}):{' '}
+                                    {fingerprintReport.unmatched_pins.slice(0, 8).join(', ')}
+                                </p>
+                            )}
+                        </div>
+                    )}
+
+                    <div className="epms-modal-footer">
+                        <button
+                            type="button"
+                            onClick={() => setShowFpModal(false)}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                            Batal
+                        </button>
+                        <button
+                            type="submit"
+                            disabled={!fpFile || fpBusy}
+                            className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
+                        >
+                            {fpBusy ? 'Memproses...' : 'Jalankan Impor CSV'}
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+
+            {/* Daily Absence Excel (.xlsx) Dry-Run Reconciliation Modal */}
+            <Modal
+                open={showExcelModal}
+                onClose={() => setShowExcelModal(false)}
+                preventClose={excelBusy}
+                size="xl"
+                title="Impor & Rekonsiliasi Rekap Absen Harian (.xlsx)"
+                subtitle="Dry-Run terlebih dahulu untuk meninjau reklasifikasi SAKIT Nx & konflik fingerprint (Rule A1)."
+            >
+                <div className="space-y-4">
                             <form onSubmit={submitAbsencePreview} className="space-y-3">
                                 <input
                                     type="file"
@@ -1442,10 +1960,746 @@ export default function HrdIndex({
                                     </div>
                                 );
                             })()}
+                </div>
+            </Modal>
+
+            {/* MODAL 1: Generate Monthly Schedules */}
+            <Modal
+                open={showScheduleModal}
+                onClose={() => setShowScheduleModal(false)}
+                size="sm"
+                title={`Generate Jadwal Kerja (${filters.month})`}
+                subtitle="Otomatis membuat jadwal hari kerja (termasuk istirahat Jumat 90 menit = 480 mnt efektif)."
+            >
+                <form onSubmit={submitGenerateSchedules} className="space-y-3.5">
+                    <div className="grid grid-cols-2 gap-3">
+                        <div>
+                            <label className="block font-medium mb-1">Kode Shift *</label>
+                            <input
+                                type="text"
+                                required
+                                value={schedForm.shift_code}
+                                onChange={(e) =>
+                                    setSchedForm({ ...schedForm, shift_code: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono uppercase"
+                            />
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">Istirahat (Menit) *</label>
+                            <input
+                                type="number"
+                                required
+                                min={0}
+                                max={180}
+                                value={schedForm.break_minutes}
+                                onChange={(e) =>
+                                    setSchedForm({ ...schedForm, break_minutes: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
+                            />
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">Jam Masuk *</label>
+                            <input
+                                type="time"
+                                required
+                                value={schedForm.scheduled_start}
+                                onChange={(e) =>
+                                    setSchedForm({ ...schedForm, scheduled_start: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">Jam Pulang *</label>
+                            <input
+                                type="time"
+                                required
+                                value={schedForm.scheduled_end}
+                                onChange={(e) =>
+                                    setSchedForm({ ...schedForm, scheduled_end: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
                         </div>
                     </div>
-                </div>
-            )}
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                            type="checkbox"
+                            checked={schedForm.include_saturday}
+                            onChange={(e) =>
+                                setSchedForm({ ...schedForm, include_saturday: e.target.checked })
+                            }
+                            className="rounded border-slate-300"
+                        />
+                        <span>Sertakan hari Sabtu sebagai hari kerja (6 hari/minggu)</span>
+                    </label>
+                    <div className="epms-modal-footer">
+                        <button
+                            type="button"
+                            onClick={() => setShowScheduleModal(false)}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                            Batal
+                        </button>
+                        <button
+                            type="submit"
+                            className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
+                        >
+                            Generate Jadwal
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+
+            {/* MODAL 2: Record Single Attendance */}
+            <Modal
+                open={showAttendanceModal}
+                onClose={() => setShowAttendanceModal(false)}
+                size="md"
+                title="Catat / Verifikasi Absensi Harian"
+                subtitle="Rekonsiliasi otomatis jam masuk/pulang terhadap jadwal shift karyawan."
+            >
+                <form onSubmit={submitAttendance} className="space-y-3.5">
+                    <div>
+                        <label className="block font-medium mb-1">Karyawan *</label>
+                        <EmployeePicker
+                            value={attEmpId}
+                            selectedLabel={attEmpLabel}
+                            onChange={(id, lbl) => {
+                                setAttEmpId(id);
+                                setAttEmpLabel(lbl);
+                            }}
+                        />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label className="block font-medium mb-1">Tanggal *</label>
+                            <input
+                                type="date"
+                                required
+                                value={attForm.attendance_date}
+                                onChange={(e) =>
+                                    setAttForm({ ...attForm, attendance_date: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">
+                                Status (Kosong = Auto dari Jam)
+                            </label>
+                            <select
+                                value={attForm.status}
+                                onChange={(e) => setAttForm({ ...attForm, status: e.target.value })}
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                            >
+                                <option value="">Otomatis (Rekonsiliasi Jam)</option>
+                                {ATTENDANCE_STATUS_OPTIONS.filter((o) => o.value !== '').map(
+                                    (opt) => (
+                                        <option key={opt.value} value={opt.value}>
+                                            {opt.label}
+                                        </option>
+                                    ),
+                                )}
+                            </select>
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">Jam Masuk (Clock-In)</label>
+                            <input
+                                type="time"
+                                value={attForm.clock_in}
+                                onChange={(e) =>
+                                    setAttForm({ ...attForm, clock_in: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">Jam Pulang (Clock-Out)</label>
+                            <input
+                                type="time"
+                                value={attForm.clock_out}
+                                onChange={(e) =>
+                                    setAttForm({ ...attForm, clock_out: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                    </div>
+                    <div>
+                        <label className="block font-medium mb-1">Catatan Verifikasi</label>
+                        <input
+                            type="text"
+                            value={attForm.notes}
+                            onChange={(e) => setAttForm({ ...attForm, notes: e.target.value })}
+                            placeholder="Opsional..."
+                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                        />
+                    </div>
+                    <div className="epms-modal-footer">
+                        <button
+                            type="button"
+                            onClick={() => setShowAttendanceModal(false)}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                            Batal
+                        </button>
+                        <button
+                            type="submit"
+                            className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
+                        >
+                            Simpan Absensi
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+
+            {/* MODAL 3: Leave Record */}
+            <Modal
+                open={showLeaveModal}
+                onClose={() => setShowLeaveModal(false)}
+                size="md"
+                title="Catat Cuti / Sakit Resmi"
+                subtitle="Cuti dan sakit dengan keterangan sah tidak mengurangi skor kehadiran karyawan."
+            >
+                <form onSubmit={submitLeave} className="space-y-3.5">
+                    <div>
+                        <label className="block font-medium mb-1">Karyawan *</label>
+                        <EmployeePicker
+                            value={leaveEmpId}
+                            selectedLabel={leaveEmpLabel}
+                            onChange={(id, lbl) => {
+                                setLeaveEmpId(id);
+                                setLeaveEmpLabel(lbl);
+                            }}
+                        />
+                    </div>
+                    <div>
+                        <label className="block font-medium mb-1">Jenis Cuti / Izin *</label>
+                        <select
+                            value={leaveForm.leave_type}
+                            onChange={(e) =>
+                                setLeaveForm({ ...leaveForm, leave_type: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                        >
+                            {LEAVE_TYPE_OPTIONS.map((lt) => (
+                                <option key={lt.value} value={lt.value}>
+                                    {lt.label}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                        <div>
+                            <label className="block font-medium mb-1">Mulai *</label>
+                            <input
+                                type="date"
+                                required
+                                value={leaveForm.start_date}
+                                onChange={(e) =>
+                                    setLeaveForm({ ...leaveForm, start_date: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">Selesai *</label>
+                            <input
+                                type="date"
+                                required
+                                value={leaveForm.end_date}
+                                onChange={(e) =>
+                                    setLeaveForm({ ...leaveForm, end_date: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                    </div>
+                    <div>
+                        <label className="block font-medium mb-1">
+                            Keterangan / Alasan (min 5 karakter) *
+                        </label>
+                        <textarea
+                            rows={2}
+                            required
+                            minLength={5}
+                            value={leaveForm.reason}
+                            onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}
+                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                        />
+                    </div>
+                    <div>
+                        <label className="block font-medium mb-1">
+                            Lampiran Surat Dokter / Izin (PDF/JPG/PNG)
+                        </label>
+                        <input
+                            type="file"
+                            accept=".pdf,.jpg,.jpeg,.png"
+                            onChange={(e) => setLeaveDoc(e.target.files?.[0] ?? null)}
+                            className="w-full text-xs text-slate-600 file:mr-2.5 file:rounded-md file:border-0 file:bg-[#EEF4FC] file:px-2.5 file:py-1.5 file:text-xs file:font-semibold file:text-[#1E4D8C] hover:file:bg-[#DCEAF9]"
+                        />
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                            type="checkbox"
+                            checked={leaveForm.auto_approve}
+                            onChange={(e) =>
+                                setLeaveForm({ ...leaveForm, auto_approve: e.target.checked })
+                            }
+                            className="rounded border-slate-300"
+                        />
+                        <span>Setujui langsung &amp; sinkronkan ke absensi (tanpa penalti)</span>
+                    </label>
+                    <div className="epms-modal-footer">
+                        <button
+                            type="button"
+                            onClick={() => setShowLeaveModal(false)}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                            Batal
+                        </button>
+                        <button
+                            type="submit"
+                            className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
+                        >
+                            Simpan Cuti
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+
+            {/* MODAL 4: Issue Official Disciplinary Letter (SP) */}
+            <Modal
+                open={showDiscModal}
+                onClose={() => setShowDiscModal(false)}
+                size="md"
+                tone="danger"
+                title="Terbitkan Catatan Disiplin / SP Resmi"
+                subtitle="Hanya surat dengan nomor resmi terverifikasi yang memotong indikator Disiplin & Peraturan."
+            >
+                <form onSubmit={submitDisciplinary} className="space-y-3.5">
+                    <div>
+                        <label className="block font-medium mb-1">Karyawan *</label>
+                        <EmployeePicker
+                            value={discEmpId}
+                            selectedLabel={discEmpLabel}
+                            onChange={(id, lbl) => {
+                                setDiscEmpId(id);
+                                setDiscEmpLabel(lbl);
+                            }}
+                        />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label className="block font-medium mb-1">Jenis Surat *</label>
+                            <select
+                                value={discForm.letter_type}
+                                onChange={(e) =>
+                                    setDiscForm({ ...discForm, letter_type: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                            >
+                                {LETTER_TYPE_OPTIONS.map((lt) => (
+                                    <option key={lt.value} value={lt.value}>
+                                        {lt.label}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">Nomor Surat Resmi *</label>
+                            <input
+                                type="text"
+                                required
+                                placeholder="SP1/HRD/2026/12/001"
+                                value={discForm.letter_number}
+                                onChange={(e) =>
+                                    setDiscForm({ ...discForm, letter_number: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono uppercase"
+                            />
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">Tanggal Terbit *</label>
+                            <input
+                                type="date"
+                                required
+                                value={discForm.issued_date}
+                                onChange={(e) =>
+                                    setDiscForm({ ...discForm, issued_date: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">Berlaku Sampai</label>
+                            <input
+                                type="date"
+                                value={discForm.valid_until}
+                                onChange={(e) =>
+                                    setDiscForm({ ...discForm, valid_until: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                    </div>
+                    <div>
+                        <label className="block font-medium mb-1">Kategori Pelanggaran *</label>
+                        <input
+                            type="text"
+                            required
+                            placeholder="Contoh: Ketidakhadiran Tanpa Keterangan"
+                            value={discForm.violation_category}
+                            onChange={(e) =>
+                                setDiscForm({ ...discForm, violation_category: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                        />
+                    </div>
+                    <div>
+                        <label className="block font-medium mb-1">
+                            Uraian Pelanggaran (min 5 karakter) *
+                        </label>
+                        <textarea
+                            rows={2}
+                            required
+                            minLength={5}
+                            value={discForm.description}
+                            onChange={(e) =>
+                                setDiscForm({ ...discForm, description: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                        />
+                    </div>
+                    <div>
+                        <label className="block font-medium mb-1">
+                            Scan Dokumen Resmi SP (PDF/JPG/PNG)
+                        </label>
+                        <input
+                            type="file"
+                            accept=".pdf,.jpg,.jpeg,.png"
+                            onChange={(e) => setDiscDoc(e.target.files?.[0] ?? null)}
+                            className="w-full text-xs text-slate-600 file:mr-2.5 file:rounded-md file:border-0 file:bg-[#EEF4FC] file:px-2.5 file:py-1.5 file:text-xs file:font-semibold file:text-[#1E4D8C] hover:file:bg-[#DCEAF9]"
+                        />
+                    </div>
+                    <div className="epms-modal-footer">
+                        <button
+                            type="button"
+                            onClick={() => setShowDiscModal(false)}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                            Batal
+                        </button>
+                        <button
+                            type="submit"
+                            className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-700 cursor-pointer"
+                        >
+                            Terbitkan SP
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+
+            {/* MODAL 5: Revoke SP */}
+            <Modal
+                open={revokeTarget !== null}
+                onClose={() => setRevokeTarget(null)}
+                size="sm"
+                tone="warning"
+                title="Cabut Surat Peringatan (Revoke)"
+                subtitle={
+                    revokeTarget
+                        ? `${revokeTarget.letter_number} — ${revokeTarget.full_name}. Surat diubah menjadi Dicabut dengan jejak audit.`
+                        : undefined
+                }
+            >
+                {revokeTarget && (
+                    <form onSubmit={submitRevoke} className="space-y-3.5">
+                        <div>
+                            <label className="block font-medium mb-1">
+                                Alasan Resmi Pencabutan (min 5 karakter) *
+                            </label>
+                            <textarea
+                                rows={3}
+                                required
+                                minLength={5}
+                                value={revokeReason}
+                                onChange={(e) => setRevokeReason(e.target.value)}
+                                placeholder="Alasan pencabutan SP untuk jejak audit..."
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                        <div className="epms-modal-footer">
+                            <button
+                                type="button"
+                                onClick={() => setRevokeTarget(null)}
+                                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                                Batal
+                            </button>
+                            <button
+                                type="submit"
+                                className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
+                            >
+                                Konfirmasi Pencabutan
+                            </button>
+                        </div>
+                    </form>
+                )}
+            </Modal>
+
+            {/* MODAL 6: 3-Tier Training Record (Create / Edit) */}
+            <Modal
+                open={showTrainingModal}
+                onClose={() => setShowTrainingModal(false)}
+                size="lg"
+                title={
+                    editingTrainingId
+                        ? 'Perbarui Catatan Pelatihan Karyawan'
+                        : 'Catat Pelatihan Karyawan (3 Tingkat Nilai)'
+                }
+                subtitle="Sertifikasi / Post-Test (Nilai Tinggi) · Training / Drill Wajib (Nilai Sedang) · Training Rutin (Nilai Kecil)."
+            >
+                <form onSubmit={submitTraining} className="space-y-4">
+                    <div>
+                        <label className="block font-medium mb-1">Karyawan *</label>
+                        {editingTrainingId ? (
+                            <input
+                                type="text"
+                                readOnly
+                                value={trnEmpLabel ?? ''}
+                                className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-slate-700"
+                            />
+                        ) : (
+                            <EmployeePicker
+                                value={trnEmpId}
+                                selectedLabel={trnEmpLabel}
+                                onChange={(id, lbl) => {
+                                    setTrnEmpId(id);
+                                    setTrnEmpLabel(lbl);
+                                }}
+                            />
+                        )}
+                    </div>
+
+                    {/* 3-Tier Visual Selector */}
+                    <div className="space-y-1.5">
+                        <label className="block font-medium">
+                            Tingkat / Bobot Penilaian Pelatihan *
+                        </label>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            {TRAINING_TIER_OPTIONS.map((opt) => {
+                                const selected = trnForm.training_tier === opt.value;
+                                return (
+                                    <button
+                                        key={opt.value}
+                                        type="button"
+                                        onClick={() =>
+                                            setTrnForm({ ...trnForm, training_tier: opt.value })
+                                        }
+                                        className={`text-left rounded-lg border p-2.5 transition-colors cursor-pointer ${
+                                            selected
+                                                ? 'border-[#1E4D8C] bg-[#EEF4FC]/80 ring-1 ring-[#1E4D8C]'
+                                                : 'border-slate-200 bg-white hover:bg-slate-50'
+                                        }`}
+                                    >
+                                        <p className="text-xs font-semibold text-slate-900">
+                                            {opt.short}
+                                        </p>
+                                        <p className="mt-1 text-[11px] leading-snug text-slate-600">
+                                            {opt.desc}
+                                        </p>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                            <label className="block font-medium mb-1">Kode *</label>
+                            <input
+                                type="text"
+                                required
+                                placeholder="CERT-QC-01"
+                                value={trnForm.training_code}
+                                onChange={(e) =>
+                                    setTrnForm({ ...trnForm, training_code: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono uppercase"
+                            />
+                        </div>
+                        <div className="sm:col-span-2">
+                            <label className="block font-medium mb-1">Nama Pelatihan *</label>
+                            <input
+                                type="text"
+                                required
+                                placeholder="Contoh: Sertifikasi QC Endline / Drill Wajib APAR"
+                                value={trnForm.training_name}
+                                onChange={(e) =>
+                                    setTrnForm({ ...trnForm, training_name: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <div className="flex items-center justify-between mb-1">
+                                <label className="block font-medium">Kategori *</label>
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        setTrnForm({
+                                            ...trnForm,
+                                            category:
+                                                trnForm.category === '__custom__'
+                                                    ? categoryOptions[0]?.value ?? 'sop'
+                                                    : '__custom__',
+                                        })
+                                    }
+                                    className="text-[11px] font-semibold text-[#1E4D8C] hover:underline cursor-pointer"
+                                >
+                                    {trnForm.category === '__custom__'
+                                        ? '← Pilih dari Daftar'
+                                        : '+ Ketik Kategori Baru'}
+                                </button>
+                            </div>
+                            {trnForm.category === '__custom__' ? (
+                                <input
+                                    type="text"
+                                    required
+                                    maxLength={100}
+                                    placeholder="Ketik kategori baru (mis. Sertifikasi QC Endline)"
+                                    value={trnForm.custom_category}
+                                    onChange={(e) =>
+                                        setTrnForm({
+                                            ...trnForm,
+                                            custom_category: e.target.value,
+                                        })
+                                    }
+                                    className="w-full rounded-lg border border-[#1E4D8C] bg-[#EEF4FC]/40 px-3 py-1.5"
+                                />
+                            ) : (
+                                <select
+                                    value={trnForm.category}
+                                    onChange={(e) =>
+                                        setTrnForm({ ...trnForm, category: e.target.value })
+                                    }
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                                >
+                                    {categoryOptions.map((c) => (
+                                        <option key={c.value} value={c.value}>
+                                            {c.label}
+                                        </option>
+                                    ))}
+                                    <option value="__custom__">+ Ketik Kategori Baru...</option>
+                                </select>
+                            )}
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">Status Penyelesaian *</label>
+                            <select
+                                value={trnForm.completion_status}
+                                onChange={(e) =>
+                                    setTrnForm({ ...trnForm, completion_status: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                            >
+                                {TRAINING_STATUS_OPTIONS.map((st) => (
+                                    <option key={st.value} value={st.value}>
+                                        {st.label}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">Tanggal Jadwal *</label>
+                            <input
+                                type="date"
+                                required
+                                value={trnForm.scheduled_date}
+                                onChange={(e) =>
+                                    setTrnForm({ ...trnForm, scheduled_date: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">
+                                Tanggal Selesai (Opsional)
+                            </label>
+                            <input
+                                type="date"
+                                value={trnForm.completed_date}
+                                onChange={(e) =>
+                                    setTrnForm({ ...trnForm, completed_date: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label className="block font-medium mb-1">
+                                Nilai Post-Test / Ujian (0–100)
+                                {trnForm.training_tier === 'certification' && (
+                                    <span className="ml-1 text-[11px] font-normal text-[#1E4D8C]">
+                                        (Memengaruhi skor Sertifikasi)
+                                    </span>
+                                )}
+                            </label>
+                            <input
+                                type="number"
+                                step="0.01"
+                                min={0}
+                                max={100}
+                                placeholder={
+                                    trnForm.training_tier === 'certification'
+                                        ? 'Contoh: 92.50 (kosong = 100)'
+                                        : 'Opsional'
+                                }
+                                value={trnForm.score}
+                                onChange={(e) => setTrnForm({ ...trnForm, score: e.target.value })}
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
+                            />
+                        </div>
+                        <div>
+                            <label className="block font-medium mb-1">Catatan (Opsional)</label>
+                            <input
+                                type="text"
+                                value={trnForm.notes}
+                                onChange={(e) => setTrnForm({ ...trnForm, notes: e.target.value })}
+                                placeholder="Penyelenggara, nomor sertifikat, hasil evaluasi..."
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                    </div>
+
+                    <div className="epms-modal-footer">
+                        <button
+                            type="button"
+                            onClick={() => setShowTrainingModal(false)}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                            Batal
+                        </button>
+                        <button
+                            type="submit"
+                            className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
+                        >
+                            Simpan Pelatihan
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+
+            <ConfirmDeleteModal target={deleteTarget} onClose={() => setDeleteTarget(null)} />
         </>
     );
 }

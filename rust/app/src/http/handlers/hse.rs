@@ -370,3 +370,87 @@ pub async fn download_violation_evidence(
     )
     .await
 }
+
+pub async fn delete_inspection(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("hse.manage").await?;
+    let row = db::query!(
+        "SELECT employee_id, department_id, TO_CHAR(inspection_date, 'YYYY-MM-DD') AS d, attribution_scope
+         FROM safety_inspections WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let d_str: String = row.try_get("d")?;
+    if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+        crate::governance::assert_date_not_locked(dt, "inspection_date").await?;
+    }
+    let old_v = serde_json::json!({
+        "employee_id": row.try_get::<Option<i64>>("employee_id")?,
+        "department_id": row.try_get::<i64>("department_id")?,
+        "inspection_date": d_str,
+        "attribution_scope": row.try_get::<String>("attribution_scope")?,
+    });
+    db::query!("DELETE FROM safety_inspections WHERE id = {id}")
+        .delete()
+        .await?;
+    crate::audit::record(
+        Some(user.id),
+        "hse_inspection_deleted",
+        r"App\Modules\Hse\Models\SafetyInspection",
+        Some(id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan data inspeksi K3"),
+        None,
+        Some(&request),
+    )
+    .await?;
+    inertia::flash("toast", "Data inspeksi K3 berhasil dihapus.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_violation(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("hse.manage").await?;
+    let row = db::query!(
+        "SELECT employee_id, TO_CHAR(violation_date, 'YYYY-MM-DD') AS d, violation_type, severity
+         FROM safety_violations WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let d_str: String = row.try_get("d")?;
+    if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+        crate::governance::assert_date_not_locked(dt, "violation_date").await?;
+    }
+    let old_v = serde_json::json!({
+        "employee_id": row.try_get::<i64>("employee_id")?,
+        "violation_date": d_str,
+        "violation_type": row.try_get::<String>("violation_type")?,
+        "severity": row.try_get::<String>("severity")?,
+    });
+    db::query!("DELETE FROM safety_violations WHERE id = {id}")
+        .delete()
+        .await?;
+    crate::audit::record(
+        Some(user.id),
+        "hse_violation_deleted",
+        r"App\Modules\Hse\Models\SafetyViolation",
+        Some(id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan catatan pelanggaran K3"),
+        None,
+        Some(&request),
+    )
+    .await?;
+    inertia::flash("toast", "Catatan pelanggaran K3 berhasil dihapus.")?;
+    Ok(Redirect::back())
+}

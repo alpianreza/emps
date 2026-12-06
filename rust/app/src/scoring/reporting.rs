@@ -704,25 +704,20 @@ pub async fn export_employee_dossier_pdf(
     }
 
     if !skills_rows.is_empty() {
-        pdf.draw_section_banner("4. MATRIKS KOMPETENSI IE (L0–L4)");
+        pdf.draw_section_banner("4. MATRIKS KOMPETENSI IE (GRADE A–D)");
         let sk_table: Vec<Vec<String>> = skills_rows
             .iter()
             .map(|r| {
                 let lvl: i16 = r.try_get("current_level").unwrap_or(0);
                 let sc: String = r.try_get("sc_str").unwrap_or_else(|_| "0.00".into());
                 vec![
-                    r.try_get("code").unwrap_or_default(),
                     r.try_get("name").unwrap_or_default(),
-                    format!("L{lvl}"),
+                    crate::operations::ie::skill_grade_label(lvl).to_string(),
                     format_opt_e2(Some(&sc)).unwrap_or(sc),
                 ]
             })
             .collect();
-        pdf.draw_table(
-            &["Kode", "Kompetensi", "Level", "Skor"],
-            &[0.20, 0.48, 0.14, 0.18],
-            &sk_table,
-        );
+        pdf.draw_table(&["Kompetensi", "Grade", "Skor"], &[0.64, 0.16, 0.20], &sk_table);
     }
 
     if let Some(ref p) = period {
@@ -2018,10 +2013,14 @@ pub async fn export_ie_hse_five_s_xlsx(
                 let top_l = list[0].1;
                 let joined = list
                     .iter()
-                    .map(|(c, l)| format!("{c}:L{l}"))
+                    .map(|(c, l)| format!("{c}:{}", crate::operations::ie::skill_grade_label(*l)))
                     .collect::<Vec<_>>()
                     .join(", ");
-                (list.len(), format!("L{top_l}"), joined)
+                (
+                    list.len(),
+                    crate::operations::ie::skill_grade_label(top_l).to_string(),
+                    joined,
+                )
             }
             _ => (0, "—".into(), "Belum ada asesmen IE".into()),
         };
@@ -2053,7 +2052,7 @@ pub async fn export_ie_hse_five_s_xlsx(
     let meta = build_metadata(
         "RPT-09-IE-HSE-5R",
         &format!(
-            "Laporan Matriks Keahlian IE (L0–L4) & Kepatuhan K3 (HSE) / Audit 5R ({})",
+            "Laporan Matriks Keahlian IE (Grade A–D) & Kepatuhan K3 (HSE) / Audit 5R ({})",
             period.code
         ),
         "employee_skills, skill_assessments, safety_inspections, safety_violations, five_s_audits",
@@ -2080,8 +2079,8 @@ pub async fn export_ie_hse_five_s_xlsx(
         "Departemen",
         "Bagian",
         "Jml Skill",
-        "Level Tertinggi",
-        "Ringkasan Kompetensi (L0–L4)",
+        "Grade Tertinggi",
+        "Ringkasan Kompetensi (A–D)",
         "Inspeksi HSE Individu",
         "Patuh APD",
         "Pelanggaran K3 Terverifikasi",

@@ -806,7 +806,13 @@ fn process_regular_employee(
                 notes_parts.push("Hanya scan masuk (tanpa scan pulang)".to_string());
             }
 
-            let actual_work = compute_regular_worked_minutes(p.clock_in, p.clock_out, day_break_min);
+            let actual_work = if p.clock_out.is_some() {
+                compute_regular_worked_minutes(p.clock_in, p.clock_out, day_break_min)
+            } else {
+                // Employees (especially All-In) often clock IN without clocking OUT:
+                // credit 8-hour standard net working time minus lateness so WHC is never falsely 0m.
+                (REGULAR_NET_MINUTES - late_minutes).max(0)
+            };
             let status = if late_minutes > 0 {
                 AttendanceStatus::Late.as_str()
             } else {
@@ -1033,7 +1039,6 @@ fn process_security_employee(
 
         let mut late_minutes = 0i16;
         let mut early_leave_minutes = 0i16;
-        let mut actual_work = 0i16;
         let mut notes_parts = vec![format!("{} ({}–{})", shift.code, &shift.start[..5], &shift.end[..5])];
 
         if let Some(in_ts) = sess.clock_in {
@@ -1054,9 +1059,11 @@ fn process_security_employee(
             notes_parts.push("belum/tanpa scan pulang".to_string());
         }
 
-        if let (Some(in_ts), Some(out_ts)) = (sess.clock_in, sess.clock_out) {
-            actual_work = (out_ts - in_ts).num_minutes().clamp(0, i16::MAX as i64) as i16;
-        }
+        let actual_work = if let (Some(in_ts), Some(out_ts)) = (sess.clock_in, sess.clock_out) {
+            (out_ts - in_ts).num_minutes().clamp(0, i16::MAX as i64) as i16
+        } else {
+            (REGULAR_NET_MINUTES - late_minutes - early_leave_minutes).max(0)
+        };
 
         let status = if late_minutes > 0 {
             AttendanceStatus::Late.as_str()

@@ -1,6 +1,7 @@
 import { Head, router, usePage } from '@inertiajs/react';
 import { FormEvent, useState } from 'react';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
+import Modal from '../../components/Modal';
 
 interface SystemSettingsValues {
     company_name: string;
@@ -105,7 +106,7 @@ export default function GovernanceSettings({
         Number(form.historical_weight_earlier);
 
     function switchTab(tab: 'settings' | 'users' | 'periods') {
-        router.get('/settings', { tab }, { preserveScroll: true });
+        router.get('/settings', { tab }, { preserveState: true, preserveScroll: true });
     }
 
     function handleSaveSettings(e: FormEvent) {
@@ -438,7 +439,11 @@ export default function GovernanceSettings({
                             <form
                                 onSubmit={(e) => {
                                     e.preventDefault();
-                                    router.get('/settings', { tab: 'users', user_search: searchUser });
+                                    router.get(
+                                        '/settings',
+                                        { tab: 'users', user_search: searchUser },
+                                        { preserveState: true, preserveScroll: true },
+                                    );
                                 }}
                                 className="flex gap-2"
                             >
@@ -671,13 +676,15 @@ export default function GovernanceSettings({
             </main>
 
             {/* User Access Modal */}
-            {editingUser && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <form
-                        onSubmit={handleSaveUser}
-                        className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl space-y-3 text-xs"
-                    >
-                        <h3 className="text-sm font-bold text-slate-900">Ubah Akses: {editingUser.name}</h3>
+            <Modal
+                open={editingUser !== null}
+                onClose={() => setEditingUser(null)}
+                size="sm"
+                title={editingUser ? `Ubah Akses: ${editingUser.name}` : ''}
+                subtitle="Perubahan hak akses RBAC dicatat otomatis ke jejak audit."
+            >
+                {editingUser && (
+                    <form onSubmit={handleSaveUser} className="space-y-4">
                         <div>
                             <label className="block font-medium mb-1">Role RBAC</label>
                             <select
@@ -692,7 +699,7 @@ export default function GovernanceSettings({
                                 ))}
                             </select>
                         </div>
-                        <label className="flex items-center gap-2">
+                        <label className="flex items-center gap-2 cursor-pointer">
                             <input
                                 type="checkbox"
                                 checked={userForm.is_active}
@@ -711,36 +718,40 @@ export default function GovernanceSettings({
                                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
                             />
                         </div>
-                        <div className="flex justify-end gap-2 pt-2">
+                        <div className="epms-modal-footer">
                             <button
                                 type="button"
                                 onClick={() => setEditingUser(null)}
-                                className="rounded-lg border border-slate-300 px-3 py-1.5 cursor-pointer"
+                                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                             >
                                 Batal
                             </button>
                             <button
                                 type="submit"
-                                className="rounded-lg bg-indigo-600 px-4 py-1.5 font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                                className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
                             >
                                 Simpan Akses
                             </button>
                         </div>
                     </form>
-                </div>
-            )}
+                )}
+            </Modal>
 
             {/* Lock / Unlock Reason Modal */}
-            {lockAction && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <form
-                        onSubmit={handleLockSubmit}
-                        className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl space-y-3 text-xs"
-                    >
-                        <h3 className="text-sm font-bold text-slate-900">
-                            {lockAction.mode === 'lock' ? 'Kunci' : 'Buka Kunci'} Periode {lockAction.period.code}
-                        </h3>
-                        <p className="text-[11px] text-slate-600">
+            <Modal
+                open={lockAction !== null}
+                onClose={() => setLockAction(null)}
+                size="sm"
+                tone={lockAction?.mode === 'lock' ? 'warning' : 'default'}
+                title={
+                    lockAction
+                        ? `${lockAction.mode === 'lock' ? 'Kunci' : 'Buka Kunci'} Periode ${lockAction.period.code}`
+                        : ''
+                }
+            >
+                {lockAction && (
+                    <form onSubmit={handleLockSubmit} className="space-y-4">
+                        <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
                             {lockAction.mode === 'lock'
                                 ? 'Mengunci periode akan membekukan seluruh data absensi, produksi, QC, K3, dan 5R pada rentang tanggal periode tersebut.'
                                 : 'Membuka kunci mengizinkan kembali koreksi dan input transaksi periode ini.'}
@@ -756,24 +767,24 @@ export default function GovernanceSettings({
                                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
                             />
                         </div>
-                        <div className="flex justify-end gap-2 pt-2">
+                        <div className="epms-modal-footer">
                             <button
                                 type="button"
                                 onClick={() => setLockAction(null)}
-                                className="rounded-lg border border-slate-300 px-3 py-1.5 cursor-pointer"
+                                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                             >
                                 Batal
                             </button>
                             <button
                                 type="submit"
-                                className="rounded-lg bg-indigo-600 px-4 py-1.5 font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                                className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
                             >
                                 Konfirmasi
                             </button>
                         </div>
                     </form>
-                </div>
-            )}
+                )}
+            </Modal>
         </div>
     );
 }

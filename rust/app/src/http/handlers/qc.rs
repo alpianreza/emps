@@ -1,21 +1,33 @@
+use chrono::Duration;
 use laravel::auth::Authenticated;
 use laravel::db;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::governance;
 use crate::http::handlers::op_common::{
-    OpFilterQuery, evaluate_employee_board, fetch_org_options, parse_ymd, resolve_month,
+    OpFilterQuery, available_years_for, evaluate_employee_board, fetch_line_supervisors_map, fetch_org_options,
+    fetch_prod_lines, parse_ymd, render_line_profile, resolve_period,
 };
 use crate::models::User;
 use crate::operations::qc::{self, DefectLineInput, LineQcSummary, RecordLineQcPayload, RecordQcInspectionPayload};
+
+#[laravel::query]
+pub struct QcInlineContextQuery {
+    #[validate(required, min_value(1))]
+    department_id: i64,
+    #[validate(required)]
+    date: String,
+}
 
 #[laravel::input]
 #[validate(authenticated)]
 pub struct StoreLineQcInput {
     #[validate(required, min_value(1))]
     department_id: i64,
+    employee_id: Option<i64>,
     section_id: Option<i64>,
     production_order_id: Option<i64>,
     style_code: Option<String>,
@@ -38,8 +50,10 @@ pub struct StoreLineQcInput {
 pub struct StoreQcInspectionInput {
     #[validate(required, min_value(1))]
     employee_id: i64,
-    #[validate(required, min_value(1))]
-    production_order_id: i64,
+    production_order_id: Option<i64>,
+    new_style_code: Option<String>,
+    new_style_name: Option<String>,
+    new_style_buyer: Option<String>,
     #[validate(required, min_value(1))]
     operation_id: i64,
     #[validate(required)]
@@ -52,6 +66,7 @@ pub struct StoreQcInspectionInput {
     root_cause_id: Option<i64>,
     defect_qty: Option<i32>,
     rework_qty: Option<i32>,
+    investigation_status: Option<String>,
     #[serde(default)]
     is_repeated_defect: bool,
     #[serde(default = "default_true")]
@@ -79,12 +94,18 @@ struct LineQcSummaryRow {
     department_id: i64,
     department_code: String,
     department_name: String,
+    active_employees_count: i64,
+    supervisor_name: Option<String>,
     summary: LineQcSummary,
 }
 
 #[derive(Serialize)]
 struct LineQcLogRow {
     id: i64,
+    department_id: i64,
+    employee_id: Option<i64>,
+    employee_code: Option<String>,
+    employee_name: Option<String>,
     inspection_date: String,
     department_name: String,
     stage: String,
@@ -92,6 +113,7 @@ struct LineQcLogRow {
     inspection_qty: i32,
     defect_qty: i32,
     rework_qty: i32,
+    defect_category_id: Option<i64>,
     defect_category_name: Option<String>,
     notes: Option<String>,
 }
@@ -145,6 +167,7 @@ struct SimpleOrderOption {
     id: i64,
     order_number: String,
     style_code: String,
+    style_name: String,
 }
 
 #[derive(Serialize)]
@@ -163,7 +186,14 @@ pub async fn index(
     let can_investigate = user.can("qc.investigate").await?;
     let smv_enabled = governance::is_smv_enabled().await?;
 
-    let (ym, start, end, month_label) = resolve_month(query.month.as_deref());
+    let period = resolve_period(query.scope.as_deref(), query.month.as_deref(), query.year);
+    let ym = period.month;
+    let start = period.start;
+    let end = period.end;
+    let month_label = period.label;
+    let period_scope = period.scope;
+    let selected_year = period.year;
+    let available_years = available_years_for(selected_year);
     let start_str = start.format("%Y-%m-%d").to_string();
     let end_str = end.format("%Y-%m-%d").to_string();
     let active_tab = match (query.tab.as_deref(), smv_enabled) {
@@ -189,33 +219,70 @@ pub async fn index(
     });
 
     let (departments, sections, _) = fetch_org_options().await?;
+    let prod_lines = fetch_prod_lines().await?;
 
     let mut line_summaries = Vec::new();
     if !smv_enabled {
-        for dept in &departments {
-            let sum = qc::evaluate_line_summary(dept.id, start, end).await?;
-            if sum.has_data || query.department_id == Some(dept.id) {
+        let supervisors = fetch_line_supervisors_map().await?;
+        let mut included_ids = std::collections::HashSet::new();
+        for line in &prod_lines {
+            included_ids.insert(line.id);
+            let sum = qc::evaluate_line_summary(line.id, start, end).await?;
+            line_summaries.push(LineQcSummaryRow {
+                department_id: line.id,
+                department_code: line.code.clone(),
+                department_name: line.name.clone(),
+                active_employees_count: line.active_employees_count,
+                supervisor_name: supervisors.get(&line.id).cloned(),
+                summary: sum,
+            });
+        }
+        // Include any non-standard department that already has QC inspections in this period so history is never hidden.
+        let extra_dept_rows = db::query!(
+            "SELECT DISTINCT department_id FROM line_qc_inspections
+             WHERE inspection_date >= CAST({start_str} AS date)
+               AND inspection_date <= CAST({end_str} AS date)"
+        )
+        .select()
+        .await?;
+        for er in extra_dept_rows {
+            let did: i64 = er.try_get("department_id")?;
+            if included_ids.insert(did)
+                && let Some(dept) = departments.iter().find(|d| d.id == did)
+            {
+                let sum = qc::evaluate_line_summary(dept.id, start, end).await?;
                 line_summaries.push(LineQcSummaryRow {
                     department_id: dept.id,
                     department_code: dept.code.clone(),
                     department_name: dept.name.clone(),
+                    active_employees_count: 0,
+                    supervisor_name: supervisors.get(&dept.id).cloned(),
                     summary: sum,
                 });
             }
         }
+        line_summaries.sort_by(|a, b| {
+            (!a.summary.has_data, !a.department_code.starts_with("SEW-"), &a.department_code).cmp(&(
+                !b.summary.has_data,
+                !b.department_code.starts_with("SEW-"),
+                &b.department_code,
+            ))
+        });
     }
 
     let lqc_rows = db::query!(
-        "SELECT l.id, TO_CHAR(l.inspection_date, 'YYYY-MM-DD') AS d,
+        "SELECT l.id, l.department_id, l.employee_id, e.employee_code, e.full_name AS emp_name,
+                TO_CHAR(l.inspection_date, 'YYYY-MM-DD') AS d,
                 d.name AS dept_name, l.stage, l.style_code, l.inspection_qty,
-                l.defect_qty, l.rework_qty, dc.name AS def_name, l.notes
+                l.defect_qty, l.rework_qty, l.defect_category_id, dc.name AS def_name, l.notes
          FROM line_qc_inspections l
          INNER JOIN departments d ON d.id = l.department_id
+         LEFT JOIN employees e ON e.id = l.employee_id
          LEFT JOIN defect_categories dc ON dc.id = l.defect_category_id
          WHERE l.inspection_date >= CAST({start_str} AS date)
            AND l.inspection_date <= CAST({end_str} AS date)
          ORDER BY l.inspection_date DESC, l.id DESC
-         LIMIT 40"
+         LIMIT 1500"
     )
     .select()
     .await?;
@@ -223,6 +290,10 @@ pub async fn index(
     for r in lqc_rows {
         line_logs.push(LineQcLogRow {
             id: r.try_get("id")?,
+            department_id: r.try_get("department_id")?,
+            employee_id: r.try_get("employee_id")?,
+            employee_code: r.try_get("employee_code")?,
+            employee_name: r.try_get("emp_name")?,
             inspection_date: r.try_get("d")?,
             department_name: r.try_get("dept_name")?,
             stage: r.try_get("stage")?,
@@ -230,6 +301,7 @@ pub async fn index(
             inspection_qty: r.try_get("inspection_qty")?,
             defect_qty: r.try_get("defect_qty")?,
             rework_qty: r.try_get("rework_qty")?,
+            defect_category_id: r.try_get("defect_category_id")?,
             defect_category_name: r.try_get("def_name")?,
             notes: r.try_get("notes")?,
         });
@@ -341,15 +413,17 @@ pub async fn index(
         });
     }
 
-    let ord_rows = db::query!("SELECT id, order_number, style_code FROM production_orders ORDER BY id DESC LIMIT 40")
-        .select()
-        .await?;
+    let ord_rows =
+        db::query!("SELECT id, order_number, style_code, style_name FROM production_orders ORDER BY id DESC LIMIT 40")
+            .select()
+            .await?;
     let mut orders = Vec::with_capacity(ord_rows.len());
     for r in ord_rows {
         orders.push(SimpleOrderOption {
             id: r.try_get("id")?,
             order_number: r.try_get("order_number")?,
             style_code: r.try_get("style_code")?,
+            style_name: r.try_get("style_name")?,
         });
     }
 
@@ -375,6 +449,9 @@ pub async fn index(
             smvEnabled => smv_enabled,
             month => ym,
             monthLabel => month_label,
+            periodScope => period_scope,
+            year => selected_year,
+            availableYears => available_years,
             activeTab => active_tab,
             filters => props! {
                 search => search,
@@ -392,9 +469,29 @@ pub async fn index(
             orders => orders,
             operations => operations,
             departments => departments,
+            prodLines => prod_lines,
             sections => sections,
+            styles => crate::operations::list_saved_styles().await?,
         },
     ))
+}
+
+pub async fn show_line(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    Query(query): Query<OpFilterQuery>,
+) -> laravel::Result<Page> {
+    render_line_profile("qc", id, &user, query).await
+}
+
+pub async fn inline_context(
+    Authenticated(user): Authenticated<User>,
+    Query(query): Query<QcInlineContextQuery>,
+) -> laravel::Result<Json<qc::QcInlineContext>> {
+    user.require_permission("qc.view").await?;
+    let d = parse_ymd(&query.date, "inspection_date")?;
+    let ctx = qc::resolve_qc_inline_context(query.department_id, d).await?;
+    Ok(Json(ctx))
 }
 
 pub async fn store_line_inspection(
@@ -404,7 +501,11 @@ pub async fn store_line_inspection(
     user.require_permission("qc.manage").await?;
     let form: StoreLineQcInput = request.validate().await?;
     let d = parse_ymd(&form.inspection_date, "inspection_date")?;
-    qc::record_line_qc_inspection(
+    let emp_id = form.employee_id.filter(|&id| id > 0);
+    if form.stage == "inline" && emp_id.is_none() {
+        invalid!(employee_id => "Pilih karyawan line untuk inspeksi QC Inline per orang.");
+    }
+    qc::record_line_qc_inspection_with_employee(
         RecordLineQcPayload {
             department_id: form.department_id,
             section_id: form.section_id,
@@ -418,6 +519,7 @@ pub async fn store_line_inspection(
             defect_category_id: form.defect_category_id,
             notes: form.notes,
         },
+        emp_id,
         user.id,
         Some(&request),
     )
@@ -426,10 +528,108 @@ pub async fn store_line_inspection(
     Ok(Redirect::back())
 }
 
+pub async fn update_line_inspection(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("qc.manage").await?;
+    let form: StoreLineQcInput = request.validate().await?;
+    let d = parse_ymd(&form.inspection_date, "inspection_date")?;
+    let emp_id = form.employee_id.filter(|&eid| eid > 0);
+    qc::update_line_qc_inspection_with_employee(
+        id,
+        RecordLineQcPayload {
+            department_id: form.department_id,
+            section_id: form.section_id,
+            production_order_id: form.production_order_id,
+            style_code: form.style_code,
+            inspection_date: d,
+            stage: form.stage,
+            inspection_qty: form.inspection_qty,
+            defect_qty: form.defect_qty,
+            rework_qty: form.rework_qty,
+            defect_category_id: form.defect_category_id,
+            notes: form.notes,
+        },
+        emp_id,
+        user.id,
+        Some(&request),
+    )
+    .await?;
+    inertia::flash("toast", "Inspeksi & style QC harian line berhasil diperbarui.")?;
+    Ok(Redirect::back())
+}
+
 pub async fn store_inspection(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Redirect> {
     user.require_permission("qc.manage").await?;
     let form: StoreQcInspectionInput = request.validate().await?;
     let d = parse_ymd(&form.inspection_date, "inspection_date")?;
+
+    // Resolve existing production order or inline-create one from new_style_code (matching Blade)
+    let order_id = if let Some(oid) = form.production_order_id.filter(|&id| id > 0) {
+        oid
+    } else if let Some(raw_code) = form
+        .new_style_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let clean_code = raw_code.to_ascii_uppercase();
+        if let Some(existing_id) =
+            db::query!("SELECT id FROM production_orders WHERE UPPER(style_code) = {clean_code} LIMIT 1")
+                .scalar::<i64>()
+                .await?
+        {
+            existing_id
+        } else {
+            let clean_name = form
+                .new_style_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("Style {clean_code}"));
+            let clean_buyer = form
+                .new_style_buyer
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("PT YoungHyun Star")
+                .to_string();
+            let slug: String = clean_code
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            let base_no = format!("ORD-{slug}");
+            let mut order_no: String = base_no.chars().take(50).collect();
+            let dup: i64 = db::query!("SELECT COUNT(*) FROM production_orders WHERE order_number = {order_no}")
+                .scalar()
+                .await?
+                .unwrap_or(0);
+            if dup > 0 {
+                let prefix: String = base_no.chars().take(42).collect();
+                order_no = format!("{prefix}-{}", chrono::Local::now().format("%H%M%S"));
+            }
+            let start_s = d.format("%Y-%m-%d").to_string();
+            let due_s = (d + Duration::days(30)).format("%Y-%m-%d").to_string();
+            let actor_id = user.id;
+            db::query!(
+                "INSERT INTO production_orders
+                    (order_number, buyer_name, style_code, style_name, order_qty, completed_qty,
+                     difficulty_factor, start_date, due_date, status, created_by, created_at, updated_at)
+                 VALUES
+                    ({order_no}, {clean_buyer}, {clean_code}, {clean_name}, 1000, 0,
+                     1.0000, CAST({start_s} AS date), CAST({due_s} AS date), 'in_progress', {actor_id}, NOW(), NOW())
+                 RETURNING id"
+            )
+            .scalar::<i64>()
+            .await?
+            .expect("created order id")
+        }
+    } else {
+        invalid!(production_order_id => "Pilih Production Order / Style atau masukkan Kode Style baru.");
+    };
 
     let mut defects = Vec::new();
     if let Some(dqty) = form.defect_qty
@@ -442,7 +642,7 @@ pub async fn store_inspection(Authenticated(user): Authenticated<User>, request:
             defect_qty: dqty,
             rework_qty: form.rework_qty.unwrap_or(0),
             is_repeated_defect: form.is_repeated_defect,
-            investigation_status: None,
+            investigation_status: form.investigation_status,
             investigation_notes: None,
         });
     }
@@ -450,7 +650,7 @@ pub async fn store_inspection(Authenticated(user): Authenticated<User>, request:
     qc::record_inspection(
         RecordQcInspectionPayload {
             employee_id: form.employee_id,
-            production_order_id: form.production_order_id,
+            production_order_id: order_id,
             operation_id: form.operation_id,
             inspection_date: d,
             inspection_qty: form.inspection_qty,
@@ -487,5 +687,108 @@ pub async fn investigate_defect(
     )
     .await?;
     inertia::flash("toast", "Hasil investigasi RCA defect berhasil disimpan.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_line_inspection(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("qc.manage").await?;
+    let row = db::query!(
+        "SELECT department_id, employee_id, TO_CHAR(inspection_date, 'YYYY-MM-DD') AS d,
+                stage, style_code, inspection_qty, defect_qty, rework_qty
+         FROM line_qc_inspections WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let d_str: String = row.try_get("d")?;
+    if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+        governance::assert_date_not_locked(dt, "inspection_date").await?;
+    }
+    let old_v = serde_json::json!({
+        "department_id": row.try_get::<i64>("department_id")?,
+        "employee_id": row.try_get::<Option<i64>>("employee_id")?,
+        "inspection_date": d_str,
+        "stage": row.try_get::<String>("stage")?,
+        "style_code": row.try_get::<Option<String>>("style_code")?,
+        "inspection_qty": row.try_get::<i32>("inspection_qty")?,
+        "defect_qty": row.try_get::<i32>("defect_qty")?,
+        "rework_qty": row.try_get::<i32>("rework_qty")?,
+    });
+    db::query!("DELETE FROM line_qc_inspections WHERE id = {id}")
+        .delete()
+        .await?;
+    crate::audit::record(
+        Some(user.id),
+        "line_qc_inspection_deleted",
+        r"App\Modules\Qc\Models\LineQcInspection",
+        Some(id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan data inspeksi QC line"),
+        None,
+        Some(&request),
+    )
+    .await?;
+    inertia::flash("toast", "Data inspeksi QC line berhasil dihapus.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_inspection(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("qc.manage").await?;
+    let row = db::query!(
+        "SELECT employee_id, TO_CHAR(inspection_date, 'YYYY-MM-DD') AS d, inspection_qty, defect_qty
+         FROM qc_inspections WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let d_str: String = row.try_get("d")?;
+    if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+        governance::assert_date_not_locked(dt, "inspection_date").await?;
+    }
+    let old_v = serde_json::json!({
+        "employee_id": row.try_get::<i64>("employee_id")?,
+        "inspection_date": d_str,
+        "inspection_qty": row.try_get::<i32>("inspection_qty")?,
+        "defect_qty": row.try_get::<i32>("defect_qty")?,
+    });
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "DELETE FROM rework_records
+             WHERE defect_record_id IN (SELECT id FROM defect_records WHERE qc_inspection_id = {id})"
+        )
+        .delete()
+        .await?;
+        db::query!(tx, "DELETE FROM defect_records WHERE qc_inspection_id = {id}")
+            .delete()
+            .await?;
+        db::query!(tx, "DELETE FROM qc_inspections WHERE id = {id}")
+            .delete()
+            .await?;
+        Ok(())
+    })
+    .await?;
+    crate::audit::record(
+        Some(user.id),
+        "qc_inspection_deleted",
+        r"App\Modules\Qc\Models\QcInspection",
+        Some(id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan data inspeksi QC individu"),
+        None,
+        Some(&request),
+    )
+    .await?;
+    inertia::flash("toast", "Data inspeksi QC individu berhasil dihapus.")?;
     Ok(Redirect::back())
 }

@@ -1,6 +1,7 @@
 import { Head, router, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 import AppHeader from '../../components/AppHeader';
+import Modal from '../../components/Modal';
 
 interface DepartmentRow {
     id: number;
@@ -639,30 +640,27 @@ export default function OrganizationIndex({
                 </main>
             </div>
 
-            {modal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full shadow-xl">
-                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-                            <h2 className="text-sm font-semibold text-slate-900">
-                                {modal.row ? 'Ubah' : 'Tambah'}{' '}
-                                {modal.kind === 'department'
-                                    ? 'Departemen'
-                                    : modal.kind === 'section'
-                                      ? 'Bagian / Section'
-                                      : modal.kind === 'position'
-                                        ? 'Jabatan'
-                                        : 'Lokasi Kerja'}
-                            </h2>
-                            <button
-                                type="button"
-                                onClick={() => setModal(null)}
-                                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs text-slate-600 cursor-pointer"
-                            >
-                                Tutup
-                            </button>
-                        </div>
-
-                        <form onSubmit={submitModal} className="p-5 space-y-3 text-xs">
+            <Modal
+                open={modal !== null}
+                onClose={() => setModal(null)}
+                preventClose={busy}
+                size="sm"
+                title={
+                    modal
+                        ? `${modal.row ? 'Ubah' : 'Tambah'} ${
+                              modal.kind === 'department'
+                                  ? 'Departemen'
+                                  : modal.kind === 'section'
+                                    ? 'Bagian / Section'
+                                    : modal.kind === 'position'
+                                      ? 'Jabatan'
+                                      : 'Lokasi Kerja'
+                          }`
+                        : ''
+                }
+            >
+                {modal && (
+                    <form onSubmit={submitModal} className="space-y-3.5">
                             {firstError && (
                                 <p className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">
                                     {firstError}
@@ -847,26 +845,25 @@ export default function OrganizationIndex({
                                 <span>Status Aktif</span>
                             </label>
 
-                            <div className="flex justify-end gap-2 pt-2">
+                            <div className="epms-modal-footer">
                                 <button
                                     type="button"
                                     onClick={() => setModal(null)}
-                                    className="rounded-lg border border-slate-300 px-3.5 py-2 font-medium text-slate-700 cursor-pointer"
+                                    className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                                 >
                                     Batal
                                 </button>
                                 <button
                                     type="submit"
                                     disabled={busy}
-                                    className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                                    className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
                                 >
                                     {busy ? 'Menyimpan...' : 'Simpan'}
                                 </button>
                             </div>
                         </form>
-                    </div>
-                </div>
-            )}
+                )}
+            </Modal>
         </>
     );
 }

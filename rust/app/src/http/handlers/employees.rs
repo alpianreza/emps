@@ -10,12 +10,20 @@ use serde_json::{Value, json};
 
 use crate::employee::masterlist_import;
 use crate::employee::{
-    self, AddContractPayload, ContractStatus, ContractType, CreateEmployeePayload, DocumentType, EmploymentStatus,
-    EmploymentType, MovementType, PickerEmployeeOption, RecordMovementPayload, UpdateEmployeeProfilePayload,
-    UploadDocumentPayload, add_contract, can_view_employee, delete_document, provision_account, upload_document,
+    self, AddContractPayload, ContractStatus, ContractType, CreateEmployeePayload, DocumentType, DutyKind,
+    EmploymentStatus, EmploymentType, MovementType, PickerEmployeeOption, RecordMovementPayload,
+    UpdateEmployeeProfilePayload, UploadDocumentPayload, add_contract, can_view_employee, delete_document,
+    provision_account, upload_document,
 };
+use crate::hrd::{
+    DisciplinaryLetterType, TrainingCategory, TrainingCompletionStatus, TrainingTier, scoring as hrd_scoring,
+};
+use crate::http::handlers::op_common;
 use crate::models::User;
-use crate::scoring::{historical, tenure_description};
+use crate::operations::{ModuleEvaluation, five_s, hse, ie, production, qc};
+use crate::scoring::{
+    ManagementDecision, ScoreCategory, SystemRecommendation, historical, tenure_description,
+};
 use crate::storage_compat;
 
 const PER_PAGE: i64 = 15;
@@ -26,6 +34,7 @@ pub struct EmployeesIndexQuery {
     department_id: Option<i64>,
     status: Option<String>,
     employment_type: Option<String>,
+    duty_kind: Option<String>,
     #[default = 1]
     #[validate(min_value(1))]
     page: i64,
@@ -56,6 +65,10 @@ pub struct CreateEmployeeInput {
     employee_code: String,
     #[validate(required, max_length(32))]
     nik: String,
+    #[validate(max_length(32))]
+    kk_number: Option<String>,
+    #[validate(max_length(40))]
+    education_level: Option<String>,
     #[validate(required, max_length(150))]
     full_name: String,
     #[validate(required, max_length(1))]
@@ -71,6 +84,7 @@ pub struct CreateEmployeeInput {
     work_location_id: i64,
     #[validate(required)]
     employment_type: String,
+    duty_kind: Option<String>,
     employment_status: Option<String>,
     contract_start: Option<String>,
     contract_end: Option<String>,
@@ -87,6 +101,11 @@ pub struct UpdateProfileInput {
     employee_code: String,
     #[validate(required, max_length(32))]
     nik: String,
+    #[validate(max_length(32))]
+    kk_number: Option<String>,
+    #[validate(max_length(40))]
+    education_level: Option<String>,
+    duty_kind: Option<String>,
     #[validate(required, max_length(150))]
     full_name: String,
     #[validate(required, max_length(1))]
@@ -140,6 +159,8 @@ struct EmployeeRow {
     id: i64,
     employee_code: String,
     nik: Option<String>,
+    kk_number: Option<String>,
+    education_level: Option<String>,
     full_name: String,
     gender: String,
     join_date: String,
@@ -155,6 +176,8 @@ struct EmployeeRow {
     supervisor_label: Option<String>,
     employment_type: String,
     employment_type_label: String,
+    duty_kind: String,
+    duty_kind_label: String,
     employment_status: String,
     employment_status_label: String,
     contract_start: Option<String>,
@@ -193,6 +216,8 @@ struct EmployeeStats {
     active: i64,
     pkwt: i64,
     pkwtt: i64,
+    duty_contract: i64,
+    duty_all_in: i64,
     exited: i64,
 }
 
@@ -214,6 +239,11 @@ pub async fn index(
     let dept_id = query.department_id;
     let status_filter = query.status.filter(|s| EmploymentStatus::from_db(s).is_some());
     let type_filter = query.employment_type.filter(|t| EmploymentType::from_db(t).is_some());
+    let duty_filter = query
+        .duty_kind
+        .as_deref()
+        .and_then(DutyKind::from_db)
+        .map(|d| d.as_str().to_string());
     let page = query.page.max(1);
     let offset = (page - 1) * PER_PAGE;
 
@@ -224,6 +254,8 @@ pub async fn index(
             COUNT(*) FILTER (WHERE employment_status IN ('active', 'probation')) AS active_cnt,
             COUNT(*) FILTER (WHERE employment_status IN ('active', 'probation') AND employment_type = 'pkwt') AS pkwt_cnt,
             COUNT(*) FILTER (WHERE employment_status IN ('active', 'probation') AND employment_type = 'pkwtt') AS pkwtt_cnt,
+            COUNT(*) FILTER (WHERE employment_status IN ('active', 'probation') AND duty_kind = 'contract') AS duty_contract_cnt,
+            COUNT(*) FILTER (WHERE employment_status IN ('active', 'probation') AND duty_kind = 'all_in') AS duty_all_in_cnt,
             COUNT(*) FILTER (WHERE employment_status IN ('resigned', 'terminated', 'retired')) AS exited_cnt
          FROM employees
          WHERE deleted_at IS NULL"
@@ -237,6 +269,8 @@ pub async fn index(
         active: stat_row.try_get("active_cnt")?,
         pkwt: stat_row.try_get("pkwt_cnt")?,
         pkwtt: stat_row.try_get("pkwtt_cnt")?,
+        duty_contract: stat_row.try_get("duty_contract_cnt")?,
+        duty_all_in: stat_row.try_get("duty_all_in_cnt")?,
         exited: stat_row.try_get("exited_cnt")?,
     };
 
@@ -247,6 +281,7 @@ pub async fn index(
            AND (CAST({dept_id} AS bigint) IS NULL OR e.department_id = CAST({dept_id} AS bigint))
            AND (CAST({status_filter} AS text) IS NULL OR e.employment_status = CAST({status_filter} AS text))
            AND (CAST({type_filter} AS text) IS NULL OR e.employment_type = CAST({type_filter} AS text))
+           AND (CAST({duty_filter} AS text) IS NULL OR e.duty_kind = CAST({duty_filter} AS text))
            AND (CAST({search_like} AS text) IS NULL OR e.full_name ILIKE {search_like} OR e.employee_code ILIKE {search_like})"
     )
     .scalar()
@@ -254,7 +289,7 @@ pub async fn index(
     .unwrap_or(0);
 
     let emp_rows = db::query!(
-        "SELECT e.id, e.employee_code, e.nik, e.full_name, e.gender,
+        "SELECT e.id, e.employee_code, e.nik, e.kk_number, e.education_level, e.full_name, e.gender,
                 TO_CHAR(e.join_date, 'YYYY-MM-DD') AS join_date,
                 e.department_id, COALESCE(d.name, '-') AS dept_name,
                 e.section_id, s.name AS sec_name,
@@ -262,7 +297,7 @@ pub async fn index(
                 e.work_location_id, COALESCE(w.name, '-') AS loc_name,
                 e.supervisor_id,
                 CASE WHEN sup.id IS NOT NULL THEN sup.full_name || ' (' || sup.employee_code || ')' ELSE NULL END AS sup_label,
-                e.employment_type, e.employment_status,
+                e.employment_type, e.duty_kind, e.employment_status,
                 TO_CHAR(e.contract_start, 'YYYY-MM-DD') AS c_start,
                 TO_CHAR(e.contract_end, 'YYYY-MM-DD') AS c_end,
                 e.email, e.phone, e.notes
@@ -276,6 +311,7 @@ pub async fn index(
            AND (CAST({dept_id} AS bigint) IS NULL OR e.department_id = CAST({dept_id} AS bigint))
            AND (CAST({status_filter} AS text) IS NULL OR e.employment_status = CAST({status_filter} AS text))
            AND (CAST({type_filter} AS text) IS NULL OR e.employment_type = CAST({type_filter} AS text))
+           AND (CAST({duty_filter} AS text) IS NULL OR e.duty_kind = CAST({duty_filter} AS text))
            AND (CAST({search_like} AS text) IS NULL OR e.full_name ILIKE {search_like} OR e.employee_code ILIKE {search_like})
          ORDER BY
            CASE WHEN e.employment_status IN ('active', 'probation') THEN 0 ELSE 1 END,
@@ -291,18 +327,25 @@ pub async fn index(
         let emp_type_label = EmploymentType::from_db(&emp_type)
             .map(|t| t.label().to_string())
             .unwrap_or_else(|| emp_type.clone());
+        let duty_kind: String = row.try_get("duty_kind")?;
+        let duty_kind_label = DutyKind::from_db(&duty_kind)
+            .map(|d| d.label().to_string())
+            .unwrap_or_else(|| duty_kind.clone());
         let emp_status: String = row.try_get("employment_status")?;
         let emp_status_label = EmploymentStatus::from_db(&emp_status)
             .map(|s| s.label().to_string())
             .unwrap_or_else(|| emp_status.clone());
 
-        // Only expose raw KTP `nik` to users with `employees.update` permission (needed for edit modal)
+        // Only expose raw KTP `nik` and `kk_number` to users with `employees.update` permission
         let nik_val: Option<String> = if can_update { row.try_get("nik")? } else { None };
+        let kk_val: Option<String> = if can_update { row.try_get("kk_number")? } else { None };
 
         rows.push(EmployeeRow {
             id: row.try_get("id")?,
             employee_code: row.try_get("employee_code")?,
             nik: nik_val,
+            kk_number: kk_val,
+            education_level: row.try_get("education_level")?,
             full_name: row.try_get("full_name")?,
             gender: row.try_get("gender")?,
             join_date: row.try_get("join_date")?,
@@ -318,6 +361,8 @@ pub async fn index(
             supervisor_label: row.try_get("sup_label")?,
             employment_type: emp_type,
             employment_type_label: emp_type_label,
+            duty_kind,
+            duty_kind_label,
             employment_status: emp_status,
             employment_status_label: emp_status_label,
             contract_start: row.try_get("c_start")?,
@@ -396,6 +441,7 @@ pub async fn index(
                 departmentId => dept_id,
                 status => status_filter,
                 employmentType => type_filter,
+                dutyKind => duty_filter,
                 page => page,
             },
             stats => stats,
@@ -439,6 +485,13 @@ pub async fn store(Authenticated(user): Authenticated<User>, request: Request) -
     let Some(emp_type) = EmploymentType::from_db(&form.employment_type) else {
         invalid!(employment_type => "Jenis hubungan kerja tidak valid.");
     };
+    let duty_kind = match form.duty_kind.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(raw) => match DutyKind::from_db(raw) {
+            Some(dk) => dk,
+            None => invalid!(duty_kind => "Skema lembur / duty kind tidak valid."),
+        },
+        None => DutyKind::Contract,
+    };
     let emp_status = match form.employment_status.as_deref() {
         Some(s) if !s.is_empty() => match EmploymentStatus::from_db(s) {
             Some(st) => st,
@@ -451,6 +504,8 @@ pub async fn store(Authenticated(user): Authenticated<User>, request: Request) -
         CreateEmployeePayload {
             employee_code: form.employee_code,
             nik: form.nik,
+            kk_number: form.kk_number,
+            education_level: form.education_level,
             full_name: form.full_name,
             gender: form.gender,
             join_date,
@@ -458,6 +513,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, request: Request) -
             section_id: form.section_id,
             position_id: form.position_id,
             employment_type: emp_type,
+            duty_kind,
             contract_start,
             contract_end,
             supervisor_id: form.supervisor_id,
@@ -486,6 +542,13 @@ pub async fn update_profile(
     user.require_permission("employees.update").await?;
     let form: UpdateProfileInput = request.validate().await?;
     let join_date = parse_date_field(&form.join_date, "join_date")?;
+    let duty_kind = match form.duty_kind.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(raw) => match DutyKind::from_db(raw) {
+            Some(dk) => dk,
+            None => invalid!(duty_kind => "Skema lembur / duty kind tidak valid."),
+        },
+        None => DutyKind::Contract,
+    };
     let reason = form
         .reason
         .unwrap_or_else(|| "Pembaruan profil biodata karyawan".to_string());
@@ -495,6 +558,9 @@ pub async fn update_profile(
         UpdateEmployeeProfilePayload {
             employee_code: form.employee_code,
             nik: form.nik,
+            kk_number: form.kk_number,
+            education_level: form.education_level,
+            duty_kind,
             full_name: form.full_name,
             gender: form.gender,
             join_date,
@@ -741,6 +807,7 @@ fn parse_date_field(raw: &str, field: &str) -> laravel::Result<NaiveDate> {
 #[laravel::query]
 pub struct EmployeeShowQuery {
     pub period_id: Option<i64>,
+    pub month: Option<String>,
     pub lookup_date: Option<String>,
     pub tab: Option<String>,
 }
@@ -867,7 +934,7 @@ async fn render_profile_page(
     }
 
     let erow = db::query!(
-        "SELECT e.id, e.employee_code, e.nik, e.full_name, e.gender,
+        "SELECT e.id, e.employee_code, e.nik, e.kk_number, e.education_level, e.full_name, e.gender,
                 TO_CHAR(e.join_date, 'YYYY-MM-DD') AS join_str,
                 e.department_id, COALESCE(d.name, '—') AS dept_name,
                 e.section_id, s.name AS sec_name,
@@ -875,7 +942,7 @@ async fn render_profile_page(
                 e.work_location_id, COALESCE(wl.name, '—') AS loc_name,
                 e.supervisor_id,
                 CASE WHEN sup.id IS NOT NULL THEN sup.full_name || ' (' || sup.employee_code || ')' ELSE NULL END AS sup_label,
-                e.employment_type, e.employment_status,
+                e.employment_type, e.duty_kind, e.employment_status,
                 TO_CHAR(e.contract_start, 'YYYY-MM-DD') AS c_start,
                 TO_CHAR(e.contract_end, 'YYYY-MM-DD') AS c_end,
                 e.email, e.phone, e.notes,
@@ -895,6 +962,7 @@ async fn render_profile_page(
     .ok_or_else(|| laravel::abort(404))?;
 
     let emp_type: String = erow.try_get("employment_type")?;
+    let duty_kind: String = erow.try_get("duty_kind")?;
     let emp_status: String = erow.try_get("employment_status")?;
     let join_str: String = erow.try_get("join_str")?;
     let join_d = NaiveDate::parse_from_str(&join_str, "%Y-%m-%d").unwrap_or_default();
@@ -921,6 +989,9 @@ async fn render_profile_page(
         "supervisor_label": erow.try_get::<Option<String>>("sup_label")?,
         "employment_type": emp_type,
         "employment_type_label": EmploymentType::from_db(&emp_type).map(|t| t.label()).unwrap_or(&emp_type),
+        "duty_kind": duty_kind,
+        "duty_kind_label": DutyKind::from_db(&duty_kind).map(|d| d.label()).unwrap_or(&duty_kind),
+        "education_level": erow.try_get::<Option<String>>("education_level")?,
         "employment_status": emp_status,
         "employment_status_label": EmploymentStatus::from_db(&emp_status).map(|s| s.label()).unwrap_or(&emp_status),
         "contract_start": erow.try_get::<Option<String>>("c_start")?,
@@ -1030,7 +1101,7 @@ async fn render_profile_page(
 
     // Documents list
     let doc_rows = db::query!(
-        "SELECT id, document_type, title, document_number, original_filename, file_size,
+        "SELECT id, document_type, title, document_number, file_path, original_filename, file_size,
                 TO_CHAR(issued_date, 'YYYY-MM-DD') AS iss_str,
                 TO_CHAR(expiry_date, 'YYYY-MM-DD') AS exp_str, notes
          FROM employee_documents
@@ -1042,6 +1113,9 @@ async fn render_profile_page(
     let mut documents = Vec::with_capacity(doc_rows.len());
     for dr in doc_rows {
         let dt: String = dr.try_get("document_type")?;
+        let fp: String = dr.try_get("file_path")?;
+        let fsize: i64 = dr.try_get("file_size")?;
+        let has_file = fsize > 0 && !fp.trim().is_empty() && !fp.starts_with("masterlist:");
         documents.push(json!({
             "id": dr.try_get::<i64>("id")?,
             "document_type": dt,
@@ -1049,7 +1123,8 @@ async fn render_profile_page(
             "title": dr.try_get::<String>("title")?,
             "document_number": dr.try_get::<Option<String>>("document_number")?,
             "original_filename": dr.try_get::<String>("original_filename")?,
-            "file_size": dr.try_get::<i64>("file_size")?,
+            "file_size": fsize,
+            "has_file": has_file,
             "issued_date": dr.try_get::<Option<String>>("iss_str")?,
             "expiry_date": dr.try_get::<Option<String>>("exp_str")?,
             "notes": dr.try_get::<Option<String>>("notes")?,
@@ -1108,6 +1183,274 @@ async fn render_profile_page(
         Value::Null
     };
 
+    // Determine live evaluation date range: explicit ?month=YYYY-MM takes precedence,
+    // otherwise evaluate across the selected assessment period (or current month if no period exists).
+    let explicit_month = query
+        .month
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.len() == 7 && NaiveDate::parse_from_str(&format!("{s}-01"), "%Y-%m-%d").is_ok());
+    let selected_period_obj = selected_period_id
+        .and_then(|pid| periods.iter().find(|p| p["id"].as_i64() == Some(pid)));
+
+    let (eval_mode, eval_month, eval_start, eval_end, eval_label) = if let Some(m_raw) = explicit_month {
+        let (ym, s, e, lbl) = op_common::resolve_month(Some(m_raw));
+        ("month", ym, s, e, format!("Bulan {lbl}"))
+    } else if let Some(p) = selected_period_obj {
+        let s_str = p["start_date"].as_str().unwrap_or("");
+        let e_str = p["end_date"].as_str().unwrap_or("");
+        if let (Ok(s), Ok(e)) = (
+            NaiveDate::parse_from_str(s_str, "%Y-%m-%d"),
+            NaiveDate::parse_from_str(e_str, "%Y-%m-%d"),
+        ) {
+            let ym = e.format("%Y-%m").to_string();
+            let p_code = p["code"].as_str().unwrap_or("");
+            let p_name = p["name"].as_str().unwrap_or("");
+            ("period", ym, s, e, format!("{p_code} — {p_name} ({s_str} s/d {e_str})"))
+        } else {
+            let (ym, s, e, lbl) = op_common::resolve_month(None);
+            ("month", ym, s, e, format!("Bulan {lbl}"))
+        }
+    } else {
+        let (ym, s, e, lbl) = op_common::resolve_month(None);
+        ("month", ym, s, e, format!("Bulan {lbl}"))
+    };
+
+    // Evaluate all 6 assessment modules live for this employee
+    let hrd_eval = hrd_scoring::evaluate_employee(employee_id, eval_start, eval_end).await?;
+    let prod_eval = production::evaluate(employee_id, eval_start, eval_end).await?;
+    let qc_eval = qc::evaluate(employee_id, eval_start, eval_end).await?;
+    let ie_eval = ie::evaluate(employee_id, eval_start, eval_end).await?;
+    let hse_eval = hse::evaluate(employee_id, eval_start, eval_end).await?;
+    let five_s_eval = five_s::evaluate(employee_id, eval_start, eval_end).await?;
+
+    let pack_op = |key: &str, label: &str, ev: ModuleEvaluation| -> Value {
+        json!({
+            "key": key,
+            "label": label,
+            "is_complete": ev.is_complete,
+            "status": ev.status,
+            "total_score": ev.total_score,
+            "profile_code": ev.profile_code,
+            "missing_reasons": ev.missing_reasons,
+            "indicators": ev.indicators,
+        })
+    };
+
+    let hrd_card = match hrd_eval {
+        Some(ev) => json!({
+            "key": "hrd",
+            "label": "HRD & Kedisiplinan",
+            "is_complete": ev.is_complete,
+            "status": ev.status,
+            "total_score": ev.total_score,
+            "profile_code": ev.profile_code,
+            "missing_reasons": ev.missing_reasons,
+            "indicators": ev.indicators,
+        }),
+        None => json!({
+            "key": "hrd",
+            "label": "HRD & Kedisiplinan",
+            "is_complete": false,
+            "status": "PENDING ASSESSMENT",
+            "total_score": Value::Null,
+            "profile_code": Value::Null,
+            "missing_reasons": ["Data penilaian HRD tidak ditemukan."],
+            "indicators": [],
+        }),
+    };
+
+    let live_modules = vec![
+        hrd_card,
+        pack_op("production", "Produksi & Output", prod_eval),
+        pack_op("qc", "Quality Control (QC)", qc_eval),
+        pack_op("ie", "IE & Skill Matrix", ie_eval),
+        pack_op("hse", "K3 / HSE", hse_eval),
+        pack_op("five_s", "Audit 5R", five_s_eval),
+    ];
+    let complete_modules = live_modules
+        .iter()
+        .filter(|m| m["is_complete"].as_bool().unwrap_or(false))
+        .count();
+
+    let live_assessments = json!({
+        "mode": eval_mode,
+        "month": eval_month,
+        "label": eval_label,
+        "start_date": eval_start.format("%Y-%m-%d").to_string(),
+        "end_date": eval_end.format("%Y-%m-%d").to_string(),
+        "complete_modules": complete_modules,
+        "total_modules": live_modules.len(),
+        "modules": live_modules,
+    });
+
+    // Multi-period saved assessment history
+    let ph_rows = db::query!(
+        "SELECT ap.id AS period_id, ap.code AS period_code, ap.name AS period_name,
+                ar.completeness_status,
+                CAST(ar.final_score AS text) AS fs,
+                CAST(ar.hrd_score AS text) AS hrd, CAST(ar.production_score AS text) AS prod,
+                CAST(ar.qc_score AS text) AS qc, CAST(ar.ie_score AS text) AS ie,
+                CAST(ar.hse_score AS text) AS hse, CAST(ar.five_s_score AS text) AS f5s
+         FROM assessment_results ar
+         INNER JOIN assessment_periods ap ON ap.id = ar.assessment_period_id
+         WHERE ar.employee_id = {employee_id}
+         ORDER BY ap.end_date DESC, ap.id DESC
+         LIMIT 12"
+    )
+    .select()
+    .await?;
+    let mut period_history = Vec::with_capacity(ph_rows.len());
+    for r in ph_rows {
+        period_history.push(json!({
+            "period_id": r.try_get::<i64>("period_id")?,
+            "period_code": r.try_get::<String>("period_code")?,
+            "period_name": r.try_get::<String>("period_name")?,
+            "completeness_status": r.try_get::<String>("completeness_status")?,
+            "final_score": r.try_get::<Option<String>>("fs")?,
+            "hrd": r.try_get::<Option<String>>("hrd")?,
+            "production": r.try_get::<Option<String>>("prod")?,
+            "qc": r.try_get::<Option<String>>("qc")?,
+            "ie": r.try_get::<Option<String>>("ie")?,
+            "hse": r.try_get::<Option<String>>("hse")?,
+            "five_s": r.try_get::<Option<String>>("f5s")?,
+        }));
+    }
+
+    // Verified Skill Matrix (IE)
+    let sk_rows = db::query!(
+        "SELECT es.id, sc.code, sc.name, sc.skill_type, es.current_level,
+                CAST(es.current_score AS text) AS score_str,
+                TO_CHAR(es.last_assessed_at, 'YYYY-MM-DD') AS assessed_str
+         FROM employee_skills es
+         INNER JOIN skill_categories sc ON sc.id = es.skill_category_id
+         WHERE es.employee_id = {employee_id}
+         ORDER BY es.current_level DESC, sc.code ASC"
+    )
+    .select()
+    .await?;
+    let mut skills = Vec::with_capacity(sk_rows.len());
+    for r in sk_rows {
+        skills.push(json!({
+            "id": r.try_get::<i64>("id")?,
+            "code": r.try_get::<String>("code")?,
+            "name": r.try_get::<String>("name")?,
+            "skill_type": r.try_get::<String>("skill_type")?,
+            "current_level": r.try_get::<i16>("current_level")?,
+            "current_score": r.try_get::<String>("score_str")?,
+            "last_assessed_at": r.try_get::<Option<String>>("assessed_str")?,
+        }));
+    }
+
+    // Training records (3-tier, lifetime valid)
+    let tr_rows = db::query!(
+        "SELECT tr.id, tr.training_code, tr.training_name, tr.category,
+                tc.name AS custom_cat_name, tr.training_tier, tr.is_mandatory,
+                TO_CHAR(tr.scheduled_date, 'YYYY-MM-DD') AS sched_str,
+                TO_CHAR(tr.completed_date, 'YYYY-MM-DD') AS comp_str,
+                tr.completion_status, CAST(tr.score AS text) AS score_str
+         FROM training_records tr
+         LEFT JOIN training_categories tc ON tc.code = tr.category
+         WHERE tr.employee_id = {employee_id}
+         ORDER BY tr.scheduled_date DESC, tr.id DESC
+         LIMIT 50"
+    )
+    .select()
+    .await?;
+    let mut trainings = Vec::with_capacity(tr_rows.len());
+    for r in tr_rows {
+        let cat: String = r.try_get("category")?;
+        let custom_cat: Option<String> = r.try_get("custom_cat_name")?;
+        let cat_label = custom_cat.unwrap_or_else(|| TrainingCategory::format_label(&cat));
+        let is_mand: bool = r.try_get("is_mandatory")?;
+        let tier_raw: Option<String> = r.try_get("training_tier")?;
+        let tier_enum = tier_raw
+            .as_deref()
+            .and_then(TrainingTier::from_db)
+            .unwrap_or(if is_mand {
+                TrainingTier::Mandatory
+            } else {
+                TrainingTier::Routine
+            });
+        let comp_st: String = r.try_get("completion_status")?;
+        trainings.push(json!({
+            "id": r.try_get::<i64>("id")?,
+            "training_code": r.try_get::<String>("training_code")?,
+            "training_name": r.try_get::<String>("training_name")?,
+            "category_label": cat_label,
+            "training_tier": tier_enum.as_str(),
+            "training_tier_label": tier_enum.label(),
+            "scheduled_date": r.try_get::<String>("sched_str")?,
+            "completed_date": r.try_get::<Option<String>>("comp_str")?,
+            "completion_status": comp_st,
+            "completion_status_label": TrainingCompletionStatus::from_db(&comp_st).map(|s| s.label()).unwrap_or(&comp_st),
+            "score": r.try_get::<Option<String>>("score_str")?,
+        }));
+    }
+
+    // Disciplinary / SP records
+    let sp_rows = db::query!(
+        "SELECT id, letter_type, letter_number,
+                TO_CHAR(issued_date, 'YYYY-MM-DD') AS iss_str,
+                TO_CHAR(valid_until, 'YYYY-MM-DD') AS val_str,
+                violation_category, status
+         FROM disciplinary_records
+         WHERE employee_id = {employee_id}
+         ORDER BY issued_date DESC, id DESC
+         LIMIT 10"
+    )
+    .select()
+    .await?;
+    let mut disciplinary = Vec::with_capacity(sp_rows.len());
+    for r in sp_rows {
+        let lt: String = r.try_get("letter_type")?;
+        disciplinary.push(json!({
+            "id": r.try_get::<i64>("id")?,
+            "letter_type": lt,
+            "letter_type_label": DisciplinaryLetterType::from_db(&lt).map(|t| t.label()).unwrap_or(&lt),
+            "letter_number": r.try_get::<String>("letter_number")?,
+            "issued_date": r.try_get::<String>("iss_str")?,
+            "valid_until": r.try_get::<Option<String>>("val_str")?,
+            "violation_category": r.try_get::<String>("violation_category")?,
+            "status": r.try_get::<String>("status")?,
+        }));
+    }
+
+    // Latest PKWTT recommendation (if any)
+    let rec_row = db::query!(
+        "SELECT ap.code AS period_code, ap.name AS period_name,
+                CAST(kr.cumulative_score AS text) AS cum_str,
+                kr.score_category, kr.eligibility_passed,
+                kr.system_recommendation, kr.management_decision, kr.decree_number
+         FROM kartap_recommendations kr
+         INNER JOIN assessment_periods ap ON ap.id = kr.assessment_period_id
+         WHERE kr.employee_id = {employee_id}
+         ORDER BY ap.end_date DESC, kr.id DESC
+         LIMIT 1"
+    )
+    .select_one()
+    .await?;
+    let pkwtt_recommendation = match rec_row {
+        Some(r) => {
+            let sc = ScoreCategory::from_db(&r.try_get::<String>("score_category")?);
+            let sr = SystemRecommendation::from_db(&r.try_get::<String>("system_recommendation")?);
+            let md = ManagementDecision::from_db(&r.try_get::<String>("management_decision")?)
+                .unwrap_or(ManagementDecision::Pending);
+            json!({
+                "period_code": r.try_get::<String>("period_code")?,
+                "period_name": r.try_get::<String>("period_name")?,
+                "cumulative_score": r.try_get::<Option<String>>("cum_str")?,
+                "score_category_label": sc.label(),
+                "eligibility_passed": r.try_get::<bool>("eligibility_passed")?,
+                "system_recommendation_label": sr.label(),
+                "management_decision": md.as_str(),
+                "management_decision_label": md.label(),
+                "decree_number": r.try_get::<Option<String>>("decree_number")?,
+            })
+        }
+        None => Value::Null,
+    };
+
     let hist = historical::get_employee_historical_summary(employee_id).await?;
     let (departments, sections, positions, work_locations) = load_org_selects().await?;
 
@@ -1131,6 +1474,12 @@ async fn render_profile_page(
                 documents => documents,
                 periodResult => period_result,
                 historical => hist,
+                liveAssessments => live_assessments,
+                periodHistory => period_history,
+                skills => skills,
+                trainings => trainings,
+                disciplinary => disciplinary,
+                pkwttRecommendation => pkwtt_recommendation,
             },
             historicalAssignment => hist_assign,
             departments => departments,
@@ -1229,6 +1578,9 @@ pub async fn download_document(
     .ok_or_else(|| laravel::abort(404))?;
 
     let path: String = row.try_get("file_path")?;
+    if path.starts_with("masterlist:") || path.trim().is_empty() {
+        return Err(laravel::abort(404));
+    }
     let orig: String = row.try_get("original_filename")?;
     storage_compat::download_private_response(&path, &orig).await
 }

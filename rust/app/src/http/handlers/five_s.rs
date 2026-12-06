@@ -314,3 +314,52 @@ pub async fn download_audit_evidence(
     )
     .await
 }
+
+pub async fn delete_audit(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("five-s.manage").await?;
+    let row = db::query!(
+        "SELECT employee_id, department_id, TO_CHAR(audit_date, 'YYYY-MM-DD') AS d, attribution_scope
+         FROM five_s_audits WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let d_str: String = row.try_get("d")?;
+    if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+        crate::governance::assert_date_not_locked(dt, "audit_date").await?;
+    }
+    let old_v = serde_json::json!({
+        "employee_id": row.try_get::<Option<i64>>("employee_id")?,
+        "department_id": row.try_get::<i64>("department_id")?,
+        "audit_date": d_str,
+        "attribution_scope": row.try_get::<String>("attribution_scope")?,
+    });
+    db::transaction(async move |tx| {
+        db::query!(tx, "DELETE FROM audit_findings WHERE five_s_audit_id = {id}")
+            .delete()
+            .await?;
+        db::query!(tx, "DELETE FROM five_s_audits WHERE id = {id}")
+            .delete()
+            .await?;
+        Ok(())
+    })
+    .await?;
+    crate::audit::record(
+        Some(user.id),
+        "five_s_audit_deleted",
+        r"App\Modules\FiveS\Models\FiveSAudit",
+        Some(id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan data audit 5R"),
+        None,
+        Some(&request),
+    )
+    .await?;
+    inertia::flash("toast", "Data audit 5R berhasil dihapus.")?;
+    Ok(Redirect::back())
+}

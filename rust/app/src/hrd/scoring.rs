@@ -4,7 +4,7 @@ use chrono::{Duration, NaiveDate};
 use laravel::db;
 use serde::Serialize;
 
-use crate::hrd::{AttendanceStatus, DisciplinaryLetterType};
+use crate::hrd::{AttendanceStatus, DisciplinaryLetterType, TrainingTier};
 
 const CANONICAL_INDICATORS: [(&str, &str, i128); 7] = [
     ("HRD-ATT", "Attendance", 2500),
@@ -40,6 +40,10 @@ pub struct HrdMetrics {
     pub active_disciplinary_count: usize,
     pub mandatory_trainings_total: usize,
     pub mandatory_trainings_completed: usize,
+    pub certification_trainings_total: usize,
+    pub certification_trainings_completed: usize,
+    pub routine_trainings_total: usize,
+    pub routine_trainings_completed: usize,
     pub core_documents_fulfilled: usize,
     pub expected_attended_minutes: i64,
     pub compliant_worked_minutes: i64,
@@ -89,12 +93,265 @@ struct ScheduleEntry {
 struct RecordEntry {
     status: Option<AttendanceStatus>,
     late_minutes: i64,
-    actual_work_minutes: i64,
+    early_leave_minutes: i64,
 }
 
 struct DisciplinaryEntry {
     letter_type: DisciplinaryLetterType,
     letter_number: String,
+}
+
+#[derive(Clone, Copy)]
+struct DisciplinaryRuleConfig {
+    coaching_e2: i128,
+    sp1_e2: i128,
+    sp2_e2: i128,
+    sp3_e2: i128,
+    suspension_e2: i128,
+}
+
+impl Default for DisciplinaryRuleConfig {
+    fn default() -> Self {
+        Self {
+            coaching_e2: DisciplinaryLetterType::Coaching.disciplinary_penalty_e2(),
+            sp1_e2: DisciplinaryLetterType::Sp1.disciplinary_penalty_e2(),
+            sp2_e2: DisciplinaryLetterType::Sp2.disciplinary_penalty_e2(),
+            sp3_e2: DisciplinaryLetterType::Sp3.disciplinary_penalty_e2(),
+            suspension_e2: DisciplinaryLetterType::Suspension.disciplinary_penalty_e2(),
+        }
+    }
+}
+
+fn parse_disciplinary_rule_config(params: &serde_json::Value) -> DisciplinaryRuleConfig {
+    let mut cfg = DisciplinaryRuleConfig::default();
+    let Some(obj) = params.as_object() else {
+        return cfg;
+    };
+    let read_pen = |key: &str, fallback: i128| -> i128 {
+        let Some(v) = obj.get(key) else {
+            return fallback;
+        };
+        let raw = if let Some(n) = v.as_f64() {
+            (n * 100.0).round() as i128
+        } else if let Some(s) = v.as_str() {
+            parse_e2(s)
+        } else {
+            return fallback;
+        };
+        clamp_e2(raw)
+    };
+    cfg.coaching_e2 = read_pen("coaching_penalty", cfg.coaching_e2);
+    cfg.sp1_e2 = read_pen("sp1_penalty", cfg.sp1_e2);
+    cfg.sp2_e2 = read_pen("sp2_penalty", cfg.sp2_e2);
+    cfg.sp3_e2 = read_pen("sp3_penalty", cfg.sp3_e2);
+    cfg.suspension_e2 = read_pen("suspension_penalty", cfg.suspension_e2);
+    cfg
+}
+
+impl DisciplinaryRuleConfig {
+    const fn penalty_for(self, letter: DisciplinaryLetterType) -> i128 {
+        match letter {
+            DisciplinaryLetterType::Coaching => self.coaching_e2,
+            DisciplinaryLetterType::Sp1 => self.sp1_e2,
+            DisciplinaryLetterType::Sp2 => self.sp2_e2,
+            DisciplinaryLetterType::Sp3 => self.sp3_e2,
+            DisciplinaryLetterType::Suspension => self.suspension_e2,
+            DisciplinaryLetterType::RegulationViolation => 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TrainingEntry {
+    tier: TrainingTier,
+    completed: bool,
+    score_e2: Option<i128>,
+}
+
+#[derive(Clone, Copy)]
+struct TrainingRuleConfig {
+    cert_score_e2: i128,
+    mandatory_score_e2: i128,
+    routine_score_e2: i128,
+    cert_weight: i128,
+    mandatory_weight: i128,
+    routine_weight: i128,
+}
+
+impl Default for TrainingRuleConfig {
+    fn default() -> Self {
+        Self {
+            cert_score_e2: TrainingTier::Certification.default_score_e2(),
+            mandatory_score_e2: TrainingTier::Mandatory.default_score_e2(),
+            routine_score_e2: TrainingTier::Routine.default_score_e2(),
+            cert_weight: TrainingTier::Certification.default_weight(),
+            mandatory_weight: TrainingTier::Mandatory.default_weight(),
+            routine_weight: TrainingTier::Routine.default_weight(),
+        }
+    }
+}
+
+fn parse_training_rule_config(params: &serde_json::Value) -> TrainingRuleConfig {
+    let mut cfg = TrainingRuleConfig::default();
+    let Some(obj) = params.as_object() else {
+        return cfg;
+    };
+    let read_score_e2 = |key: &str, fallback: i128| -> i128 {
+        let Some(v) = obj.get(key) else {
+            return fallback;
+        };
+        let raw = if let Some(n) = v.as_f64() {
+            (n * 100.0).round() as i128
+        } else if let Some(s) = v.as_str() {
+            parse_e2(s)
+        } else {
+            return fallback;
+        };
+        clamp_e2(raw).max(100)
+    };
+    let read_weight = |key: &str, fallback: i128| -> i128 {
+        let Some(v) = obj.get(key) else {
+            return fallback;
+        };
+        let w = v
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i128>().ok()))
+            .unwrap_or(fallback);
+        w.clamp(1, 10)
+    };
+
+    cfg.cert_score_e2 = read_score_e2("certification_score", cfg.cert_score_e2);
+    cfg.mandatory_score_e2 = read_score_e2("mandatory_score", cfg.mandatory_score_e2);
+    cfg.routine_score_e2 = read_score_e2("routine_score", cfg.routine_score_e2);
+    cfg.cert_weight = read_weight("certification_weight", cfg.cert_weight);
+    cfg.mandatory_weight = read_weight("mandatory_weight", cfg.mandatory_weight);
+    cfg.routine_weight = read_weight("routine_weight", cfg.routine_weight);
+    cfg
+}
+
+struct TrainingScoreSummary {
+    score_e2: i128,
+    cert_total: usize,
+    cert_completed: usize,
+    mandatory_total: usize,
+    mandatory_completed: usize,
+    routine_total: usize,
+    routine_completed: usize,
+    detail: String,
+}
+
+fn compute_three_tier_training_score(entries: &[TrainingEntry], cfg: TrainingRuleConfig) -> TrainingScoreSummary {
+    if entries.is_empty() {
+        return TrainingScoreSummary {
+            score_e2: 10_000,
+            cert_total: 0,
+            cert_completed: 0,
+            mandatory_total: 0,
+            mandatory_completed: 0,
+            routine_total: 0,
+            routine_completed: 0,
+            detail: "Tidak ada pelatihan terjadwal pada periode ini".to_string(),
+        };
+    }
+
+    let mut cert_total = 0usize;
+    let mut cert_completed = 0usize;
+    let mut cert_earned_sum_e2: i128 = 0;
+
+    let mut mandatory_total = 0usize;
+    let mut mandatory_completed = 0usize;
+
+    let mut routine_total = 0usize;
+    let mut routine_completed = 0usize;
+
+    let mut total_weight: i128 = 0;
+    let mut completed_weight: i128 = 0;
+
+    for e in entries {
+        let w = match e.tier {
+            TrainingTier::Certification => {
+                cert_total += 1;
+                if e.completed {
+                    cert_completed += 1;
+                    // Use actual post-test score when entered (capped at cert_score_e2), else full cert_score_e2
+                    let earned = match e.score_e2 {
+                        Some(sc) => clamp_e2(sc).min(cfg.cert_score_e2),
+                        None => cfg.cert_score_e2,
+                    };
+                    cert_earned_sum_e2 += earned;
+                }
+                cfg.cert_weight
+            }
+            TrainingTier::Mandatory => {
+                mandatory_total += 1;
+                if e.completed {
+                    mandatory_completed += 1;
+                }
+                cfg.mandatory_weight
+            }
+            TrainingTier::Routine => {
+                routine_total += 1;
+                if e.completed {
+                    routine_completed += 1;
+                }
+                cfg.routine_weight
+            }
+        };
+        total_weight += w;
+        if e.completed {
+            completed_weight += w;
+        }
+    }
+
+    // Highest earned tier baseline among completed trainings (so attending an extra lower-tier
+    // routine briefing never drags down an employee who passed a high-value certification).
+    let mut best_completed_base_e2: i128 = 0;
+    if cert_completed > 0 {
+        let avg_cert_e2 = (cert_earned_sum_e2 + (cert_completed as i128 / 2)) / (cert_completed as i128);
+        best_completed_base_e2 = best_completed_base_e2.max(avg_cert_e2);
+    }
+    if mandatory_completed > 0 {
+        best_completed_base_e2 = best_completed_base_e2.max(cfg.mandatory_score_e2);
+    }
+    if routine_completed > 0 {
+        best_completed_base_e2 = best_completed_base_e2.max(cfg.routine_score_e2);
+    }
+
+    let score_e2 = if total_weight > 0 && completed_weight > 0 {
+        let raw_num = best_completed_base_e2 * completed_weight;
+        let rounded = (raw_num + (total_weight / 2)) / total_weight;
+        clamp_e2(rounded)
+    } else {
+        0
+    };
+
+    let mut parts = Vec::new();
+    if cert_total > 0 {
+        parts.push(format!("Sertifikasi/Post-Test {cert_completed}/{cert_total} (Tinggi)"));
+    }
+    if mandatory_total > 0 {
+        parts.push(format!("Wajib/Drill {mandatory_completed}/{mandatory_total} (Sedang)"));
+    }
+    if routine_total > 0 {
+        parts.push(format!("Rutin {routine_completed}/{routine_total} (Kecil)"));
+    }
+
+    let detail = format!(
+        "{} · Bobot selesai {completed_weight}/{total_weight} (Berlaku selamanya)",
+        parts.join(", ")
+    );
+
+    TrainingScoreSummary {
+        score_e2,
+        cert_total,
+        cert_completed,
+        mandatory_total,
+        mandatory_completed,
+        routine_total,
+        routine_completed,
+        detail,
+    }
 }
 
 /// Evaluate all 7 HRD indicators for a single employee in `[period_start, period_end]`.
@@ -201,22 +458,41 @@ pub async fn evaluate_employees_batch(
         });
     }
 
-    // 4. Active HRD indicator overrides per profile
+    // 4. Active HRD indicator overrides per profile (+ latest HRD-TRN formula parameters)
     let ind_rows = db::query!(
-        "SELECT assessment_profile_id, code, name, CAST(weight_pct AS text) AS weight_text
-         FROM assessment_indicators
-         WHERE source_module = 'hrd' AND is_active = true
-         ORDER BY id ASC"
+        "SELECT i.assessment_profile_id, i.code, i.name, CAST(i.weight_pct AS text) AS weight_text,
+                (
+                    SELECT f.parameters_json
+                    FROM assessment_formulas f
+                    WHERE f.assessment_indicator_id = i.id
+                      AND f.effective_date <= CAST({end_str} AS date)
+                    ORDER BY f.effective_date DESC, f.version DESC
+                    LIMIT 1
+                ) AS formula_params
+         FROM assessment_indicators i
+         WHERE i.source_module = 'hrd' AND i.is_active = true
+         ORDER BY i.id ASC"
     )
     .select()
     .await?;
 
     let mut overrides_by_profile: HashMap<i64, Vec<IndicatorOverride>> = HashMap::new();
+    let mut trn_rule_by_profile: HashMap<i64, TrainingRuleConfig> = HashMap::new();
+    let mut dsp_rule_by_profile: HashMap<i64, DisciplinaryRuleConfig> = HashMap::new();
     for row in ind_rows {
         let profile_id: i64 = row.try_get("assessment_profile_id")?;
         let code: String = row.try_get("code")?;
         let name: String = row.try_get("name")?;
         let weight_str: String = row.try_get("weight_text")?;
+        if code.eq_ignore_ascii_case("HRD-TRN")
+            && let Some(params) = row.try_get::<Option<serde_json::Value>>("formula_params")?
+        {
+            trn_rule_by_profile.insert(profile_id, parse_training_rule_config(&params));
+        } else if code.eq_ignore_ascii_case("HRD-DSP")
+            && let Some(params) = row.try_get::<Option<serde_json::Value>>("formula_params")?
+        {
+            dsp_rule_by_profile.insert(profile_id, parse_disciplinary_rule_config(&params));
+        }
         overrides_by_profile
             .entry(profile_id)
             .or_default()
@@ -254,7 +530,8 @@ pub async fn evaluate_employees_batch(
 
     // 6. attendance_records in [start, end]
     let rec_rows = db::query!(
-        "SELECT employee_id, TO_CHAR(attendance_date, 'YYYY-MM-DD') AS a_date, status, late_minutes, actual_work_minutes
+        "SELECT employee_id, TO_CHAR(attendance_date, 'YYYY-MM-DD') AS a_date, status,
+                late_minutes, early_leave_minutes
          FROM attendance_records
          WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
            AND attendance_date >= CAST({start_str} AS date)
@@ -269,16 +546,40 @@ pub async fn evaluate_employees_batch(
         let date_str: String = row.try_get("a_date")?;
         let status_str: String = row.try_get("status")?;
         let late_minutes: i16 = row.try_get("late_minutes")?;
-        let actual_work_minutes: i16 = row.try_get("actual_work_minutes")?;
+        let early_leave_minutes: i16 = row.try_get("early_leave_minutes")?;
         if let Ok(d) = NaiveDate::parse_from_str(&date_str, "%Y-%m-%d") {
             records_by_emp.entry(emp_id).or_default().insert(
                 d,
                 RecordEntry {
                     status: AttendanceStatus::from_db(&status_str),
                     late_minutes: i64::from(late_minutes),
-                    actual_work_minutes: i64::from(actual_work_minutes),
+                    early_leave_minutes: i64::from(early_leave_minutes),
                 },
             );
+        }
+    }
+
+    // 6b. Daily production line target attainment in [start, end]:
+    //     When a production line hits its daily output target (actual_output >= target_output),
+    //     line workers permitted to finish early do NOT get penalized for early leave.
+    let target_rows = db::query!(
+        "SELECT department_id, TO_CHAR(record_date, 'YYYY-MM-DD') AS r_date
+         FROM line_production_records
+         WHERE record_date >= CAST({start_str} AS date)
+           AND record_date <= CAST({end_str} AS date)
+         GROUP BY department_id, record_date
+         HAVING COALESCE(SUM(target_output), 0) > 0
+            AND COALESCE(SUM(actual_output), 0) >= COALESCE(SUM(target_output), 0)"
+    )
+    .select()
+    .await?;
+
+    let mut target_met_line_dates: HashSet<(i64, NaiveDate)> = HashSet::with_capacity(target_rows.len());
+    for row in target_rows {
+        let dept_id: i64 = row.try_get("department_id")?;
+        let date_str: String = row.try_get("r_date")?;
+        if let Ok(d) = NaiveDate::parse_from_str(&date_str, "%Y-%m-%d") {
+            target_met_line_dates.insert((dept_id, d));
         }
     }
 
@@ -315,15 +616,15 @@ pub async fn evaluate_employees_batch(
         }
     }
 
-    // 8. Active disciplinary_records effective during [start, end]
+    // 8. Lifetime disciplinary_records received during employment up to period_end
+    //    (revoked records remain excluded; expired/older SPs keep counting by total occurrences)
     let disc_rows = db::query!(
         "SELECT employee_id, letter_type, letter_number
          FROM disciplinary_records
          WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
-           AND status = 'active'
+           AND status <> 'revoked'
            AND issued_date <= CAST({end_str} AS date)
-           AND (valid_until IS NULL OR valid_until >= CAST({start_str} AS date))
-         ORDER BY id ASC"
+         ORDER BY issued_date ASC, id ASC"
     )
     .select()
     .await?;
@@ -341,28 +642,43 @@ pub async fn evaluate_employees_batch(
         }
     }
 
-    // 9. Mandatory trainings scheduled in [start, end] excluding excused
+    // 9. Lifetime non-excused certificates & trainings up to period_end (valid forever)
+    //    (certification = high, mandatory/drill = medium, routine = low)
     let trn_rows = db::query!(
-        "SELECT employee_id, completion_status
+        "SELECT employee_id, training_tier, is_mandatory, completion_status,
+                CAST(score AS text) AS score_text
          FROM training_records
          WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
-           AND is_mandatory = true
-           AND scheduled_date >= CAST({start_str} AS date)
            AND scheduled_date <= CAST({end_str} AS date)
            AND completion_status <> 'excused'"
     )
     .select()
     .await?;
 
-    let mut trn_counts_by_emp: HashMap<i64, (usize, usize)> = HashMap::new();
+    let mut trn_entries_by_emp: HashMap<i64, Vec<TrainingEntry>> = HashMap::new();
     for row in trn_rows {
         let emp_id: i64 = row.try_get("employee_id")?;
+        let tier_raw: Option<String> = row.try_get("training_tier")?;
+        let is_mandatory: bool = row.try_get("is_mandatory")?;
         let status: String = row.try_get("completion_status")?;
-        let entry = trn_counts_by_emp.entry(emp_id).or_insert((0, 0));
-        entry.0 += 1;
-        if status == "completed" {
-            entry.1 += 1;
-        }
+        let score_text: Option<String> = row.try_get("score_text")?;
+        let score_e2 = score_text
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(parse_e2);
+        let tier = tier_raw
+            .as_deref()
+            .and_then(TrainingTier::from_db)
+            .unwrap_or(if is_mandatory {
+                TrainingTier::Mandatory
+            } else {
+                TrainingTier::Routine
+            });
+        trn_entries_by_emp.entry(emp_id).or_default().push(TrainingEntry {
+            tier,
+            completed: status == "completed",
+            score_e2,
+        });
     }
 
     // 10. Core documents + contracts for Administrative Compliance (HRD-ADM)
@@ -455,6 +771,8 @@ pub async fn evaluate_employees_batch(
         let mut sick_verified_days: usize = 0;
         let mut unexcused_absent_days: usize = 0;
         let mut total_late_minutes: i64 = 0;
+        let mut total_early_leave_minutes: i64 = 0;
+        let mut target_exempt_days: usize = 0;
         let mut expected_attended_minutes: i64 = 0;
         let mut compliant_worked_minutes: i64 = 0;
 
@@ -463,16 +781,26 @@ pub async fn evaluate_employees_batch(
 
             if let Some(rec) = records.and_then(|m| m.get(&sched.work_date)) {
                 match rec.status {
-                    Some(AttendanceStatus::Present) => {
-                        present_on_time_days += 1;
+                    Some(AttendanceStatus::Present | AttendanceStatus::Late) => {
+                        if rec.status == Some(AttendanceStatus::Late) {
+                            late_days += 1;
+                            total_late_minutes += rec.late_minutes.max(0);
+                        } else {
+                            present_on_time_days += 1;
+                        }
                         expected_attended_minutes += sched.scheduled_minutes;
-                        compliant_worked_minutes += rec.actual_work_minutes.min(sched.scheduled_minutes);
-                    }
-                    Some(AttendanceStatus::Late) => {
-                        late_days += 1;
-                        total_late_minutes += rec.late_minutes;
-                        expected_attended_minutes += sched.scheduled_minutes;
-                        compliant_worked_minutes += rec.actual_work_minutes.min(sched.scheduled_minutes);
+                        let line_target_met = target_met_line_dates.contains(&(org.department_id, sched.work_date));
+                        let eff_early = if rec.early_leave_minutes > 0 && line_target_met {
+                            target_exempt_days += 1;
+                            0
+                        } else {
+                            let el = rec.early_leave_minutes.max(0);
+                            total_early_leave_minutes += el;
+                            el
+                        };
+                        let eff_late = rec.late_minutes.max(0);
+                        let day_worked = (sched.scheduled_minutes - eff_late - eff_early).clamp(0, sched.scheduled_minutes);
+                        compliant_worked_minutes += day_worked;
                     }
                     Some(AttendanceStatus::SickVerified) => {
                         sick_verified_days += 1;
@@ -521,28 +849,70 @@ pub async fn evaluate_employees_batch(
             0
         };
 
-        // 3 & 4. HRD-DSP (20%) & HRD-REG (10%)
+        // 3 & 4. HRD-DSP (20%) & HRD-REG (10%) — Cumulative lifetime counts per SP type
         let effective_disc = disc_by_emp.get(&emp_id).map(Vec::as_slice).unwrap_or(&[]);
+        let dsp_cfg = profile
+            .and_then(|p| dsp_rule_by_profile.get(&p.id))
+            .copied()
+            .unwrap_or_default();
         let mut sp_penalty_e2: i128 = 0;
         let mut reg_penalty_e2: i128 = 0;
-        let mut active_sp_letters: Vec<String> = Vec::with_capacity(effective_disc.len());
+        let mut coaching_cnt = 0usize;
+        let mut sp1_cnt = 0usize;
+        let mut sp2_cnt = 0usize;
+        let mut sp3_cnt = 0usize;
+        let mut susp_cnt = 0usize;
+        let mut reg_cnt = 0usize;
 
         for disc in effective_disc {
-            sp_penalty_e2 += disc.letter_type.disciplinary_penalty_e2();
+            sp_penalty_e2 += dsp_cfg.penalty_for(disc.letter_type);
             reg_penalty_e2 += disc.letter_type.regulation_penalty_e2();
-            active_sp_letters.push(format!("{} ({})", disc.letter_type.label(), disc.letter_number));
+            match disc.letter_type {
+                DisciplinaryLetterType::Coaching => coaching_cnt += 1,
+                DisciplinaryLetterType::Sp1 => sp1_cnt += 1,
+                DisciplinaryLetterType::Sp2 => sp2_cnt += 1,
+                DisciplinaryLetterType::Sp3 => sp3_cnt += 1,
+                DisciplinaryLetterType::Suspension => susp_cnt += 1,
+                DisciplinaryLetterType::RegulationViolation => reg_cnt += 1,
+            }
         }
+
+        let mut sp_summary_parts = Vec::new();
+        if coaching_cnt > 0 {
+            sp_summary_parts.push(format!("Coaching {coaching_cnt}x"));
+        }
+        if sp1_cnt > 0 {
+            sp_summary_parts.push(format!("SP1 {sp1_cnt}x"));
+        }
+        if sp2_cnt > 0 {
+            sp_summary_parts.push(format!("SP2 {sp2_cnt}x"));
+        }
+        if sp3_cnt > 0 {
+            sp_summary_parts.push(format!("SP3 {sp3_cnt}x"));
+        }
+        if susp_cnt > 0 {
+            sp_summary_parts.push(format!("Skorsing {susp_cnt}x"));
+        }
+        if reg_cnt > 0 {
+            sp_summary_parts.push(format!("Pelanggaran PP {reg_cnt}x"));
+        }
+        let sp_numbers_summary = effective_disc
+            .iter()
+            .map(|d| d.letter_number.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
 
         let disciplinary_score_e2 = clamp_e2(10_000 - sp_penalty_e2);
         let regulation_score_e2 = clamp_e2(10_000 - reg_penalty_e2);
 
-        // 5. HRD-TRN (10%)
-        let (mandatory_total, mandatory_completed) = trn_counts_by_emp.get(&emp_id).copied().unwrap_or((0, 0));
-        let training_score_e2 = if mandatory_total > 0 {
-            pct_e2(mandatory_completed as i64, mandatory_total as i64)
-        } else {
-            10_000
-        };
+        // 5. HRD-TRN (10%): 3-tier weighted training scoring (Certification > Mandatory/Drill > Routine)
+        let trn_entries = trn_entries_by_emp.get(&emp_id).map(Vec::as_slice).unwrap_or(&[]);
+        let trn_cfg = profile
+            .and_then(|p| trn_rule_by_profile.get(&p.id))
+            .copied()
+            .unwrap_or_default();
+        let trn_summary = compute_three_tier_training_score(trn_entries, trn_cfg);
+        let training_score_e2 = trn_summary.score_e2;
 
         // 6. HRD-ADM (5%): Core docs (KTP, KK, Ijazah, Kontrak/SK)
         let doc_set = docs_by_emp.get(&emp_id);
@@ -588,12 +958,13 @@ pub async fn evaluate_employees_batch(
                 ),
                 "HRD-DSP" => (
                     disciplinary_score_e2,
-                    if active_sp_letters.is_empty() {
-                        "Tidak ada SP resmi aktif pada periode ini".to_string()
+                    if sp_summary_parts.is_empty() {
+                        "Tidak ada catatan SP selama masa kerja".to_string()
                     } else {
                         format!(
-                            "SP aktif: {} (Penalti -{})",
-                            active_sp_letters.join(", "),
+                            "Riwayat SP semasa kerja: {} [{}] · Pengurangan -{}",
+                            sp_summary_parts.join(", "),
+                            sp_numbers_summary,
                             format_e2(sp_penalty_e2)
                         )
                     },
@@ -603,25 +974,38 @@ pub async fn evaluate_employees_batch(
                     if reg_penalty_e2 == 0 {
                         "Patuh penuh terhadap Peraturan Perusahaan".to_string()
                     } else {
-                        format!("Potongan pelanggaran peraturan aktif (-{})", format_e2(reg_penalty_e2))
+                        format!(
+                            "Potongan akumulasi pelanggaran peraturan (-{})",
+                            format_e2(reg_penalty_e2)
+                        )
                     },
                 ),
-                "HRD-TRN" => (
-                    training_score_e2,
-                    if mandatory_total > 0 {
-                        format!("{mandatory_completed}/{mandatory_total} pelatihan wajib terselesaikan")
-                    } else {
-                        "Tidak ada pelatihan wajib terjadwal pada periode ini".to_string()
-                    },
-                ),
+                "HRD-TRN" => (training_score_e2, trn_summary.detail.clone()),
                 "HRD-ADM" => (
                     admin_score_e2,
                     format!("{core_docs_fulfilled}/4 berkas administrasi inti terpenuhi (KTP, KK, Ijazah, Kontrak/SK)"),
                 ),
-                "HRD-WHC" => (
-                    work_hour_score_e2,
-                    format!("{compliant_worked_minutes}/{expected_attended_minutes} menit kerja efektif terpenuhi"),
-                ),
+                "HRD-WHC" => {
+                    let mut note_bits = Vec::new();
+                    if total_late_minutes > 0 {
+                        note_bits.push(format!("terlambat -{total_late_minutes}m"));
+                    }
+                    if total_early_leave_minutes > 0 {
+                        note_bits.push(format!("pulang cepat -{total_early_leave_minutes}m"));
+                    }
+                    if target_exempt_days > 0 {
+                        note_bits.push(format!("{target_exempt_days}h pulang cepat target line tercapai (tidak dipotong)"));
+                    }
+                    let suffix = if note_bits.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", note_bits.join(", "))
+                    };
+                    (
+                        work_hour_score_e2,
+                        format!("{compliant_worked_minutes}/{expected_attended_minutes} menit kerja efektif terpenuhi{suffix}"),
+                    )
+                }
                 _ => (10_000, "-".to_string()),
             }
         };
@@ -687,8 +1071,12 @@ pub async fn evaluate_employees_batch(
                     sick_verified_days,
                     unexcused_absent_days,
                     active_disciplinary_count: effective_disc.len(),
-                    mandatory_trainings_total: mandatory_total,
-                    mandatory_trainings_completed: mandatory_completed,
+                    mandatory_trainings_total: trn_summary.mandatory_total,
+                    mandatory_trainings_completed: trn_summary.mandatory_completed,
+                    certification_trainings_total: trn_summary.cert_total,
+                    certification_trainings_completed: trn_summary.cert_completed,
+                    routine_trainings_total: trn_summary.routine_total,
+                    routine_trainings_completed: trn_summary.routine_completed,
                     core_documents_fulfilled: core_docs_fulfilled,
                     expected_attended_minutes,
                     compliant_worked_minutes,

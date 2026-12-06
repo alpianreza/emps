@@ -1,11 +1,47 @@
-import { Head, router, usePage } from '@inertiajs/react';
-import { FormEvent, useMemo, useState } from 'react';
+import { Head, Link, router, usePage } from '@inertiajs/react';
+import {
+    AlertTriangle,
+    Archive,
+    Calculator,
+    Code2,
+    Database,
+    HelpCircle,
+    History,
+    Pencil,
+    Plus,
+    RefreshCw,
+    Search,
+    SlidersHorizontal,
+    Sparkles,
+    Users,
+    X,
+} from 'lucide-react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
+import Modal from '../../components/Modal';
+import {
+    buildFormulaPreviewLines,
+    defaultFormulaTemplateForType,
+    FORMULA_TYPES,
+    formatIdDate,
+    formatPct,
+    humanizeDataSource,
+    hydrateVisualRuleFields,
+    prettyJson,
+    SOURCE_META_MAP,
+    SOURCE_MODULES,
+    type SourceKey,
+    syncVisualRuleToFormula,
+    type VisualRuleFields,
+    WEIGHT_PRESETS,
+} from '../../lib/kpiHelpers';
 
 interface ProfileSummary {
     id: number;
     code: string;
     name: string;
+    display_name: string;
     department_id: number | null;
     department_name: string | null;
     section_id: number | null;
@@ -15,6 +51,8 @@ interface ProfileSummary {
     effective_date: string;
     version: number;
     is_active: boolean;
+    covered_employees_count: number;
+    indicators_count: number;
 }
 
 interface WeightRow {
@@ -22,9 +60,12 @@ interface WeightRow {
     source_label: string;
     weight_pct: string;
     is_required: boolean;
+    is_active: boolean;
     version: number;
     effective_date: string;
     change_notes: string | null;
+    created_by_name: string | null;
+    created_at: string | null;
 }
 
 interface IndicatorRow {
@@ -43,6 +84,8 @@ interface IndicatorRow {
     effective_date: string;
     version: number;
     is_active: boolean;
+    formulas_count: number;
+    formula_version: number | null;
     formula_type: string | null;
     formula_type_label: string | null;
     formula_expression: string | null;
@@ -60,6 +103,8 @@ interface FormulaVersionRow {
     effective_date: string;
     is_current: boolean;
     change_notes: string;
+    created_by_name: string | null;
+    created_at: string | null;
 }
 
 interface SimpleOrgOption {
@@ -94,6 +139,7 @@ interface PageProps {
     profiles: ProfileSummary[];
     activeWeights: WeightRow[];
     weightHistory: WeightRow[];
+    allWeights: WeightRow[];
     indicators: IndicatorRow[];
     moduleWeightSums: Record<string, string>;
     formulaHistory: FormulaVersionRow[];
@@ -103,27 +149,77 @@ interface PageProps {
     [key: string]: unknown;
 }
 
-const SOURCE_MODULES = [
-    { key: 'hrd', label: 'HRD', full: 'HRD (Absensi, Disiplin, Pelatihan)' },
-    { key: 'production', label: 'Kinerja / Produksi', full: 'Production / Operasional & SPV' },
-    { key: 'qc', label: 'Kualitas / QC', full: 'Quality Control (QC)' },
-    { key: 'ie', label: 'IE & Skill', full: 'Industrial Engineering & Skill Matrix' },
-    { key: 'hse', label: 'K3 / HSE', full: 'Keselamatan & Kesehatan Kerja (HSE)' },
-    { key: 'five_s', label: 'Audit 5R', full: 'Audit 5R (Ringkas–Rajin)' },
-] as const;
-
-const FORMULA_TYPES = [
-    { key: 'percentage', label: 'Persentase Capaian' },
-    { key: 'target_achievement', label: 'Pencapaian Target' },
-    { key: 'defect_rate', label: 'Pengurangan Poin Cacat / Defect' },
-    { key: 'productivity', label: 'Produktivitas Kerja (SMV)' },
-    { key: 'skill_based', label: 'Penilaian Keahlian (Level L0–L4)' },
-    { key: 'threshold', label: 'Batas Standar / Penalti Bertingkat' },
-    { key: 'weighted_average', label: 'Rata-rata Berbobot' },
-    { key: 'historical_weighted', label: 'Skor Historis Berbobot' },
-] as const;
-
 const TODAY = new Date().toISOString().slice(0, 10);
+
+function SlideOverDrawer({
+    open,
+    onClose,
+    title,
+    subtitle,
+    children,
+}: {
+    open: boolean;
+    onClose: () => void;
+    title: string;
+    subtitle?: string;
+    children: React.ReactNode;
+}) {
+    useEffect(() => {
+        if (!open) return;
+        const prev = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onClose();
+        };
+        document.addEventListener('keydown', onKey);
+        return () => {
+            document.body.style.overflow = prev;
+            document.removeEventListener('keydown', onKey);
+        };
+    }, [open, onClose]);
+
+    if (!open || typeof document === 'undefined') return null;
+
+    return createPortal(
+        <div
+            className="epms-backdrop fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-[2px]"
+            onClick={(e) => {
+                if (e.target === e.currentTarget) onClose();
+            }}
+        >
+            <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={title}
+                className="flex h-full w-full max-w-xl flex-col overflow-hidden border-l border-[#E4E7EC] bg-white shadow-2xl"
+            >
+                <div className="h-[3px] w-full shrink-0 bg-[#1E4D8C]" aria-hidden="true" />
+                <div className="flex items-start justify-between gap-3 border-b border-[#E4E7EC] px-6 py-4 shrink-0">
+                    <div className="min-w-0">
+                        <h3 className="text-base font-semibold tracking-[-0.01em] text-slate-900">
+                            {title}
+                        </h3>
+                        {subtitle && (
+                            <p className="mt-0.5 text-xs text-slate-500 truncate">{subtitle}</p>
+                        )}
+                    </div>
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        aria-label="Tutup panel riwayat"
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                    >
+                        <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                </div>
+                <div className="epms-scroll-thin flex-1 overflow-y-auto p-6 space-y-4">
+                    {children}
+                </div>
+            </div>
+        </div>,
+        document.body,
+    );
+}
 
 export default function KpiIndex({
     canManage,
@@ -131,9 +227,8 @@ export default function KpiIndex({
     filters,
     profiles,
     activeWeights,
-    weightHistory,
+    allWeights,
     indicators,
-    moduleWeightSums,
     formulaHistory,
     departments,
     positions,
@@ -152,52 +247,162 @@ export default function KpiIndex({
         [profiles, filters.profileId],
     );
 
-    const [searchInput, setSearchInput] = useState(filters.search);
-    const [showWeightHistory, setShowWeightHistory] = useState(false);
+    // Local UI toggles (instant client-side interactivity like Livewire)
+    const [showGuide, setShowGuide] = useState(false);
+    const [profileSearch, setProfileSearch] = useState(filters.search);
+    const [showExtraTemplates, setShowExtraTemplates] = useState(false);
+    const [sourceFilter, setSourceFilter] = useState<string>(filters.source ?? '');
+    const [showArchived, setShowArchived] = useState<boolean>(filters.showArchived);
+    const [expandedFormulaIds, setExpandedFormulaIds] = useState<Record<number, boolean>>({});
+    const [syncing, setSyncing] = useState(false);
 
-    // Weight Editor State initialized from activeWeights
-    const initialWeightMap = useMemo(() => {
-        const map: Record<string, { weight: string; required: boolean }> = {
-            hrd: { weight: '20.00', required: true },
-            production: { weight: '25.00', required: true },
-            qc: { weight: '20.00', required: true },
-            ie: { weight: '15.00', required: true },
-            hse: { weight: '10.00', required: false },
-            five_s: { weight: '10.00', required: false },
+    // Reset local filters when switching profile
+    const [lastProfileId, setLastProfileId] = useState<number | null>(selectedProfile?.id ?? null);
+    if ((selectedProfile?.id ?? null) !== lastProfileId) {
+        setLastProfileId(selectedProfile?.id ?? null);
+        setSourceFilter(filters.source ?? '');
+        setShowArchived(filters.showArchived);
+        setExpandedFormulaIds({});
+    }
+
+    // Filtered profiles for left directory (Blade parity: hide 0-emp extra templates unless toggled/searching)
+    const filteredProfiles = useMemo(() => {
+        const q = profileSearch.trim().toLowerCase();
+        if (!q) return profiles;
+        return profiles.filter(
+            (p) =>
+                p.display_name.toLowerCase().includes(q) ||
+                p.name.toLowerCase().includes(q) ||
+                p.code.toLowerCase().includes(q) ||
+                p.job_family.toLowerCase().includes(q) ||
+                (p.department_name ?? '').toLowerCase().includes(q),
+        );
+    }, [profiles, profileSearch]);
+
+    const activeDeptProfiles = useMemo(
+        () => filteredProfiles.filter((p) => p.covered_employees_count > 0),
+        [filteredProfiles],
+    );
+    const extraTemplateProfiles = useMemo(
+        () => filteredProfiles.filter((p) => p.covered_employees_count === 0),
+        [filteredProfiles],
+    );
+    const visibleProfiles = useMemo(() => {
+        if (profileSearch.trim() !== '' || showExtraTemplates || activeDeptProfiles.length === 0) {
+            return filteredProfiles;
+        }
+        // Keep selected profile visible even if it's a 0-emp template
+        if (
+            selectedProfile &&
+            selectedProfile.covered_employees_count === 0 &&
+            !activeDeptProfiles.some((p) => p.id === selectedProfile.id)
+        ) {
+            return [...activeDeptProfiles, selectedProfile];
+        }
+        return activeDeptProfiles;
+    }, [filteredProfiles, activeDeptProfiles, profileSearch, showExtraTemplates, selectedProfile]);
+
+    // Active weights indexed by source_module
+    const weightsBySource = useMemo(() => {
+        const map: Record<SourceKey, { pct: number; pctStr: string; required: boolean }> = {
+            hrd: { pct: 0, pctStr: '0', required: false },
+            production: { pct: 0, pctStr: '0', required: false },
+            qc: { pct: 0, pctStr: '0', required: false },
+            ie: { pct: 0, pctStr: '0', required: false },
+            hse: { pct: 0, pctStr: '0', required: false },
+            five_s: { pct: 0, pctStr: '0', required: false },
         };
         for (const w of activeWeights) {
-            if (map[w.source_module]) {
-                map[w.source_module] = {
-                    weight: w.weight_pct,
-                    required: w.is_required,
-                };
+            const k = w.source_module as SourceKey;
+            if (map[k]) {
+                const pct = Number.parseFloat(w.weight_pct) || 0;
+                map[k] = { pct, pctStr: formatPct(pct), required: w.is_required };
             }
         }
         return map;
     }, [activeWeights]);
 
-    const [weightEdits, setWeightEdits] = useState(initialWeightMap);
-    const [weightEffDate, setWeightEffDate] = useState(TODAY);
-    const [weightNotes, setWeightNotes] = useState('');
-    const [savingWeights, setSavingWeights] = useState(false);
+    const activeWeightSum = useMemo(() => {
+        const cents = SOURCE_MODULES.reduce(
+            (acc, m) => acc + Math.round((weightsBySource[m.key]?.pct ?? 0) * 100),
+            0,
+        );
+        return (cents / 100).toFixed(2);
+    }, [weightsBySource]);
 
-    // Sync state when profile switches
-    const [lastWeightKey, setLastWeightKey] = useState(
-        `${filters.profileId}:${activeWeights.map((w) => w.weight_pct).join(',')}`,
+    // Partition indicators into active & archived + per-source counts & balance check
+    const activeIndicatorsAll = useMemo(
+        () => indicators.filter((i) => i.is_active),
+        [indicators],
     );
-    const currentWeightKey = `${filters.profileId}:${activeWeights.map((w) => w.weight_pct).join(',')}`;
-    if (currentWeightKey !== lastWeightKey) {
-        setLastWeightKey(currentWeightKey);
-        setWeightEdits(initialWeightMap);
-    }
+    const archivedIndicatorsAll = useMemo(
+        () => indicators.filter((i) => !i.is_active),
+        [indicators],
+    );
 
-    const totalWeightCents = SOURCE_MODULES.reduce((acc, m) => {
-        const val = Number.parseFloat(weightEdits[m.key]?.weight || '0');
-        return acc + (Number.isFinite(val) ? Math.round(val * 100) : 0);
-    }, 0);
+    const { indicatorCountsBySource, indicatorSumsBySource, unbalancedModules } = useMemo(() => {
+        const counts: Record<string, number> = {};
+        const sums: Record<string, number> = {};
+        const unbalanced: Record<string, { label: string; sum: number }> = {};
 
-    // Modals
+        for (const src of SOURCE_MODULES) {
+            const items = activeIndicatorsAll.filter((i) => i.source_module === src.key);
+            counts[src.key] = items.length;
+            const sumCents = items.reduce(
+                (acc, it) => acc + Math.round((Number.parseFloat(it.weight_pct) || 0) * 100),
+                0,
+            );
+            sums[src.key] = sumCents / 100;
+            if (items.length > 0 && sumCents !== 10000) {
+                unbalanced[src.key] = { label: src.shortLabel, sum: sumCents / 100 };
+            }
+        }
+        return {
+            indicatorCountsBySource: counts,
+            indicatorSumsBySource: sums,
+            unbalancedModules: unbalanced,
+        };
+    }, [activeIndicatorsAll]);
+
+    const groupedActiveIndicators = useMemo(() => {
+        return SOURCE_MODULES.filter((src) => !sourceFilter || sourceFilter === src.key)
+            .map((src) => {
+                const items = activeIndicatorsAll.filter((i) => i.source_module === src.key);
+                const weightSum = indicatorSumsBySource[src.key] ?? 0;
+                return {
+                    source: src,
+                    items,
+                    weightSum,
+                    isBalanced: Math.round(weightSum * 100) === 10000,
+                };
+            })
+            .filter((g) => g.items.length > 0);
+    }, [activeIndicatorsAll, sourceFilter, indicatorSumsBySource]);
+
+    const filteredArchivedIndicators = useMemo(
+        () =>
+            sourceFilter
+                ? archivedIndicatorsAll.filter((i) => i.source_module === sourceFilter)
+                : archivedIndicatorsAll,
+        [archivedIndicatorsAll, sourceFilter],
+    );
+
+    // Weight History grouped by version (for Drawer)
+    const weightHistoryByVersion = useMemo(() => {
+        const groups = new Map<number, WeightRow[]>();
+        for (const row of allWeights) {
+            const existing = groups.get(row.version) ?? [];
+            existing.push(row);
+            groups.set(row.version, existing);
+        }
+        return Array.from(groups.entries()).sort((a, b) => b[0] - a[0]);
+    }, [allWeights]);
+
+    // -------------------------------------------------------------------------
+    // Modal 1: Create / Edit KPI Profile
+    // -------------------------------------------------------------------------
     const [profileModal, setProfileModal] = useState<ProfileSummary | 'new' | null>(null);
+    const [profBusy, setProfBusy] = useState(false);
     const [profForm, setProfForm] = useState({
         code: '',
         name: '',
@@ -210,68 +415,11 @@ export default function KpiIndex({
         reason: '',
     });
 
-    const [createIndOpen, setCreateIndOpen] = useState(false);
-    const [newInd, setNewInd] = useState({
-        source_module: 'hrd',
-        code: '',
-        name: '',
-        description: '',
-        data_source: '',
-        weight_pct: '10.00',
-        min_score: '0.00',
-        max_score: '100.00',
-        applicable_position_id: '',
-        effective_date: TODAY,
-        is_active: true,
-        formula_type: 'percentage',
-        formula_expression: 'score',
-        parameters_json: '{}',
-        change_notes: '',
-    });
-
-    const [editInd, setEditInd] = useState<IndicatorRow | null>(null);
-    const [editIndForm, setEditIndForm] = useState({
-        name: '',
-        description: '',
-        data_source: '',
-        weight_pct: '',
-        min_score: '0.00',
-        max_score: '100.00',
-        applicable_position_id: '',
-        is_active: true,
-        reason: '',
-    });
-
-    const [formulaTarget, setFormulaTarget] = useState<IndicatorRow | null>(null);
-    const [formulaForm, setFormulaForm] = useState({
-        formula_type: 'percentage',
-        formula_expression: '',
-        parameters_json: '{}',
-        effective_date: TODAY,
-        change_notes: '',
-    });
-
-    const [syncing, setSyncing] = useState(false);
-
-    function applyQuery(overrides: Record<string, string | number | boolean | null>) {
-        const params: Record<string, string | number | boolean> = {};
-        const pid = overrides.profile_id !== undefined ? overrides.profile_id : selectedProfile?.id ?? null;
-        const search = overrides.search !== undefined ? overrides.search : searchInput;
-        const source = overrides.source !== undefined ? overrides.source : filters.source;
-        const arch = overrides.show_archived !== undefined ? overrides.show_archived : filters.showArchived;
-        const hist =
-            overrides.history_indicator_id !== undefined
-                ? overrides.history_indicator_id
-                : filters.historyIndicatorId;
-
-        if (pid) params.profile_id = pid;
-        if (search) params.search = String(search);
-        if (source) params.source = String(source);
-        if (arch) params.show_archived = 1;
-        if (hist) params.history_indicator_id = Number(hist);
-
-        router.get('/kpi', params, { preserveScroll: true });
-    }
+    const filteredProfPositions = useMemo(() => {
+        if (!profForm.department_id) return [];
+        const did = Number(profForm.department_id);
+        return positions.filter((p) => p.department_id === did);
+    }, [positions, profForm.department_id]);
 
     function openProfileModal(target: ProfileSummary | 'new') {
         if (target === 'new') {
@@ -304,25 +452,81 @@ export default function KpiIndex({
 
     function handleSaveProfile(e: FormEvent) {
         e.preventDefault();
+        setProfBusy(true);
         router.post(
             '/kpi/profiles',
             {
                 id: profileModal && profileModal !== 'new' ? profileModal.id : null,
-                code: profForm.code,
-                name: profForm.name,
+                code: profForm.code.trim().toUpperCase(),
+                name: profForm.name.trim(),
                 department_id: profForm.department_id ? Number(profForm.department_id) : null,
                 position_id: profForm.position_id ? Number(profForm.position_id) : null,
-                job_family: profForm.job_family,
-                description: profForm.description || null,
+                job_family: profForm.job_family.trim(),
+                description: profForm.description.trim() || null,
                 effective_date: profForm.effective_date || TODAY,
                 is_active: profForm.is_active,
-                reason: profForm.reason || null,
+                reason: profForm.reason.trim() || null,
             },
             {
+                preserveScroll: true,
+                onFinish: () => setProfBusy(false),
                 onSuccess: () => setProfileModal(null),
             },
         );
     }
+
+    // -------------------------------------------------------------------------
+    // Modal 2: Configure Source Weights (with 3 1-Click Factory Presets)
+    // -------------------------------------------------------------------------
+    const [showWeightModal, setShowWeightModal] = useState(false);
+    const [showWeightHistoryDrawer, setShowWeightHistoryDrawer] = useState(false);
+    const [weightEdits, setWeightEdits] = useState<
+        Record<SourceKey, { weight: string; required: boolean }>
+    >(WEIGHT_PRESETS.production);
+    const [weightEffDate, setWeightEffDate] = useState(TODAY);
+    const [weightNotes, setWeightNotes] = useState('');
+    const [savingWeights, setSavingWeights] = useState(false);
+
+    function openWeightModal() {
+        const next: Record<SourceKey, { weight: string; required: boolean }> = {
+            hrd: { weight: '20.00', required: true },
+            production: { weight: '25.00', required: true },
+            qc: { weight: '20.00', required: true },
+            ie: { weight: '15.00', required: true },
+            hse: { weight: '10.00', required: true },
+            five_s: { weight: '10.00', required: true },
+        };
+        for (const src of SOURCE_MODULES) {
+            const existing = activeWeights.find((w) => w.source_module === src.key);
+            if (existing) {
+                next[src.key] = {
+                    weight: existing.weight_pct,
+                    required: existing.is_required,
+                };
+            }
+        }
+        setWeightEdits(next);
+        setWeightEffDate(TODAY);
+        setWeightNotes('');
+        setShowWeightModal(true);
+    }
+
+    function applyWeightPreset(preset: 'production' | 'support' | 'non_production') {
+        const src = WEIGHT_PRESETS[preset];
+        setWeightEdits({
+            hrd: { ...src.hrd },
+            production: { ...src.production },
+            qc: { ...src.qc },
+            ie: { ...src.ie },
+            hse: { ...src.hse },
+            five_s: { ...src.five_s },
+        });
+    }
+
+    const totalWeightCents = SOURCE_MODULES.reduce((acc, m) => {
+        const val = Number.parseFloat(weightEdits[m.key]?.weight || '0');
+        return acc + (Number.isFinite(val) ? Math.round(val * 100) : 0);
+    }, 0);
 
     function handleSaveWeights(e: FormEvent) {
         e.preventDefault();
@@ -349,57 +553,296 @@ export default function KpiIndex({
             {
                 preserveScroll: true,
                 onFinish: () => setSavingWeights(false),
-                onSuccess: () => setWeightNotes(''),
-            },
-        );
-    }
-
-    function handleCreateIndicator(e: FormEvent) {
-        e.preventDefault();
-        if (!selectedProfile) return;
-        router.post(
-            `/kpi/profiles/${selectedProfile.id}/indicators`,
-            {
-                ...newInd,
-                applicable_position_id: newInd.applicable_position_id
-                    ? Number(newInd.applicable_position_id)
-                    : null,
-            },
-            {
                 onSuccess: () => {
-                    setCreateIndOpen(false);
-                    setNewInd({ ...newInd, code: '', name: '', data_source: '', change_notes: '' });
+                    setShowWeightModal(false);
+                    setWeightNotes('');
                 },
             },
         );
     }
 
-    function handleUpdateIndicator(e: FormEvent) {
-        e.preventDefault();
-        if (!editInd) return;
-        router.post(
-            `/kpi/indicators/${editInd.id}`,
-            {
-                ...editIndForm,
-                applicable_position_id: editIndForm.applicable_position_id
-                    ? Number(editIndForm.applicable_position_id)
-                    : null,
-            },
-            {
-                preserveScroll: true,
-                onSuccess: () => setEditInd(null),
-            },
-        );
+    // -------------------------------------------------------------------------
+    // Modal 3: Create / Edit Indicator (Unified like Blade + Live 100% Preview)
+    // -------------------------------------------------------------------------
+    const [indicatorModal, setIndicatorModal] = useState<IndicatorRow | 'new' | null>(null);
+    const [indBusy, setIndBusy] = useState(false);
+    const [showAdvancedIndFormula, setShowAdvancedIndFormula] = useState(false);
+    const [indForm, setIndForm] = useState({
+        source_module: 'production',
+        code: '',
+        name: '',
+        description: '',
+        data_source: '',
+        weight_pct: '20.00',
+        min_score: '0.00',
+        max_score: '100.00',
+        applicable_position_id: '',
+        effective_date: TODAY,
+        is_active: true,
+        formula_type: 'percentage',
+        formula_expression: '(realisasi / target) * 100',
+        parameters_json: '{\n  "cap_max": 100\n}',
+        reason: '',
+    });
+
+    const profilePositions = useMemo(() => {
+        if (selectedProfile?.department_id) {
+            const deptPos = positions.filter(
+                (p) => p.department_id === selectedProfile.department_id,
+            );
+            if (deptPos.length > 0) return deptPos;
+        }
+        return positions;
+    }, [positions, selectedProfile]);
+
+    function openIndicatorModal(target: IndicatorRow | 'new') {
+        setShowAdvancedIndFormula(false);
+        if (target === 'new') {
+            const def = defaultFormulaTemplateForType('percentage');
+            setIndForm({
+                source_module: sourceFilter || 'production',
+                code: '',
+                name: '',
+                description: '',
+                data_source: '',
+                weight_pct: '20.00',
+                min_score: '0.00',
+                max_score: '100.00',
+                applicable_position_id: '',
+                effective_date: TODAY,
+                is_active: true,
+                formula_type: 'percentage',
+                formula_expression: def.expression,
+                parameters_json: def.paramsJson,
+                reason: '',
+            });
+        } else {
+            setIndForm({
+                source_module: target.source_module,
+                code: target.code,
+                name: target.name,
+                description: target.description ?? '',
+                data_source: target.data_source,
+                weight_pct: target.weight_pct,
+                min_score: target.min_score,
+                max_score: target.max_score,
+                applicable_position_id: target.applicable_position_id
+                    ? String(target.applicable_position_id)
+                    : '',
+                effective_date: target.effective_date,
+                is_active: target.is_active,
+                formula_type: target.formula_type ?? 'percentage',
+                formula_expression: target.formula_expression ?? '(realisasi / target) * 100',
+                parameters_json: target.parameters_json ?? '{}',
+                reason: '',
+            });
+        }
+        setIndicatorModal(target);
     }
+
+    const indicatorModulePreview = useMemo(() => {
+        if (!indicatorModal) return null;
+        const editingId = indicatorModal !== 'new' ? indicatorModal.id : null;
+        const otherCents = activeIndicatorsAll
+            .filter((i) => i.source_module === indForm.source_module && i.id !== editingId)
+            .reduce((acc, i) => acc + Math.round((Number.parseFloat(i.weight_pct) || 0) * 100), 0);
+        const curVal = Number.parseFloat(indForm.weight_pct);
+        const curCents =
+            indForm.is_active && Number.isFinite(curVal) && curVal > 0
+                ? Math.round(curVal * 100)
+                : 0;
+        const projectedCents = otherCents + curCents;
+        return {
+            otherSum: otherCents / 100,
+            projectedSum: projectedCents / 100,
+            isExact100: projectedCents === 10000,
+        };
+    }, [indicatorModal, activeIndicatorsAll, indForm.source_module, indForm.weight_pct, indForm.is_active]);
+
+    function handleSaveIndicator(e: FormEvent) {
+        e.preventDefault();
+        if (!selectedProfile || !indicatorModal) return;
+        setIndBusy(true);
+
+        if (indicatorModal === 'new') {
+            router.post(
+                `/kpi/profiles/${selectedProfile.id}/indicators`,
+                {
+                    source_module: indForm.source_module,
+                    code: indForm.code.trim().toUpperCase(),
+                    name: indForm.name.trim(),
+                    description: indForm.description.trim() || null,
+                    data_source: indForm.data_source.trim(),
+                    weight_pct: indForm.weight_pct,
+                    min_score: indForm.min_score,
+                    max_score: indForm.max_score,
+                    applicable_position_id: indForm.applicable_position_id
+                        ? Number(indForm.applicable_position_id)
+                        : null,
+                    effective_date: indForm.effective_date || TODAY,
+                    is_active: true,
+                    formula_type: indForm.formula_type,
+                    formula_expression: indForm.formula_expression,
+                    parameters_json: indForm.parameters_json || '{}',
+                    change_notes: 'Inisialisasi formula awal versi 1.',
+                },
+                {
+                    preserveScroll: true,
+                    onFinish: () => setIndBusy(false),
+                    onSuccess: () => setIndicatorModal(null),
+                },
+            );
+        } else {
+            router.post(
+                `/kpi/indicators/${indicatorModal.id}`,
+                {
+                    name: indForm.name.trim(),
+                    description: indForm.description.trim() || null,
+                    data_source: indForm.data_source.trim(),
+                    weight_pct: indForm.weight_pct,
+                    min_score: indForm.min_score,
+                    max_score: indForm.max_score,
+                    applicable_position_id: indForm.applicable_position_id
+                        ? Number(indForm.applicable_position_id)
+                        : null,
+                    is_active: indForm.is_active,
+                    reason: indForm.reason.trim(),
+                },
+                {
+                    preserveScroll: true,
+                    onFinish: () => setIndBusy(false),
+                    onSuccess: () => setIndicatorModal(null),
+                },
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Modal 4: Visual No-Code Rule Builder ("Atur Cara Penilaian")
+    // -------------------------------------------------------------------------
+    const [formulaTarget, setFormulaTarget] = useState<IndicatorRow | null>(null);
+    const [formulaBusy, setFormulaBusy] = useState(false);
+    const [showAdvancedFormula, setShowAdvancedFormula] = useState(false);
+    const [formulaForm, setFormulaForm] = useState({
+        formula_type: 'percentage',
+        formula_expression: '',
+        parameters_json: '{}',
+        effective_date: TODAY,
+        change_notes: '',
+    });
+    const [visualRules, setVisualRules] = useState<VisualRuleFields>(() =>
+        hydrateVisualRuleFields(null),
+    );
+
+    function openFormulaModal(ind: IndicatorRow) {
+        const fType = ind.formula_type ?? 'percentage';
+        const fExpr = ind.formula_expression ?? defaultFormulaTemplateForType(fType).expression;
+        const hydrated = hydrateVisualRuleFields(ind.parameters_json);
+        const formattedJson = prettyJson(ind.parameters_json) || '{}';
+
+        setFormulaTarget(ind);
+        setVisualRules(hydrated);
+        setFormulaForm({
+            formula_type: fType,
+            formula_expression: fExpr,
+            parameters_json: formattedJson,
+            effective_date: TODAY,
+            change_notes: '',
+        });
+        setShowAdvancedFormula(false);
+    }
+
+    function updateVisualRule(patch: Partial<VisualRuleFields>) {
+        if (!formulaTarget) return;
+        const nextRules = { ...visualRules, ...patch };
+        setVisualRules(nextRules);
+        const synced = syncVisualRuleToFormula(
+            formulaForm.formula_type,
+            formulaTarget.code,
+            nextRules,
+            formulaForm.formula_expression,
+        );
+        setFormulaForm((prev) => ({
+            ...prev,
+            formula_expression: synced.expression,
+            parameters_json: synced.parametersJson,
+        }));
+    }
+
+    function handleFormulaTypeChange(nextType: string) {
+        if (!formulaTarget) return;
+        const def = defaultFormulaTemplateForType(nextType);
+        const baseExpr =
+            formulaForm.formula_expression.trim() === ''
+                ? def.expression
+                : formulaForm.formula_expression;
+        const synced = syncVisualRuleToFormula(nextType, formulaTarget.code, visualRules, baseExpr);
+        setFormulaForm((prev) => ({
+            ...prev,
+            formula_type: nextType,
+            formula_expression: synced.expression,
+            parameters_json: synced.parametersJson,
+        }));
+    }
+
+    const formulaPreviewLines = useMemo(() => {
+        if (!formulaTarget) return [];
+        return buildFormulaPreviewLines(
+            formulaForm.formula_type,
+            formulaTarget.code,
+            visualRules,
+            smvEnabled,
+        );
+    }, [formulaTarget, formulaForm.formula_type, visualRules, smvEnabled]);
 
     function handlePublishFormula(e: FormEvent) {
         e.preventDefault();
         if (!formulaTarget) return;
+        setFormulaBusy(true);
         router.post(`/kpi/indicators/${formulaTarget.id}/formulas`, formulaForm, {
             preserveScroll: true,
+            onFinish: () => setFormulaBusy(false),
             onSuccess: () => setFormulaTarget(null),
         });
     }
+
+    // -------------------------------------------------------------------------
+    // Navigation & Sync Helpers
+    // -------------------------------------------------------------------------
+    function selectProfile(pid: number) {
+        router.get(
+            '/kpi',
+            { profile_id: pid },
+            { preserveScroll: true, preserveState: true },
+        );
+    }
+
+    function openFormulaHistoryDrawer(indicatorId: number) {
+        router.get(
+            '/kpi',
+            {
+                profile_id: selectedProfile?.id,
+                history_indicator_id: indicatorId,
+            },
+            { preserveScroll: true, preserveState: true },
+        );
+    }
+
+    function closeFormulaHistoryDrawer() {
+        router.get(
+            '/kpi',
+            { profile_id: selectedProfile?.id },
+            { preserveScroll: true, preserveState: true },
+        );
+    }
+
+    const historyIndicator = useMemo(
+        () =>
+            filters.historyIndicatorId
+                ? indicators.find((i) => i.id === filters.historyIndicatorId) ?? null
+                : null,
+        [indicators, filters.historyIndicatorId],
+    );
 
     function handleSyncSimplified() {
         setSyncing(true);
@@ -413,50 +856,66 @@ export default function KpiIndex({
         );
     }
 
+    const formulaCodeUpper = (formulaTarget?.code ?? '').toUpperCase();
+
     return (
         <div className="min-h-screen bg-slate-50 text-slate-900">
-            <Head title="Konfigurasi KPI & Bobot — EPMS" />
+            <Head title="Konfigurasi KPI & Aturan Penilaian — EPMS" />
             <AppHeader active="kpi" />
 
             <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
-                {/* Page Header */}
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                        <h1 className="text-xl font-bold text-slate-900">
-                            Konfigurasi KPI, Bobot Modul & Versi Rumus
-                        </h1>
-                        <p className="mt-0.5 text-xs text-slate-600">
-                            Bobot sumber wajib tepat 100.00%. Setiap perubahan bobot dan rumus tersimpan
-                            sebagai versi baru yang tidak menimpa histori penilaian lampau.
+                {/* Header */}
+                <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+                    <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.015em] text-slate-900">
+                                Konfigurasi KPI &amp; Aturan Penilaian
+                            </h1>
+                            <span className="inline-flex items-center rounded-md border border-[#D8E5F8] bg-[#EEF4FC] px-2 py-0.5 text-[11px] font-semibold text-[#1E4D8C] whitespace-nowrap">
+                                {smvEnabled ? 'Mode SMV' : 'Mode Line Non-SMV'}
+                            </span>
+                        </div>
+                        <p className="mt-1 text-xs sm:text-sm text-slate-500">
+                            Atur pembagian bobot nilai akhir (total 100%) dan aspek penilaian
+                            otomatis untuk setiap departemen PT YoungHyun Star.
                         </p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                        <span
-                            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ring-1 ${
-                                smvEnabled
-                                    ? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
-                                    : 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
-                            }`}
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 self-start lg:self-center">
+                        <button
+                            type="button"
+                            onClick={() => setShowGuide((v) => !v)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#C7DCF5] bg-[#EEF4FC] px-3 py-2 text-xs font-semibold text-[#1E4D8C] hover:bg-[#DCEAF9] transition-colors cursor-pointer whitespace-nowrap"
                         >
-                            Mode Aktif: {smvEnabled ? 'SMV & IE Standard' : 'Line Produksi & SPV (Non-SMV)'}
-                        </span>
+                            <HelpCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            <span>{showGuide ? 'Tutup Panduan' : 'Cara Kerja KPI'}</span>
+                        </button>
+
                         {canManage && (
                             <button
                                 type="button"
                                 disabled={syncing}
                                 onClick={handleSyncSimplified}
-                                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E4E7EC] bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
                             >
-                                {syncing ? 'Menyinkronkan...' : 'Sinkronkan Profil Standar'}
+                                <RefreshCw
+                                    className={`w-3.5 h-3.5 shrink-0 ${syncing ? 'animate-spin' : ''}`}
+                                    aria-hidden="true"
+                                />
+                                <span>
+                                    {syncing ? 'Menyinkronkan...' : 'Sinkronkan Profil Standar'}
+                                </span>
                             </button>
                         )}
+
                         {canManage && (
                             <button
                                 type="button"
                                 onClick={() => openProfileModal('new')}
-                                className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E4D8C] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#173D70] transition-colors cursor-pointer whitespace-nowrap"
                             >
-                                + Profil KPI
+                                <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                                <span>Buat Profil KPI Baru</span>
                             </button>
                         )}
                     </div>
@@ -464,19 +923,21 @@ export default function KpiIndex({
 
                 {/* Toast & Validation Alerts */}
                 {toast && (
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800">
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
                         <p className="font-semibold">{toast}</p>
                         {syncSummary && (
-                            <p className="mt-1 text-[11px] text-emerald-700">
-                                Mode: {syncSummary.smv_enabled ? 'SMV' : 'Line Non-SMV'} · Profil dipindai:{' '}
-                                {syncSummary.profiles_scanned} · Diperbarui: {syncSummary.profiles_updated} ·
-                                Indikator baru: {syncSummary.indicators_created} · Diperbarui:{' '}
+                            <p className="mt-1 text-[11px] text-emerald-800">
+                                Mode: {syncSummary.smv_enabled ? 'SMV' : 'Line Non-SMV'} · Profil
+                                dipindai: {syncSummary.profiles_scanned} · Diperbarui:{' '}
+                                {syncSummary.profiles_updated} · Indikator baru:{' '}
+                                {syncSummary.indicators_created} · Diperbarui:{' '}
                                 {syncSummary.indicators_updated} · Dinonaktifkan:{' '}
                                 {syncSummary.indicators_deactivated}
                             </p>
                         )}
                     </div>
                 )}
+
                 {Object.keys(errors).length > 0 && (
                     <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
                         <p className="font-semibold">Validasi gagal:</p>
@@ -490,565 +951,1019 @@ export default function KpiIndex({
                     </div>
                 )}
 
-                <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-                    {/* Left Column: Profile Directory */}
-                    <aside className="lg:col-span-4 space-y-4">
-                        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-                            <form
-                                onSubmit={(e) => {
-                                    e.preventDefault();
-                                    applyQuery({ search: searchInput });
-                                }}
-                                className="flex gap-2"
-                            >
-                                <input
-                                    type="text"
-                                    value={searchInput}
-                                    onChange={(e) => setSearchInput(e.target.value)}
-                                    placeholder="Cari kode / nama profil KPI..."
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
-                                />
-                                <button
-                                    type="submit"
-                                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer"
-                                >
-                                    Cari
-                                </button>
-                            </form>
-
-                            <div className="space-y-1.5 max-h-[540px] overflow-y-auto pr-1">
-                                {profiles.map((p) => {
-                                    const active = selectedProfile?.id === p.id;
-                                    return (
-                                        <button
-                                            key={p.id}
-                                            type="button"
-                                            onClick={() => applyQuery({ profile_id: p.id, history_indicator_id: null })}
-                                            className={`w-full rounded-lg border p-3 text-left transition cursor-pointer ${
-                                                active
-                                                    ? 'border-indigo-600 bg-indigo-50/70'
-                                                    : 'border-slate-200 bg-white hover:bg-slate-50'
-                                            }`}
-                                        >
-                                            <div className="flex items-center justify-between gap-2">
-                                                <span className="font-mono text-[11px] font-bold text-indigo-700">
-                                                    {p.code}
-                                                </span>
-                                                <span
-                                                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                                        p.is_active
-                                                            ? 'bg-emerald-50 text-emerald-700'
-                                                            : 'bg-slate-100 text-slate-600'
-                                                    }`}
-                                                >
-                                                    {p.is_active ? `Aktif · v${p.version}` : 'Nonaktif'}
-                                                </span>
-                                            </div>
-                                            <p className="mt-1 text-xs font-semibold text-slate-900">{p.name}</p>
-                                            <p className="mt-0.5 text-[11px] text-slate-500">
-                                                {p.department_name ?? 'Semua Departemen'} · Job family:{' '}
-                                                <span className="font-mono">{p.job_family}</span>
-                                            </p>
-                                        </button>
-                                    );
-                                })}
-                                {profiles.length === 0 && (
-                                    <p className="py-6 text-center text-xs text-slate-500">
-                                        Belum ada profil KPI sesuai pencarian.
+                {/* Collapsible Plain-Language 3-Step Guide */}
+                {showGuide && (
+                    <div className="rounded-xl border border-[#C7DCF5] bg-[#EEF4FC]/70 p-4">
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-slate-700">
+                            <div className="flex items-start gap-2.5">
+                                <span className="h-6 w-6 rounded-full bg-[#1E4D8C] text-white font-semibold flex items-center justify-center shrink-0">
+                                    1
+                                </span>
+                                <div>
+                                    <p className="font-semibold text-slate-900">
+                                        Pilih Departemen di Kiri
                                     </p>
-                                )}
+                                    <p className="mt-0.5 text-slate-600">
+                                        Tiap departemen punya komposisi bobot berbeda. Departemen
+                                        non-produksi (mis. <em>Security, Office, Driver</em>) tidak
+                                        memakai penilaian mesin/IE (0%).
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="flex items-start gap-2.5">
+                                <span className="h-6 w-6 rounded-full bg-[#1E4D8C] text-white font-semibold flex items-center justify-center shrink-0">
+                                    2
+                                </span>
+                                <div>
+                                    <p className="font-semibold text-slate-900">
+                                        Nilai Akhir = Gabungan 6 Sumber (100%)
+                                    </p>
+                                    <p className="mt-0.5 text-slate-600">
+                                        Skor tiap sumber (0–100) dikalikan bobotnya lalu
+                                        dijumlahkan. Jika sumber <strong>Wajib Diisi</strong> belum
+                                        ada datanya, status tetap <strong>PENDING</strong> (tidak
+                                        dinilai 0).
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="flex items-start gap-2.5">
+                                <span className="h-6 w-6 rounded-full bg-[#1E4D8C] text-white font-semibold flex items-center justify-center shrink-0">
+                                    3
+                                </span>
+                                <div>
+                                    <p className="font-semibold text-slate-900">
+                                        Perubahan Aman untuk Histori
+                                    </p>
+                                    <p className="mt-0.5 text-slate-600">
+                                        Setiap kali bobot atau rumus diubah, sistem menyimpan versi
+                                        baru mulai tanggal efektifnya — nilai periode bulan lalu
+                                        tidak pernah ikut berubah.
+                                    </p>
+                                </div>
                             </div>
                         </div>
-                    </aside>
+                    </div>
+                )}
 
-                    {/* Right Column: Selected Profile Detail */}
-                    <section className="lg:col-span-8 space-y-6">
+                {/* Split Workspace */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                    {/* Left Department Profile List */}
+                    <div className="lg:col-span-4 xl:col-span-3 bg-white rounded-xl border border-[#E4E7EC] overflow-hidden">
+                        <div className="p-3.5 border-b border-slate-100 space-y-2.5">
+                            <div className="flex items-center justify-between">
+                                <span className="text-xs font-semibold text-slate-800">
+                                    Pilih Departemen
+                                </span>
+                                <span className="text-[11px] text-slate-500 tabular-nums">
+                                    {visibleProfiles.length} profil
+                                </span>
+                            </div>
+                            <div className="flex items-center rounded-lg border border-[#CBD2DC] bg-white px-2.5 focus-within:border-[#1E4D8C] focus-within:ring-2 focus-within:ring-[#1E4D8C]/15">
+                                <Search
+                                    className="w-3.5 h-3.5 text-slate-400 mr-1.5 shrink-0"
+                                    aria-hidden="true"
+                                />
+                                <input
+                                    type="text"
+                                    value={profileSearch}
+                                    onChange={(e) => setProfileSearch(e.target.value)}
+                                    placeholder="Cari departemen..."
+                                    className="w-full py-1.5 text-xs bg-transparent border-0 focus:outline-none"
+                                />
+                            </div>
+                        </div>
+
+                        <div className="epms-scroll-thin divide-y divide-slate-100 max-h-[640px] overflow-y-auto">
+                            {visibleProfiles.map((prof) => {
+                                const isSelected = selectedProfile?.id === prof.id;
+                                return (
+                                    <button
+                                        key={prof.id}
+                                        type="button"
+                                        onClick={() => selectProfile(prof.id)}
+                                        className={`w-full text-left px-3.5 py-3 transition-colors cursor-pointer ${
+                                            isSelected
+                                                ? 'bg-[#1E4D8C] text-white'
+                                                : 'hover:bg-slate-50 text-slate-800'
+                                        }`}
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            <p
+                                                className={`text-xs font-semibold truncate ${
+                                                    isSelected ? 'text-white' : 'text-slate-900'
+                                                }`}
+                                            >
+                                                {prof.display_name}
+                                            </p>
+                                            {prof.covered_employees_count > 0 ? (
+                                                <span
+                                                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 tabular-nums ${
+                                                        isSelected
+                                                            ? 'bg-white/15 text-emerald-200 ring-1 ring-white/25'
+                                                            : 'bg-emerald-50 text-emerald-700'
+                                                    }`}
+                                                >
+                                                    {prof.covered_employees_count.toLocaleString('id-ID')}{' '}
+                                                    org
+                                                </span>
+                                            ) : (
+                                                <span
+                                                    className={`text-[10px] px-1.5 py-0.5 rounded-full shrink-0 ${
+                                                        isSelected
+                                                            ? 'bg-white/15 text-blue-100'
+                                                            : 'bg-slate-100 text-slate-500'
+                                                    }`}
+                                                >
+                                                    Template
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div
+                                            className={`mt-1 flex items-center justify-between gap-2 text-[11px] ${
+                                                isSelected ? 'text-blue-100/90' : 'text-slate-500'
+                                            }`}
+                                        >
+                                            <span className="font-mono text-[10px] truncate">
+                                                {prof.code}
+                                            </span>
+                                            <span className="shrink-0 tabular-nums">
+                                                {prof.indicators_count} aspek
+                                            </span>
+                                        </div>
+                                    </button>
+                                );
+                            })}
+                            {visibleProfiles.length === 0 && (
+                                <div className="p-6 text-center text-xs text-slate-500">
+                                    Departemen tidak ditemukan.
+                                </div>
+                            )}
+                        </div>
+
+                        {extraTemplateProfiles.length > 0 && profileSearch.trim() === '' && (
+                            <div className="p-2.5 border-t border-slate-100 bg-slate-50/70">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowExtraTemplates((v) => !v)}
+                                    className="w-full text-center text-[11px] font-medium text-slate-600 hover:text-slate-900 py-1 cursor-pointer"
+                                >
+                                    {showExtraTemplates
+                                        ? 'Sembunyikan template tambahan (0 org)'
+                                        : `Lihat ${extraTemplateProfiles.length} template tambahan lainnya`}
+                                </button>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Right Selected Profile Detail */}
+                    <div className="lg:col-span-8 xl:col-span-9 space-y-5 min-w-0">
                         {selectedProfile ? (
                             <>
-                                {/* Selected Profile Summary Card */}
-                                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                                    <div className="flex flex-wrap items-start justify-between gap-3">
-                                        <div>
-                                            <div className="flex items-center gap-2">
-                                                <span className="rounded bg-indigo-50 px-2 py-0.5 font-mono text-xs font-bold text-indigo-700">
+                                {/* Profile Overview Card */}
+                                <div className="bg-white rounded-xl border border-[#E4E7EC] p-5">
+                                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                                        <div className="min-w-0">
+                                            <div className="flex items-center gap-2 flex-wrap">
+                                                <h2 className="text-lg font-semibold tracking-[-0.01em] text-slate-900">
+                                                    {selectedProfile.display_name}
+                                                </h2>
+                                                <span className="font-mono text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-600">
                                                     {selectedProfile.code}
                                                 </span>
-                                                <span className="text-xs text-slate-500">
-                                                    Berlaku {selectedProfile.effective_date} · v{selectedProfile.version}
+                                                <span
+                                                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                                        selectedProfile.is_active
+                                                            ? 'bg-emerald-50 text-emerald-700'
+                                                            : 'bg-slate-100 text-slate-500'
+                                                    }`}
+                                                >
+                                                    {selectedProfile.is_active
+                                                        ? 'Aktif'
+                                                        : 'Nonaktif'}
                                                 </span>
                                             </div>
-                                            <h2 className="mt-1 text-base font-bold text-slate-900">
-                                                {selectedProfile.name}
-                                            </h2>
                                             {selectedProfile.description && (
-                                                <p className="mt-1 text-xs text-slate-600">
+                                                <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
                                                     {selectedProfile.description}
                                                 </p>
                                             )}
+
+                                            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500">
+                                                {selectedProfile.covered_employees_count > 0 &&
+                                                    (selectedProfile.department_id &&
+                                                    selectedProfile.code !== 'KPI-SEWING' ? (
+                                                        <Link
+                                                            href={`/employees?department_id=${selectedProfile.department_id}&status=active`}
+                                                            className="inline-flex items-center gap-1 font-medium text-[#1E4D8C] hover:underline"
+                                                        >
+                                                            <Users
+                                                                className="w-3.5 h-3.5"
+                                                                aria-hidden="true"
+                                                            />
+                                                            <span>
+                                                                Berlaku untuk{' '}
+                                                                {selectedProfile.covered_employees_count.toLocaleString(
+                                                                    'id-ID',
+                                                                )}{' '}
+                                                                karyawan aktif →
+                                                            </span>
+                                                        </Link>
+                                                    ) : (
+                                                        <span className="inline-flex items-center gap-1 font-medium text-slate-700">
+                                                            <Users
+                                                                className="w-3.5 h-3.5 text-emerald-600"
+                                                                aria-hidden="true"
+                                                            />
+                                                            <span>
+                                                                Berlaku untuk{' '}
+                                                                {selectedProfile.covered_employees_count.toLocaleString(
+                                                                    'id-ID',
+                                                                )}{' '}
+                                                                karyawan aktif
+                                                            </span>
+                                                        </span>
+                                                    ))}
+                                                <span>
+                                                    Mulai berlaku:{' '}
+                                                    <strong className="text-slate-800">
+                                                        {formatIdDate(
+                                                            selectedProfile.effective_date,
+                                                        )}
+                                                    </strong>
+                                                </span>
+                                                <span>
+                                                    Revisi:{' '}
+                                                    <strong className="text-slate-800">
+                                                        Versi {selectedProfile.version}
+                                                    </strong>
+                                                </span>
+                                            </div>
                                         </div>
+
                                         {canManage && (
                                             <button
                                                 type="button"
                                                 onClick={() => openProfileModal(selectedProfile)}
-                                                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD2DC] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0 whitespace-nowrap"
                                             >
-                                                Ubah Profil
+                                                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                                                Edit Profil
                                             </button>
                                         )}
                                     </div>
                                 </div>
 
-                                {/* Module Weights Editor */}
-                                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                {/* Card 1: Visual 100% Weight Breakdown */}
+                                <div className="bg-white rounded-xl border border-[#E4E7EC] p-5 space-y-4">
+                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                         <div>
-                                            <h3 className="text-sm font-bold text-slate-900">
-                                                Bobot Sumber Penilaian (Harus Total 100.00%)
+                                            <h3 className="text-sm font-semibold text-slate-900">
+                                                1. Pembagian Bobot Nilai Akhir (Total 100%)
                                             </h3>
-                                            <p className="text-[11px] text-slate-500">
-                                                Perubahan bobot otomatis menerbitkan versi baru yang tidak mengubah histori lama.
+                                            <p className="text-xs text-slate-500 mt-0.5">
+                                                Menentukan seberapa besar pengaruh masing-masing
+                                                departemen penilai terhadap skor akhir karyawan.
                                             </p>
                                         </div>
-                                        <div className="flex items-center gap-2">
-                                            <span
-                                                className={`rounded-full px-3 py-1 text-xs font-bold ring-1 ${
-                                                    totalWeightCents === 10000
-                                                        ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
-                                                        : 'bg-red-50 text-red-700 ring-red-600/20'
-                                                }`}
-                                            >
-                                                Total: {(totalWeightCents / 100).toFixed(2)}%
-                                            </span>
+                                        <div className="flex items-center gap-2 shrink-0">
                                             <button
                                                 type="button"
-                                                onClick={() => setShowWeightHistory((v) => !v)}
-                                                className="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                                onClick={() => setShowWeightHistoryDrawer(true)}
+                                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E4E7EC] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
                                             >
-                                                {showWeightHistory ? 'Tutup Histori' : `Histori Bobot (${weightHistory.length})`}
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    <form onSubmit={handleSaveWeights} className="space-y-4">
-                                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                                            {SOURCE_MODULES.map((m) => (
-                                                <div
-                                                    key={m.key}
-                                                    className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2"
-                                                >
-                                                    <div className="flex items-center justify-between">
-                                                        <span className="text-xs font-semibold text-slate-800">
-                                                            {m.label}
-                                                        </span>
-                                                        <label className="flex items-center gap-1 text-[11px] text-slate-600">
-                                                            <input
-                                                                type="checkbox"
-                                                                disabled={!canManage}
-                                                                checked={weightEdits[m.key]?.required ?? false}
-                                                                onChange={(e) =>
-                                                                    setWeightEdits((prev) => ({
-                                                                        ...prev,
-                                                                        [m.key]: {
-                                                                            ...prev[m.key],
-                                                                            required: e.target.checked,
-                                                                        },
-                                                                    }))
-                                                                }
-                                                            />
-                                                            Wajib
-                                                        </label>
-                                                    </div>
-                                                    <div className="flex items-center gap-1.5">
-                                                        <input
-                                                            type="number"
-                                                            step="0.01"
-                                                            min="0"
-                                                            max="100"
-                                                            disabled={!canManage}
-                                                            value={weightEdits[m.key]?.weight ?? '0.00'}
-                                                            onChange={(e) =>
-                                                                setWeightEdits((prev) => ({
-                                                                    ...prev,
-                                                                    [m.key]: {
-                                                                        ...prev[m.key],
-                                                                        weight: e.target.value,
-                                                                    },
-                                                                }))
-                                                            }
-                                                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono focus:border-indigo-500 focus:outline-none"
-                                                        />
-                                                        <span className="text-xs text-slate-500">%</span>
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        </div>
-
-                                        {canManage && (
-                                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 items-end">
-                                                <div className="sm:col-span-3">
-                                                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                                                        Tanggal Berlaku
-                                                    </label>
-                                                    <input
-                                                        type="date"
-                                                        required
-                                                        value={weightEffDate}
-                                                        onChange={(e) => setWeightEffDate(e.target.value)}
-                                                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-                                                    />
-                                                </div>
-                                                <div className="sm:col-span-6">
-                                                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                                                        Catatan Perubahan Bobot (min 5 karakter)
-                                                    </label>
-                                                    <input
-                                                        type="text"
-                                                        required
-                                                        minLength={5}
-                                                        value={weightNotes}
-                                                        onChange={(e) => setWeightNotes(e.target.value)}
-                                                        placeholder="Alasan penyesuaian bobot modul KPI..."
-                                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-                                                    />
-                                                </div>
-                                                <div className="sm:col-span-3 flex justify-end">
-                                                    <button
-                                                        type="submit"
-                                                        disabled={savingWeights}
-                                                        className="w-full rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
-                                                    >
-                                                        {savingWeights ? 'Menyimpan...' : 'Simpan Bobot Baru'}
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        )}
-                                    </form>
-
-                                    {showWeightHistory && weightHistory.length > 0 && (
-                                        <div className="mt-3 border-t border-slate-200 pt-3 overflow-x-auto">
-                                            <table className="w-full text-left text-xs">
-                                                <thead className="text-[11px] text-slate-500 border-b border-slate-200">
-                                                    <tr>
-                                                        <th className="py-1.5 pr-3">Versi</th>
-                                                        <th className="py-1.5 pr-3">Modul</th>
-                                                        <th className="py-1.5 pr-3">Bobot</th>
-                                                        <th className="py-1.5 pr-3">Berlaku</th>
-                                                        <th className="py-1.5">Catatan</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody className="divide-y divide-slate-100">
-                                                    {weightHistory.slice(0, 18).map((w, idx) => (
-                                                        <tr key={`${w.source_module}-${w.version}-${idx}`}>
-                                                            <td className="py-1.5 pr-3 font-mono">v{w.version}</td>
-                                                            <td className="py-1.5 pr-3">{w.source_label}</td>
-                                                            <td className="py-1.5 pr-3 font-mono">{w.weight_pct}%</td>
-                                                            <td className="py-1.5 pr-3">{w.effective_date}</td>
-                                                            <td className="py-1.5 text-slate-600">
-                                                                {w.change_notes ?? '-'}
-                                                            </td>
-                                                        </tr>
-                                                    ))}
-                                                </tbody>
-                                            </table>
-                                        </div>
-                                    )}
-                                </div>
-
-                                {/* Indicators & Formulas */}
-                                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <div>
-                                            <h3 className="text-sm font-bold text-slate-900">
-                                                Indikator & Rumus Penilaian ({indicators.length})
-                                            </h3>
-                                            <div className="mt-1 flex flex-wrap gap-1.5">
-                                                {Object.entries(moduleWeightSums).map(([modKey, sumStr]) => (
-                                                    <span
-                                                        key={modKey}
-                                                        className={`rounded px-2 py-0.5 text-[10px] font-mono ${
-                                                            sumStr === '100.00'
-                                                                ? 'bg-emerald-50 text-emerald-700'
-                                                                : 'bg-amber-50 text-amber-700'
-                                                        }`}
-                                                    >
-                                                        {modKey}: {sumStr}%
-                                                    </span>
-                                                ))}
-                                            </div>
-                                        </div>
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <label className="flex items-center gap-1.5 text-xs text-slate-600">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={filters.showArchived}
-                                                    onChange={(e) => applyQuery({ show_archived: e.target.checked })}
+                                                <History
+                                                    className="w-3.5 h-3.5"
+                                                    aria-hidden="true"
                                                 />
-                                                Tampilkan Arsip
-                                            </label>
+                                                Riwayat
+                                            </button>
                                             {canManage && (
                                                 <button
                                                     type="button"
-                                                    onClick={() => setCreateIndOpen(true)}
-                                                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
+                                                    onClick={openWeightModal}
+                                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E4D8C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer whitespace-nowrap"
                                                 >
-                                                    + Indikator
+                                                    <SlidersHorizontal
+                                                        className="w-3.5 h-3.5"
+                                                        aria-hidden="true"
+                                                    />
+                                                    Ubah Bobot
                                                 </button>
                                             )}
                                         </div>
                                     </div>
 
-                                    {/* Source filter pills */}
-                                    <div className="flex flex-wrap gap-1.5">
-                                        <button
-                                            type="button"
-                                            onClick={() => applyQuery({ source: null })}
-                                            className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
-                                                !filters.source
-                                                    ? 'bg-indigo-600 text-white'
-                                                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                                            }`}
-                                        >
-                                            Semua Modul
-                                        </button>
-                                        {SOURCE_MODULES.map((m) => (
-                                            <button
-                                                key={m.key}
-                                                type="button"
-                                                onClick={() => applyQuery({ source: m.key })}
-                                                className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
-                                                    filters.source === m.key
-                                                        ? 'bg-indigo-600 text-white'
-                                                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                                                }`}
-                                            >
-                                                {m.label}
-                                            </button>
-                                        ))}
+                                    {/* Stacked Horizontal 100% Proportion Bar */}
+                                    <div>
+                                        <div className="h-3.5 w-full rounded-full bg-slate-100 overflow-hidden flex gap-0.5">
+                                            {SOURCE_MODULES.map((src) => {
+                                                const info = weightsBySource[src.key];
+                                                if (info.pct <= 0) return null;
+                                                return (
+                                                    <div
+                                                        key={src.key}
+                                                        className={`h-full ${src.barColorClass} transition-all`}
+                                                        style={{ width: `${info.pct}%` }}
+                                                        title={`${src.shortLabel}: ${info.pctStr}%`}
+                                                    />
+                                                );
+                                            })}
+                                        </div>
+                                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                                            {SOURCE_MODULES.map((src) => {
+                                                const info = weightsBySource[src.key];
+                                                if (info.pct <= 0) return null;
+                                                return (
+                                                    <span
+                                                        key={src.key}
+                                                        className="inline-flex items-center gap-1.5"
+                                                    >
+                                                        <span
+                                                            className={`h-2.5 w-2.5 rounded-sm ${src.barColorClass}`}
+                                                        />
+                                                        <span>
+                                                            {src.shortLabel}{' '}
+                                                            <strong className="tabular-nums">
+                                                                {info.pctStr}%
+                                                            </strong>
+                                                        </span>
+                                                    </span>
+                                                );
+                                            })}
+                                        </div>
                                     </div>
 
-                                    <div className="overflow-x-auto">
-                                        <table className="w-full text-left text-xs">
-                                            <thead className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500">
-                                                <tr>
-                                                    <th className="px-3 py-2">Indikator</th>
-                                                    <th className="px-3 py-2">Modul</th>
-                                                    <th className="px-3 py-2">Bobot</th>
-                                                    <th className="px-3 py-2">Rumus Aktif</th>
-                                                    <th className="px-3 py-2 text-right">Aksi</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody className="divide-y divide-slate-100">
-                                                {indicators.map((ind) => (
-                                                    <tr key={ind.id} className={!ind.is_active ? 'opacity-60' : ''}>
-                                                        <td className="px-3 py-2.5 align-top">
-                                                            <p className="font-mono text-[11px] font-bold text-indigo-700">
-                                                                {ind.code}
-                                                            </p>
-                                                            <p className="font-semibold text-slate-900">{ind.name}</p>
-                                                            <p className="text-[11px] text-slate-500">
-                                                                Sumber: {ind.data_source}
-                                                                {ind.applicable_position_name
-                                                                    ? ` · Jabatan: ${ind.applicable_position_name}`
-                                                                    : ''}
-                                                            </p>
-                                                        </td>
-                                                        <td className="px-3 py-2.5 align-top">
-                                                            <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-                                                                {ind.source_label}
+                                    {/* 6 Plain-Language Source Cards */}
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                                        {SOURCE_MODULES.map((src) => {
+                                            const info = weightsBySource[src.key];
+                                            const isUnused = info.pct <= 0;
+                                            const srcIndCount =
+                                                indicatorCountsBySource[src.key] ?? 0;
+                                            return (
+                                                <div
+                                                    key={src.key}
+                                                    className={`rounded-xl border p-3.5 transition ${
+                                                        isUnused
+                                                            ? 'border-slate-200/70 bg-slate-50/40 opacity-70'
+                                                            : 'border-[#E4E7EC] bg-white hover:border-[#CBD2DC]'
+                                                    }`}
+                                                >
+                                                    <div className="flex items-start justify-between gap-2">
+                                                        <div className="flex items-center gap-2 min-w-0">
+                                                            <span
+                                                                className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                                                                    isUnused
+                                                                        ? 'bg-slate-300'
+                                                                        : src.barColorClass
+                                                                }`}
+                                                            />
+                                                            <span className="text-xs font-semibold text-slate-900 truncate">
+                                                                {src.shortLabel}
                                                             </span>
-                                                        </td>
-                                                        <td className="px-3 py-2.5 align-top font-mono font-semibold">
-                                                            {ind.weight_pct}%
-                                                        </td>
-                                                        <td className="px-3 py-2.5 align-top">
-                                                            <p className="font-medium text-slate-800">
-                                                                {ind.formula_type_label ?? '-'} (v{ind.version})
-                                                            </p>
-                                                            <p className="mt-0.5 font-mono text-[11px] text-slate-600 break-all max-w-xs">
-                                                                {ind.formula_expression ?? '-'}
-                                                            </p>
-                                                        </td>
-                                                        <td className="px-3 py-2.5 align-top text-right space-x-1 whitespace-nowrap">
-                                                            <button
-                                                                type="button"
-                                                                onClick={() =>
-                                                                    applyQuery({ history_indicator_id: ind.id })
-                                                                }
-                                                                className="rounded border border-slate-300 px-2 py-1 text-[11px] hover:bg-slate-50 cursor-pointer"
-                                                            >
-                                                                Histori
-                                                            </button>
-                                                            {canManage && (
-                                                                <>
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => {
-                                                                            setEditInd(ind);
-                                                                            setEditIndForm({
-                                                                                name: ind.name,
-                                                                                description: ind.description ?? '',
-                                                                                data_source: ind.data_source,
-                                                                                weight_pct: ind.weight_pct,
-                                                                                min_score: ind.min_score,
-                                                                                max_score: ind.max_score,
-                                                                                applicable_position_id:
-                                                                                    ind.applicable_position_id
-                                                                                        ? String(ind.applicable_position_id)
-                                                                                        : '',
-                                                                                is_active: ind.is_active,
-                                                                                reason: '',
-                                                                            });
-                                                                        }}
-                                                                        className="rounded border border-slate-300 px-2 py-1 text-[11px] hover:bg-slate-50 cursor-pointer"
-                                                                    >
-                                                                        Edit
-                                                                    </button>
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => {
-                                                                            setFormulaTarget(ind);
-                                                                            setFormulaForm({
-                                                                                formula_type:
-                                                                                    ind.formula_type ?? 'percentage',
-                                                                                formula_expression:
-                                                                                    ind.formula_expression ?? 'score',
-                                                                                parameters_json:
-                                                                                    ind.parameters_json ?? '{}',
-                                                                                effective_date: TODAY,
-                                                                                change_notes: '',
-                                                                            });
-                                                                        }}
-                                                                        className="rounded bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 cursor-pointer"
-                                                                    >
-                                                                        Rumus Baru
-                                                                    </button>
-                                                                </>
-                                                            )}
-                                                        </td>
-                                                    </tr>
-                                                ))}
-                                                {indicators.length === 0 && (
-                                                    <tr>
-                                                        <td
-                                                            colSpan={5}
-                                                            className="px-3 py-8 text-center text-slate-500"
+                                                        </div>
+                                                        <span
+                                                            className={`text-[10px] font-medium px-2 py-0.5 rounded-full shrink-0 ${
+                                                                isUnused
+                                                                    ? 'bg-slate-100 text-slate-500'
+                                                                    : info.required
+                                                                      ? 'bg-[#EEF4FC] text-[#1E4D8C]'
+                                                                      : 'bg-amber-50 text-amber-700'
+                                                            }`}
                                                         >
-                                                            Belum ada indikator pada filter ini.
-                                                        </td>
-                                                    </tr>
-                                                )}
-                                            </tbody>
-                                        </table>
+                                                            {isUnused
+                                                                ? 'Tidak Dinilai'
+                                                                : info.required
+                                                                  ? 'Wajib'
+                                                                  : 'Opsional (>0%)'}
+                                                        </span>
+                                                    </div>
+                                                    <div className="mt-2 flex items-baseline justify-between gap-2">
+                                                        <p
+                                                            className={`text-2xl font-bold tracking-tight tabular-nums ${
+                                                                isUnused
+                                                                    ? 'text-slate-400'
+                                                                    : 'text-slate-900'
+                                                            }`}
+                                                        >
+                                                            {info.pctStr}%
+                                                        </p>
+                                                        {!isUnused && (
+                                                            <span className="text-[11px] text-slate-500 tabular-nums">
+                                                                {srcIndCount > 0
+                                                                    ? `${srcIndCount} indikator aktif`
+                                                                    : 'Standar sistem'}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <p className="mt-1 text-[11px] text-slate-500 leading-snug">
+                                                        {src.plainDescription(smvEnabled)}
+                                                    </p>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+
+                                    <div className="rounded-lg bg-slate-50 border border-[#E4E7EC] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                                        <span>
+                                            <strong>Aturan Adil:</strong> Jika sumber bertanda{' '}
+                                            <em>Wajib Diisi</em> belum lengkap datanya, nilai
+                                            karyawan berstatus <strong>PENDING</strong> (tidak
+                                            pernah dianggap 0).
+                                        </span>
+                                        <span className="font-semibold text-emerald-700 tabular-nums shrink-0">
+                                            Total Bobot: {activeWeightSum}%
+                                        </span>
                                     </div>
                                 </div>
 
-                                {/* Formula Version History Panel */}
-                                {filters.historyIndicatorId && (
-                                    <div className="rounded-xl border border-indigo-200 bg-white p-5 shadow-xs space-y-3">
-                                        <div className="flex items-center justify-between">
-                                            <h3 className="text-sm font-bold text-slate-900">
-                                                Riwayat Versi Rumus Indikator #{filters.historyIndicatorId}
+                                {/* Card 2: Plain-Language Active Indicators & Formulas (Grouped by Module) */}
+                                <div className="bg-white rounded-xl border border-[#E4E7EC] overflow-hidden">
+                                    <div className="px-5 py-4 border-b border-[#E4E7EC] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                        <div>
+                                            <h3 className="text-sm font-semibold text-slate-900">
+                                                2. Rincian Aspek yang Dinilai (
+                                                {activeIndicatorsAll.length} Indikator Aktif)
                                             </h3>
-                                            <button
-                                                type="button"
-                                                onClick={() => applyQuery({ history_indicator_id: null })}
-                                                className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
-                                            >
-                                                Tutup
-                                            </button>
+                                            <p className="text-xs text-slate-500 mt-0.5">
+                                                Setiap indikator dihitung otomatis dari data
+                                                operasional aktual — indikator lama yang telah
+                                                diganti tersimpan aman di arsip.
+                                            </p>
                                         </div>
-                                        <div className="space-y-2">
-                                            {formulaHistory.map((fv) => (
-                                                <div
-                                                    key={fv.id}
-                                                    className={`rounded-lg border p-3 text-xs ${
-                                                        fv.is_current
-                                                            ? 'border-indigo-300 bg-indigo-50/50'
-                                                            : 'border-slate-200 bg-slate-50'
+                                        <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+                                            {archivedIndicatorsAll.length > 0 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowArchived((v) => !v)}
+                                                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                                                        showArchived
+                                                            ? 'border-slate-800 bg-slate-100 text-slate-900'
+                                                            : 'border-[#E4E7EC] bg-white text-slate-600 hover:bg-slate-50'
                                                     }`}
                                                 >
-                                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                                        <span className="font-semibold">
-                                                            v{fv.version} · {fv.formula_type_label}
-                                                            {fv.is_current ? ' (Versi Aktif)' : ''}
-                                                        </span>
-                                                        <span className="text-[11px] text-slate-500">
-                                                            Berlaku: {fv.effective_date}
-                                                        </span>
-                                                    </div>
-                                                    <p className="mt-1 font-mono text-[11px] text-slate-700">
-                                                        {fv.formula_expression}
-                                                    </p>
-                                                    <p className="mt-1 text-[11px] text-slate-500">
-                                                        Param: <span className="font-mono">{fv.parameters_json}</span> ·{' '}
-                                                        {fv.change_notes}
-                                                    </p>
-                                                </div>
-                                            ))}
+                                                    <Archive
+                                                        className="w-3.5 h-3.5"
+                                                        aria-hidden="true"
+                                                    />
+                                                    <span>
+                                                        {showArchived
+                                                            ? 'Sembunyikan Arsip'
+                                                            : `Arsip Lama (${archivedIndicatorsAll.length})`}
+                                                    </span>
+                                                </button>
+                                            )}
+                                            {canManage && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openIndicatorModal('new')}
+                                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E4D8C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer whitespace-nowrap"
+                                                >
+                                                    <Plus
+                                                        className="w-3.5 h-3.5"
+                                                        aria-hidden="true"
+                                                    />
+                                                    Tambah Indikator
+                                                </button>
+                                            )}
                                         </div>
                                     </div>
-                                )}
+
+                                    {Object.keys(unbalancedModules).length > 0 && (
+                                        <div className="px-5 py-2.5 bg-amber-50 border-b border-amber-200 flex items-start gap-2 text-xs text-amber-900">
+                                            <AlertTriangle
+                                                className="w-4 h-4 text-amber-600 shrink-0 mt-0.5"
+                                                aria-hidden="true"
+                                            />
+                                            <div>
+                                                <span className="font-semibold">
+                                                    Total bobot internal modul belum 100%:
+                                                </span>
+                                                {Object.entries(unbalancedModules).map(
+                                                    ([modKey, modWarn]) => (
+                                                        <span
+                                                            key={modKey}
+                                                            className="inline-flex items-center gap-1 ml-1 px-1.5 py-0.5 rounded bg-amber-100 font-medium tabular-nums"
+                                                        >
+                                                            {modWarn.label} (
+                                                            {formatPct(modWarn.sum)}%)
+                                                        </span>
+                                                    ),
+                                                )}{' '}
+                                                — sesuaikan bobot indikator aktif di modul tersebut
+                                                agar tepat 100%.
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {/* Source Filter Pills with Active Counts */}
+                                    <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-100 flex items-center gap-1.5 overflow-x-auto">
+                                        <button
+                                            type="button"
+                                            onClick={() => setSourceFilter('')}
+                                            className={`rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                                                sourceFilter === ''
+                                                    ? 'bg-[#1E4D8C] text-white'
+                                                    : 'bg-white border border-[#E4E7EC] text-slate-600 hover:bg-slate-100'
+                                            }`}
+                                        >
+                                            Semua ({activeIndicatorsAll.length})
+                                        </button>
+                                        {SOURCE_MODULES.map((src) => {
+                                            const srcCnt = indicatorCountsBySource[src.key] ?? 0;
+                                            const srcWeight = weightsBySource[src.key]?.pct ?? 0;
+                                            const isModUnbalanced = Boolean(
+                                                unbalancedModules[src.key],
+                                            );
+                                            if (srcCnt === 0 && srcWeight <= 0) return null;
+                                            return (
+                                                <button
+                                                    key={src.key}
+                                                    type="button"
+                                                    onClick={() => setSourceFilter(src.key)}
+                                                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                                                        sourceFilter === src.key
+                                                            ? 'bg-[#1E4D8C] text-white'
+                                                            : 'bg-white border border-[#E4E7EC] text-slate-600 hover:bg-slate-100'
+                                                    }`}
+                                                >
+                                                    <span>
+                                                        {src.shortLabel} ({srcCnt})
+                                                    </span>
+                                                    {isModUnbalanced && (
+                                                        <span
+                                                            className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                                                            title="Total bobot internal modul belum 100%"
+                                                        />
+                                                    )}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+
+                                    {/* Grouped Active Indicators */}
+                                    <div>
+                                        {groupedActiveIndicators.map((group) => {
+                                            const gSrc = group.source;
+                                            const gSrcWeight = weightsBySource[gSrc.key]?.pct ?? 0;
+                                            const gSrcWeightStr =
+                                                weightsBySource[gSrc.key]?.pctStr ?? '0';
+                                            return (
+                                                <div
+                                                    key={gSrc.key}
+                                                    className="border-b border-[#E4E7EC] last:border-b-0"
+                                                >
+                                                    {/* Module Group Header Strip */}
+                                                    <div className="px-5 py-2.5 bg-slate-50/90 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                                                        <div className="flex items-center gap-2 min-w-0">
+                                                            <span
+                                                                className={`h-2.5 w-2.5 rounded-full shrink-0 ${gSrc.barColorClass}`}
+                                                            />
+                                                            <span className="text-xs font-semibold text-slate-900">
+                                                                {gSrc.shortLabel}
+                                                            </span>
+                                                            <span className="text-[11px] text-slate-500">
+                                                                · Porsi Nilai Akhir:{' '}
+                                                                <strong className="text-slate-800">
+                                                                    {gSrcWeight > 0
+                                                                        ? `${gSrcWeightStr}%`
+                                                                        : '0% (Tidak Dinilai)'}
+                                                                </strong>
+                                                            </span>
+                                                        </div>
+                                                        <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                                                            <span className="text-slate-500 tabular-nums">
+                                                                {group.items.length} indikator
+                                                            </span>
+                                                            <span
+                                                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold tabular-nums ${
+                                                                    group.isBalanced
+                                                                        ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20'
+                                                                        : 'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/25'
+                                                                }`}
+                                                            >
+                                                                Total Modul:{' '}
+                                                                {formatPct(group.weightSum)}%{' '}
+                                                                {group.isBalanced ? '✓' : '≠ 100%'}
+                                                            </span>
+                                                        </div>
+                                                    </div>
+
+                                                    <div className="divide-y divide-slate-100">
+                                                        {group.items.map((ind) => {
+                                                            const indW =
+                                                                Number.parseFloat(ind.weight_pct) ||
+                                                                0;
+                                                            const effectivePct =
+                                                                (gSrcWeight * indW) / 100;
+                                                            const isExpanded = Boolean(
+                                                                expandedFormulaIds[ind.id],
+                                                            );
+                                                            const srcMeta =
+                                                                SOURCE_META_MAP[ind.source_module];
+
+                                                            return (
+                                                                <div
+                                                                    key={ind.id}
+                                                                    className="px-5 py-4 hover:bg-slate-50/60 transition-colors"
+                                                                >
+                                                                    <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                                                                        {/* Left: Human Name, Explanation & Plain Data Source */}
+                                                                        <div className="min-w-0 flex-1 space-y-1">
+                                                                            <div className="flex items-center gap-2 flex-wrap">
+                                                                                <span
+                                                                                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${
+                                                                                        srcMeta?.badgeClasses ??
+                                                                                        'bg-slate-100 text-slate-700 ring-slate-300'
+                                                                                    }`}
+                                                                                >
+                                                                                    {srcMeta?.shortLabel ??
+                                                                                        ind.source_label}
+                                                                                </span>
+                                                                                <span className="text-sm font-semibold text-slate-900">
+                                                                                    {ind.name}
+                                                                                </span>
+                                                                                <span className="font-mono text-[10px] text-slate-400">
+                                                                                    {ind.code}
+                                                                                </span>
+                                                                                {ind.applicable_position_name && (
+                                                                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                                                                        Jabatan:{' '}
+                                                                                        {
+                                                                                            ind.applicable_position_name
+                                                                                        }
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
+
+                                                                            {ind.description && (
+                                                                                <p className="text-xs text-slate-600 leading-relaxed">
+                                                                                    {
+                                                                                        ind.description
+                                                                                    }
+                                                                                </p>
+                                                                            )}
+
+                                                                            <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
+                                                                                <span className="inline-flex items-center gap-1">
+                                                                                    <Database
+                                                                                        className="w-3 h-3 text-slate-400 shrink-0"
+                                                                                        aria-hidden="true"
+                                                                                    />
+                                                                                    <span>
+                                                                                        Data:{' '}
+                                                                                        <strong className="font-medium text-slate-700">
+                                                                                            {humanizeDataSource(
+                                                                                                ind.data_source,
+                                                                                            )}
+                                                                                        </strong>
+                                                                                    </span>
+                                                                                </span>
+                                                                                {ind.formula_expression && (
+                                                                                    <>
+                                                                                        <span className="inline-flex items-center gap-1">
+                                                                                            <Calculator
+                                                                                                className="w-3 h-3 text-slate-400 shrink-0"
+                                                                                                aria-hidden="true"
+                                                                                            />
+                                                                                            <span>
+                                                                                                Metode:{' '}
+                                                                                                <strong className="font-medium text-slate-700">
+                                                                                                    {ind.formula_type_label ??
+                                                                                                        ind.formula_type}
+                                                                                                </strong>
+                                                                                            </span>
+                                                                                        </span>
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            onClick={() =>
+                                                                                                setExpandedFormulaIds(
+                                                                                                    (
+                                                                                                        prev,
+                                                                                                    ) => ({
+                                                                                                        ...prev,
+                                                                                                        [ind.id]:
+                                                                                                            !prev[
+                                                                                                                ind
+                                                                                                                    .id
+                                                                                                            ],
+                                                                                                    }),
+                                                                                                )
+                                                                                            }
+                                                                                            className="text-[#1E4D8C] hover:underline font-medium cursor-pointer"
+                                                                                        >
+                                                                                            {isExpanded
+                                                                                                ? 'Sembunyikan rumus'
+                                                                                                : 'Lihat rumus teknis'}
+                                                                                        </button>
+                                                                                    </>
+                                                                                )}
+                                                                            </div>
+
+                                                                            {isExpanded &&
+                                                                                ind.formula_expression && (
+                                                                                    <div className="mt-2 rounded-lg bg-slate-900 text-emerald-300 px-3 py-2 text-[11px] font-mono overflow-x-auto">
+                                                                                        <span className="text-slate-400 select-none">
+                                                                                            v
+                                                                                            {ind.formula_version ??
+                                                                                                ind.version}{' '}
+                                                                                            ·{' '}
+                                                                                        </span>
+                                                                                        {
+                                                                                            ind.formula_expression
+                                                                                        }
+                                                                                    </div>
+                                                                                )}
+                                                                        </div>
+
+                                                                        {/* Right: Weight, Effective Contribution & Actions */}
+                                                                        <div className="flex items-center md:flex-col md:items-end justify-between gap-2 shrink-0">
+                                                                            <div className="text-left md:text-right">
+                                                                                <p className="text-sm font-bold font-mono text-slate-900 tabular-nums">
+                                                                                    {formatPct(
+                                                                                        indW,
+                                                                                    )}
+                                                                                    %{' '}
+                                                                                    <span className="text-[11px] font-sans font-normal text-slate-500">
+                                                                                        di{' '}
+                                                                                        {srcMeta?.shortLabel ??
+                                                                                            ind.source_label}
+                                                                                    </span>
+                                                                                </p>
+                                                                                {gSrcWeight > 0 ? (
+                                                                                    <p className="text-[11px] text-emerald-700 font-medium tabular-nums">
+                                                                                        ≈{' '}
+                                                                                        {formatPct(
+                                                                                            effectivePct,
+                                                                                        )}
+                                                                                        % dari Nilai
+                                                                                        Akhir
+                                                                                    </p>
+                                                                                ) : (
+                                                                                    <p className="text-[11px] text-slate-400">
+                                                                                        Tidak
+                                                                                        dihitung
+                                                                                        (sumber 0%)
+                                                                                    </p>
+                                                                                )}
+                                                                            </div>
+
+                                                                            <div className="inline-flex items-center gap-1.5">
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() =>
+                                                                                        openFormulaHistoryDrawer(
+                                                                                            ind.id,
+                                                                                        )
+                                                                                    }
+                                                                                    className="inline-flex items-center gap-1 rounded-md border border-[#E4E7EC] bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                                                                    title="Lihat Riwayat Versi Rumus"
+                                                                                >
+                                                                                    <History
+                                                                                        className="w-3 h-3"
+                                                                                        aria-hidden="true"
+                                                                                    />
+                                                                                    <span>
+                                                                                        v
+                                                                                        {Math.max(
+                                                                                            1,
+                                                                                            ind.formulas_count,
+                                                                                        )}
+                                                                                    </span>
+                                                                                </button>
+                                                                                {canManage && (
+                                                                                    <>
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            onClick={() =>
+                                                                                                openFormulaModal(
+                                                                                                    ind,
+                                                                                                )
+                                                                                            }
+                                                                                            className="inline-flex items-center gap-1 rounded-md border border-[#C7DCF5] bg-[#EEF4FC] px-2.5 py-1 text-[11px] font-semibold text-[#1E4D8C] hover:bg-[#DCEAF9] cursor-pointer"
+                                                                                            title="Atur Cara Penilaian Indikator Ini"
+                                                                                        >
+                                                                                            <SlidersHorizontal
+                                                                                                className="w-3 h-3"
+                                                                                                aria-hidden="true"
+                                                                                            />
+                                                                                            <span>
+                                                                                                Atur
+                                                                                                Aturan
+                                                                                            </span>
+                                                                                        </button>
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            onClick={() =>
+                                                                                                openIndicatorModal(
+                                                                                                    ind,
+                                                                                                )
+                                                                                            }
+                                                                                            className="inline-flex items-center rounded-md border border-[#E4E7EC] bg-white p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                                                                            title="Edit Nama, Bobot & Status Indikator"
+                                                                                            aria-label={`Edit indikator ${ind.name}`}
+                                                                                        >
+                                                                                            <Pencil
+                                                                                                className="w-3.5 h-3.5"
+                                                                                                aria-hidden="true"
+                                                                                            />
+                                                                                        </button>
+                                                                                    </>
+                                                                                )}
+                                                                            </div>
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+
+                                        {groupedActiveIndicators.length === 0 && (
+                                            <div className="px-5 py-10 text-center text-sm text-slate-500">
+                                                {sourceFilter !== '' &&
+                                                (weightsBySource[sourceFilter as SourceKey]?.pct ??
+                                                    0) > 0
+                                                    ? 'Belum ada indikator khusus pada modul ini — sistem menggunakan standar penilaian bawaan atau Anda dapat menambahkan indikator.'
+                                                    : 'Belum ada indikator aktif untuk filter sumber ini.'}
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* Optional Non-Destructive Archived Indicators Section */}
+                                    {showArchived && filteredArchivedIndicators.length > 0 && (
+                                        <div className="border-t-2 border-[#E4E7EC] bg-slate-50/80">
+                                            <div className="px-5 py-3 border-b border-[#E4E7EC] flex items-center gap-2">
+                                                <Archive
+                                                    className="w-4 h-4 text-slate-500 shrink-0"
+                                                    aria-hidden="true"
+                                                />
+                                                <div>
+                                                    <p className="text-xs font-semibold text-slate-700">
+                                                        Arsip Indikator Nonaktif (
+                                                        {filteredArchivedIndicators.length})
+                                                    </p>
+                                                    <p className="text-[11px] text-slate-500">
+                                                        Tidak digunakan pada penilaian baru —
+                                                        disimpan non-destruktif untuk audit trail
+                                                        &amp; riwayat formula lama.
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <div className="divide-y divide-slate-200/70">
+                                                {filteredArchivedIndicators.map((arch) => {
+                                                    const srcMeta =
+                                                        SOURCE_META_MAP[arch.source_module];
+                                                    return (
+                                                        <div
+                                                            key={arch.id}
+                                                            className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 opacity-80"
+                                                        >
+                                                            <div className="min-w-0 flex-1 space-y-0.5">
+                                                                <div className="flex items-center gap-2 flex-wrap">
+                                                                    <span className="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold bg-slate-200 text-slate-600">
+                                                                        Arsip Nonaktif
+                                                                    </span>
+                                                                    <span className="text-xs font-semibold text-slate-700 line-through decoration-slate-400">
+                                                                        {arch.name}
+                                                                    </span>
+                                                                    <span className="font-mono text-[10px] text-slate-400">
+                                                                        {arch.code}
+                                                                    </span>
+                                                                    <span className="text-[10px] text-slate-500">
+                                                                        (
+                                                                        {srcMeta?.shortLabel ??
+                                                                            arch.source_label}{' '}
+                                                                        · eks{' '}
+                                                                        {formatPct(arch.weight_pct)}
+                                                                        %)
+                                                                    </span>
+                                                                </div>
+                                                                <p className="text-[11px] text-slate-500">
+                                                                    Data lama:{' '}
+                                                                    {humanizeDataSource(
+                                                                        arch.data_source,
+                                                                    )}
+                                                                </p>
+                                                            </div>
+                                                            <div className="inline-flex items-center gap-1.5 shrink-0">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        openFormulaHistoryDrawer(
+                                                                            arch.id,
+                                                                        )
+                                                                    }
+                                                                    className="inline-flex items-center gap-1 rounded-md border border-[#E4E7EC] bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                                                    title="Lihat Riwayat Versi Rumus Lama"
+                                                                >
+                                                                    <History
+                                                                        className="w-3 h-3"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                    <span>
+                                                                        Riwayat v
+                                                                        {Math.max(
+                                                                            1,
+                                                                            arch.formulas_count,
+                                                                        )}
+                                                                    </span>
+                                                                </button>
+                                                                {canManage && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            openIndicatorModal(arch)
+                                                                        }
+                                                                        className="inline-flex items-center rounded-md border border-[#E4E7EC] bg-white p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                                                                        title="Edit / Aktifkan Kembali Indikator"
+                                                                        aria-label={`Aktifkan atau edit ${arch.name}`}
+                                                                    >
+                                                                        <Pencil
+                                                                            className="w-3.5 h-3.5"
+                                                                            aria-hidden="true"
+                                                                        />
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
                             </>
                         ) : (
-                            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
-                                Pilih profil KPI dari daftar sebelah kiri.
+                            <div className="rounded-xl border border-[#E4E7EC] bg-white p-10 text-center text-xs text-slate-500">
+                                Pilih profil KPI dari daftar departemen di sebelah kiri.
                             </div>
                         )}
-                    </section>
+                    </div>
                 </div>
             </main>
 
-            {/* Profile Modal */}
-            {profileModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <form
-                        onSubmit={handleSaveProfile}
-                        className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl space-y-3"
-                    >
-                        <h3 className="text-sm font-bold text-slate-900">
-                            {profileModal === 'new' ? 'Buat Profil KPI Baru' : `Ubah Profil ${profileModal.code}`}
-                        </h3>
-                        <div className="grid grid-cols-2 gap-3 text-xs">
+            {/* MODAL 1: Create / Edit KPI Profile */}
+            <Modal
+                open={profileModal !== null}
+                onClose={() => setProfileModal(null)}
+                preventClose={profBusy}
+                size="lg"
+                title={
+                    profileModal === 'new'
+                        ? 'Buat Profil KPI Baru'
+                        : 'Ubah Profil KPI Departemen'
+                }
+                subtitle="Kelompokkan aturan penilaian berdasarkan departemen atau jabatan tertentu."
+            >
+                {profileModal && (
+                    <form onSubmit={handleSaveProfile} className="space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                             <div>
-                                <label className="block font-medium mb-1">Kode Profil</label>
+                                <label className="block mb-1">Kode Profil *</label>
                                 <input
                                     type="text"
                                     required
                                     value={profForm.code}
-                                    onChange={(e) => setProfForm({ ...profForm, code: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
+                                    onChange={(e) =>
+                                        setProfForm({ ...profForm, code: e.target.value })
+                                    }
+                                    placeholder="Contoh: KPI-SECURITY"
+                                    className="w-full border px-3 py-1.5 font-mono uppercase"
                                 />
                             </div>
-                            <div>
-                                <label className="block font-medium mb-1">Job Family</label>
+                            <div className="sm:col-span-2">
+                                <label className="block mb-1">Nama Profil Departemen *</label>
                                 <input
                                     type="text"
                                     required
-                                    value={profForm.job_family}
-                                    onChange={(e) => setProfForm({ ...profForm, job_family: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                    value={profForm.name}
+                                    onChange={(e) =>
+                                        setProfForm({ ...profForm, name: e.target.value })
+                                    }
+                                    placeholder="Contoh: Security"
+                                    className="w-full border px-3 py-1.5"
                                 />
                             </div>
                         </div>
-                        <div className="text-xs">
-                            <label className="block font-medium mb-1">Nama Profil</label>
-                            <input
-                                type="text"
-                                required
-                                value={profForm.name}
-                                onChange={(e) => setProfForm({ ...profForm, name: e.target.value })}
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
-                            />
-                        </div>
-                        <div className="grid grid-cols-2 gap-3 text-xs">
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                             <div>
-                                <label className="block font-medium mb-1">Departemen (Opsional)</label>
+                                <label className="block mb-1">Departemen Terkait</label>
                                 <select
                                     value={profForm.department_id}
-                                    onChange={(e) => setProfForm({ ...profForm, department_id: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                                    onChange={(e) =>
+                                        setProfForm({
+                                            ...profForm,
+                                            department_id: e.target.value,
+                                            position_id: '',
+                                        })
+                                    }
+                                    className="w-full border px-3 py-1.5"
                                 >
-                                    <option value="">-- Semua --</option>
+                                    <option value="">-- Global / Beberapa Lini --</option>
                                     {departments.map((d) => (
                                         <option key={d.id} value={d.id}>
                                             {d.name}
@@ -1057,290 +1972,684 @@ export default function KpiIndex({
                                 </select>
                             </div>
                             <div>
-                                <label className="block font-medium mb-1">Tanggal Berlaku</label>
+                                <label className="block mb-1">Khusus Jabatan (Opsional)</label>
+                                <select
+                                    value={profForm.position_id}
+                                    disabled={profForm.department_id === ''}
+                                    onChange={(e) =>
+                                        setProfForm({ ...profForm, position_id: e.target.value })
+                                    }
+                                    className="w-full border px-3 py-1.5"
+                                >
+                                    <option value="">-- Berlaku untuk Semua Jabatan --</option>
+                                    {filteredProfPositions.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                            {p.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                            <div>
+                                <label className="block mb-1">Kelompok Pekerjaan *</label>
+                                <input
+                                    type="text"
+                                    required
+                                    value={profForm.job_family}
+                                    onChange={(e) =>
+                                        setProfForm({ ...profForm, job_family: e.target.value })
+                                    }
+                                    placeholder="Contoh: sewing, security, office"
+                                    className="w-full border px-3 py-1.5"
+                                />
+                            </div>
+                            <div>
+                                <label className="block mb-1">Mulai Berlaku Tanggal *</label>
                                 <input
                                     type="date"
+                                    required
                                     value={profForm.effective_date}
-                                    onChange={(e) => setProfForm({ ...profForm, effective_date: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                                    onChange={(e) =>
+                                        setProfForm({
+                                            ...profForm,
+                                            effective_date: e.target.value,
+                                        })
+                                    }
+                                    className="w-full border px-3 py-1.5"
                                 />
                             </div>
                         </div>
-                        <div className="text-xs">
-                            <label className="block font-medium mb-1">Deskripsi</label>
+
+                        <div>
+                            <label className="block mb-1">
+                                Penjelasan Singkat Aturan Penilaian
+                            </label>
                             <textarea
                                 rows={2}
                                 value={profForm.description}
-                                onChange={(e) => setProfForm({ ...profForm, description: e.target.value })}
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                onChange={(e) =>
+                                    setProfForm({ ...profForm, description: e.target.value })
+                                }
+                                placeholder="Jelaskan apa saja fokus penilaian departemen ini..."
+                                className="w-full border px-3 py-1.5"
                             />
                         </div>
-                        <label className="flex items-center gap-2 text-xs">
+
+                        <label className="flex items-center gap-2 cursor-pointer">
                             <input
                                 type="checkbox"
                                 checked={profForm.is_active}
-                                onChange={(e) => setProfForm({ ...profForm, is_active: e.target.checked })}
+                                onChange={(e) =>
+                                    setProfForm({ ...profForm, is_active: e.target.checked })
+                                }
                             />
-                            Profil Aktif
+                            <span>Profil Aktif</span>
                         </label>
-                        <div className="flex justify-end gap-2 pt-2">
+
+                        {profileModal !== 'new' && (
+                            <div>
+                                <label className="block mb-1">
+                                    Alasan Perubahan (Catatan Audit) *
+                                </label>
+                                <input
+                                    type="text"
+                                    required
+                                    minLength={5}
+                                    value={profForm.reason}
+                                    onChange={(e) =>
+                                        setProfForm({ ...profForm, reason: e.target.value })
+                                    }
+                                    placeholder="Contoh: Penyesuaian deskripsi departemen"
+                                    className="w-full border px-3 py-1.5"
+                                />
+                            </div>
+                        )}
+
+                        <div className="epms-modal-footer">
                             <button
                                 type="button"
                                 onClick={() => setProfileModal(null)}
-                                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs cursor-pointer"
+                                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                             >
                                 Batal
                             </button>
                             <button
                                 type="submit"
-                                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                                disabled={profBusy}
+                                className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
                             >
-                                Simpan Profil
+                                {profBusy ? 'Menyimpan...' : 'Simpan Profil'}
                             </button>
                         </div>
                     </form>
-                </div>
-            )}
+                )}
+            </Modal>
 
-            {/* Create Indicator Modal */}
-            {createIndOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <form
-                        onSubmit={handleCreateIndicator}
-                        className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-xl space-y-3 max-h-[90vh] overflow-y-auto text-xs"
-                    >
-                        <h3 className="text-sm font-bold text-slate-900">Tambah Indikator KPI Baru</h3>
-                        <div className="grid grid-cols-2 gap-3">
-                            <div>
-                                <label className="block font-medium mb-1">Modul Sumber</label>
-                                <select
-                                    value={newInd.source_module}
-                                    onChange={(e) => setNewInd({ ...newInd, source_module: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-                                >
-                                    {SOURCE_MODULES.map((m) => (
-                                        <option key={m.key} value={m.key}>
-                                            {m.full}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-                            <div>
-                                <label className="block font-medium mb-1">Kode Indikator</label>
-                                <input
-                                    type="text"
-                                    required
-                                    value={newInd.code}
-                                    onChange={(e) => setNewInd({ ...newInd, code: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
-                                />
-                            </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-3">
-                            <div>
-                                <label className="block font-medium mb-1">Nama Indikator</label>
-                                <input
-                                    type="text"
-                                    required
-                                    value={newInd.name}
-                                    onChange={(e) => setNewInd({ ...newInd, name: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
-                                />
-                            </div>
-                            <div>
-                                <label className="block font-medium mb-1">Sumber Data</label>
-                                <input
-                                    type="text"
-                                    required
-                                    value={newInd.data_source}
-                                    onChange={(e) => setNewInd({ ...newInd, data_source: e.target.value })}
-                                    placeholder="misal: attendance_records"
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
-                                />
-                            </div>
-                        </div>
-                        <div className="grid grid-cols-3 gap-3">
-                            <div>
-                                <label className="block font-medium mb-1">Bobot (%)</label>
-                                <input
-                                    type="number"
-                                    step="0.01"
-                                    required
-                                    value={newInd.weight_pct}
-                                    onChange={(e) => setNewInd({ ...newInd, weight_pct: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
-                                />
-                            </div>
-                            <div>
-                                <label className="block font-medium mb-1">Jabatan Khusus</label>
-                                <select
-                                    value={newInd.applicable_position_id}
-                                    onChange={(e) =>
-                                        setNewInd({ ...newInd, applicable_position_id: e.target.value })
-                                    }
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-                                >
-                                    <option value="">-- Semua --</option>
-                                    {positions.map((pos) => (
-                                        <option key={pos.id} value={pos.id}>
-                                            {pos.name}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-                            <div>
-                                <label className="block font-medium mb-1">Tipe Rumus</label>
-                                <select
-                                    value={newInd.formula_type}
-                                    onChange={(e) => setNewInd({ ...newInd, formula_type: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-                                >
-                                    {FORMULA_TYPES.map((ft) => (
-                                        <option key={ft.key} value={ft.key}>
-                                            {ft.label}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-                        </div>
-                        <div>
-                            <label className="block font-medium mb-1">Ekspresi Rumus</label>
-                            <input
-                                type="text"
-                                required
-                                value={newInd.formula_expression}
-                                onChange={(e) => setNewInd({ ...newInd, formula_expression: e.target.value })}
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
-                            />
-                        </div>
-                        <div>
-                            <label className="block font-medium mb-1">Parameters JSON</label>
-                            <input
-                                type="text"
-                                value={newInd.parameters_json}
-                                onChange={(e) => setNewInd({ ...newInd, parameters_json: e.target.value })}
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
-                            />
-                        </div>
-                        <div className="flex justify-end gap-2 pt-2">
+            {/* MODAL 2: Configure Source Weights (With 3 1-Click Factory Presets) */}
+            <Modal
+                open={showWeightModal}
+                onClose={() => setShowWeightModal(false)}
+                preventClose={savingWeights}
+                size="lg"
+                title="Atur Bobot Nilai Akhir (Total 100%)"
+                subtitle="Perubahan mulai berlaku sesuai tanggal efektif; nilai bulan lalu tetap aman."
+            >
+                <form onSubmit={handleSaveWeights} className="space-y-4">
+                    {/* 1-Click Preset Templates */}
+                    <div className="rounded-lg bg-slate-50 border border-[#E4E7EC] p-3 space-y-2">
+                        <p className="text-[11px] font-semibold text-slate-600">
+                            Pilih Cepat Preset Standar Pabrik:
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
                             <button
                                 type="button"
-                                onClick={() => setCreateIndOpen(false)}
-                                className="rounded-lg border border-slate-300 px-3 py-1.5 cursor-pointer"
+                                onClick={() => applyWeightPreset('production')}
+                                className="rounded-md border border-[#CBD2DC] bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
                             >
-                                Batal
+                                Produksi (20 / 25 / 20 / 15 / 10 / 10)
                             </button>
                             <button
-                                type="submit"
-                                className="rounded-lg bg-indigo-600 px-4 py-1.5 font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                                type="button"
+                                onClick={() => applyWeightPreset('support')}
+                                className="rounded-md border border-[#CBD2DC] bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
                             >
-                                Tambah Indikator
+                                Penunjang (25 / 35 / 15 / 5 / 10 / 10)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => applyWeightPreset('non_production')}
+                                className="rounded-md border border-[#C7DCF5] bg-[#EEF4FC] px-2.5 py-1 text-[11px] font-semibold text-[#1E4D8C] hover:bg-[#DCEAF9] cursor-pointer"
+                            >
+                                Non-Produksi / Security / Office (30 / 40 / 10 / 0 / 10 / 10)
                             </button>
                         </div>
-                    </form>
-                </div>
-            )}
+                    </div>
 
-            {/* Edit Indicator Modal */}
-            {editInd && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <form
-                        onSubmit={handleUpdateIndicator}
-                        className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl space-y-3 text-xs"
+                    {/* 6 Source Rows */}
+                    <div className="space-y-2">
+                        {SOURCE_MODULES.map((src) => {
+                            const row = weightEdits[src.key];
+                            const rowWeight = Number.parseFloat(row?.weight || '0') || 0;
+                            const rowRequired = row?.required ?? false;
+                            return (
+                                <div
+                                    key={src.key}
+                                    className="rounded-lg border border-[#E4E7EC] px-3.5 py-2.5 bg-white space-y-1.5"
+                                >
+                                    <div className="flex items-center justify-between gap-3">
+                                        <div className="min-w-0">
+                                            <p className="text-xs font-semibold text-slate-900">
+                                                {src.shortLabel}
+                                            </p>
+                                            <p className="text-[11px] text-slate-500 truncate">
+                                                {src.plainDescription(smvEnabled)}
+                                            </p>
+                                        </div>
+                                        <div className="flex items-center gap-3 shrink-0">
+                                            <label
+                                                className={`inline-flex items-center gap-1.5 text-xs ${
+                                                    rowWeight <= 0
+                                                        ? 'text-slate-400 cursor-not-allowed'
+                                                        : 'text-slate-600 cursor-pointer'
+                                                }`}
+                                            >
+                                                <input
+                                                    type="checkbox"
+                                                    disabled={rowWeight <= 0}
+                                                    checked={rowRequired}
+                                                    onChange={(e) =>
+                                                        setWeightEdits((prev) => ({
+                                                            ...prev,
+                                                            [src.key]: {
+                                                                ...prev[src.key],
+                                                                required: e.target.checked,
+                                                            },
+                                                        }))
+                                                    }
+                                                />
+                                                <span>Wajib</span>
+                                            </label>
+                                            <div className="flex items-center gap-1">
+                                                <input
+                                                    type="number"
+                                                    step="0.01"
+                                                    min="0"
+                                                    max="100"
+                                                    value={row?.weight ?? '0.00'}
+                                                    onChange={(e) => {
+                                                        const raw = e.target.value;
+                                                        const num = Number.parseFloat(raw);
+                                                        setWeightEdits((prev) => ({
+                                                            ...prev,
+                                                            [src.key]: {
+                                                                weight: raw,
+                                                                required:
+                                                                    Number.isFinite(num) && num <= 0
+                                                                        ? false
+                                                                        : prev[src.key].required,
+                                                            },
+                                                        }));
+                                                    }}
+                                                    className="w-20 border px-2 py-1 text-right text-sm font-mono tabular-nums"
+                                                />
+                                                <span className="text-xs text-slate-500">%</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    {rowWeight > 0 && !rowRequired && (
+                                        <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200/80 rounded px-2.5 py-1">
+                                            Catatan: Sumber berbobot &gt;0% yang tidak dicentang
+                                            Wajib tetap menahan skor ke PENDING jika datanya belum
+                                            lengkap. Setel bobot 0% jika sumber ini tidak digunakan.
+                                        </p>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    {/* Live 100% Validation Banner */}
+                    <div
+                        className={`flex items-center justify-between rounded-lg px-4 py-2.5 text-sm font-semibold ${
+                            totalWeightCents === 10000
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                : 'bg-red-50 text-red-800 border border-red-200'
+                        }`}
                     >
-                        <h3 className="text-sm font-bold text-slate-900">Edit Indikator {editInd.code}</h3>
+                        <span>Total Bobot</span>
+                        <span className="font-mono tabular-nums">
+                            {(totalWeightCents / 100).toFixed(2)}%{' '}
+                            {totalWeightCents === 10000 ? '✓ Pas 100%' : '(Harus tepat 100%)'}
+                        </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                         <div>
-                            <label className="block font-medium mb-1">Nama Indikator</label>
+                            <label className="block mb-1">Mulai Berlaku Tanggal *</label>
                             <input
-                                type="text"
+                                type="date"
                                 required
-                                value={editIndForm.name}
-                                onChange={(e) => setEditIndForm({ ...editIndForm, name: e.target.value })}
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                value={weightEffDate}
+                                onChange={(e) => setWeightEffDate(e.target.value)}
+                                className="w-full border px-3 py-1.5"
                             />
                         </div>
-                        <div className="grid grid-cols-2 gap-3">
-                            <div>
-                                <label className="block font-medium mb-1">Sumber Data</label>
-                                <input
-                                    type="text"
-                                    required
-                                    value={editIndForm.data_source}
-                                    onChange={(e) => setEditIndForm({ ...editIndForm, data_source: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
-                                />
-                            </div>
-                            <div>
-                                <label className="block font-medium mb-1">Bobot (%)</label>
-                                <input
-                                    type="number"
-                                    step="0.01"
-                                    required
-                                    value={editIndForm.weight_pct}
-                                    onChange={(e) => setEditIndForm({ ...editIndForm, weight_pct: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
-                                />
-                            </div>
-                        </div>
-                        <label className="flex items-center gap-2">
-                            <input
-                                type="checkbox"
-                                checked={editIndForm.is_active}
-                                onChange={(e) => setEditIndForm({ ...editIndForm, is_active: e.target.checked })}
-                            />
-                            Indikator Aktif
-                        </label>
                         <div>
-                            <label className="block font-medium mb-1">Alasan Perubahan (min 5 karakter)</label>
+                            <label className="block mb-1">Alasan Perubahan Bobot *</label>
                             <input
                                 type="text"
                                 required
                                 minLength={5}
-                                value={editIndForm.reason}
-                                onChange={(e) => setEditIndForm({ ...editIndForm, reason: e.target.value })}
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                value={weightNotes}
+                                onChange={(e) => setWeightNotes(e.target.value)}
+                                placeholder="Contoh: Penyesuaian target 2027..."
+                                className="w-full border px-3 py-1.5"
                             />
                         </div>
-                        <div className="flex justify-end gap-2 pt-2">
+                    </div>
+
+                    <div className="epms-modal-footer">
+                        <button
+                            type="button"
+                            onClick={() => setShowWeightModal(false)}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                            Batal
+                        </button>
+                        <button
+                            type="submit"
+                            disabled={savingWeights || totalWeightCents !== 10000}
+                            className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
+                        >
+                            {savingWeights ? 'Menyimpan...' : 'Simpan Bobot Baru'}
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+
+            {/* MODAL 3: Create / Edit Indicator (Complete Blade Fields + Live Module 100% Preview) */}
+            <Modal
+                open={indicatorModal !== null}
+                onClose={() => setIndicatorModal(null)}
+                preventClose={indBusy}
+                size="lg"
+                title={
+                    indicatorModal === 'new'
+                        ? 'Tambah Indikator Penilaian Baru'
+                        : 'Ubah Indikator Penilaian'
+                }
+                subtitle={
+                    indicatorModal === 'new'
+                        ? 'Isi nama aspek penilaian, bobot di dalam modul, dan rumus awalnya.'
+                        : 'Untuk mengganti rumus hitungnya, gunakan tombol Atur Aturan agar histori lama tetap tersimpan.'
+                }
+            >
+                {indicatorModal && (
+                    <form onSubmit={handleSaveIndicator} className="space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                            <div>
+                                <label className="block mb-1">Sumber Penilaian *</label>
+                                <select
+                                    disabled={indicatorModal !== 'new'}
+                                    value={indForm.source_module}
+                                    onChange={(e) =>
+                                        setIndForm({ ...indForm, source_module: e.target.value })
+                                    }
+                                    className="w-full border px-3 py-1.5"
+                                >
+                                    {SOURCE_MODULES.map((src) => (
+                                        <option key={src.key} value={src.key}>
+                                            {src.shortLabel}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block mb-1">Kode Singkat *</label>
+                                <input
+                                    type="text"
+                                    required
+                                    disabled={indicatorModal !== 'new'}
+                                    value={indForm.code}
+                                    onChange={(e) =>
+                                        setIndForm({ ...indForm, code: e.target.value })
+                                    }
+                                    placeholder="Contoh: SEC-PTR"
+                                    className="w-full border px-3 py-1.5 font-mono uppercase"
+                                />
+                            </div>
+                            <div>
+                                <label className="block mb-1">Bobot di Modul (%) *</label>
+                                <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0.01"
+                                    max="100"
+                                    required
+                                    value={indForm.weight_pct}
+                                    onChange={(e) =>
+                                        setIndForm({ ...indForm, weight_pct: e.target.value })
+                                    }
+                                    className="w-full border px-3 py-1.5 font-mono"
+                                />
+                            </div>
+                        </div>
+
+                        {indicatorModulePreview && (
+                            <div
+                                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-3.5 py-2 text-xs ${
+                                    indicatorModulePreview.isExact100
+                                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                        : 'bg-amber-50 text-amber-900 border border-amber-200'
+                                }`}
+                            >
+                                <span>
+                                    Total bobot aktif di modul ini setelah disimpan (indikator lain:{' '}
+                                    {formatPct(indicatorModulePreview.otherSum)}%):
+                                </span>
+                                <span className="font-mono font-semibold tabular-nums">
+                                    {formatPct(indicatorModulePreview.projectedSum)}%{' '}
+                                    {indicatorModulePreview.isExact100
+                                        ? '✓ Pas 100%'
+                                        : '(Idealnya tepat 100%)'}
+                                </span>
+                            </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                            <div>
+                                <label className="block mb-1">Nama Aspek Penilaian *</label>
+                                <input
+                                    type="text"
+                                    required
+                                    value={indForm.name}
+                                    onChange={(e) =>
+                                        setIndForm({ ...indForm, name: e.target.value })
+                                    }
+                                    placeholder="Contoh: Realisasi Patroli Pos"
+                                    className="w-full border px-3 py-1.5"
+                                />
+                            </div>
+                            <div>
+                                <label className="block mb-1">Sumber Data Acuan *</label>
+                                <input
+                                    type="text"
+                                    required
+                                    value={indForm.data_source}
+                                    onChange={(e) =>
+                                        setIndForm({ ...indForm, data_source: e.target.value })
+                                    }
+                                    placeholder="Contoh: Log Patroli & Buku Mutasi"
+                                    className="w-full border px-3 py-1.5"
+                                />
+                            </div>
+                        </div>
+
+                        <div>
+                            <label className="block mb-1">
+                                Penjelasan Sederhana (Ditampilkan ke User)
+                            </label>
+                            <textarea
+                                rows={2}
+                                value={indForm.description}
+                                onChange={(e) =>
+                                    setIndForm({ ...indForm, description: e.target.value })
+                                }
+                                placeholder="Jelaskan apa yang dinilai dari aspek ini..."
+                                className="w-full border px-3 py-1.5"
+                            />
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                            <div>
+                                <label className="block mb-1">Nilai Minimum *</label>
+                                <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    required
+                                    value={indForm.min_score}
+                                    onChange={(e) =>
+                                        setIndForm({ ...indForm, min_score: e.target.value })
+                                    }
+                                    className="w-full border px-3 py-1.5 font-mono"
+                                />
+                            </div>
+                            <div>
+                                <label className="block mb-1">Nilai Maksimum *</label>
+                                <input
+                                    type="number"
+                                    step="0.01"
+                                    required
+                                    value={indForm.max_score}
+                                    onChange={(e) =>
+                                        setIndForm({ ...indForm, max_score: e.target.value })
+                                    }
+                                    className="w-full border px-3 py-1.5 font-mono"
+                                />
+                            </div>
+                            <div>
+                                <label className="block mb-1">Khusus Jabatan</label>
+                                <select
+                                    value={indForm.applicable_position_id}
+                                    onChange={(e) =>
+                                        setIndForm({
+                                            ...indForm,
+                                            applicable_position_id: e.target.value,
+                                        })
+                                    }
+                                    className="w-full border px-3 py-1.5"
+                                >
+                                    <option value="">Semua Jabatan di Departemen</option>
+                                    {profilePositions.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                            {p.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+
+                        {indicatorModal === 'new' ? (
+                            <div className="pt-3 border-t border-slate-100 space-y-3">
+                                <div>
+                                    <h4 className="text-xs font-semibold text-slate-800">
+                                        Cara Perhitungan Nilai Awal
+                                    </h4>
+                                    <p className="text-[11px] text-slate-500">
+                                        Cukup pilih metode penilaian — rumus teknis akan dibuat
+                                        otomatis oleh sistem.
+                                    </p>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                    <div>
+                                        <label className="block mb-1">Metode Penilaian *</label>
+                                        <select
+                                            value={indForm.formula_type}
+                                            onChange={(e) => {
+                                                const ft = e.target.value;
+                                                const tpl = defaultFormulaTemplateForType(ft);
+                                                setIndForm({
+                                                    ...indForm,
+                                                    formula_type: ft,
+                                                    formula_expression: tpl.expression,
+                                                    parameters_json: tpl.paramsJson,
+                                                });
+                                            }}
+                                            className="w-full border px-3 py-1.5"
+                                        >
+                                            {FORMULA_TYPES.map((ft) => (
+                                                <option key={ft.key} value={ft.key}>
+                                                    {ft.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="block mb-1">Mulai Berlaku *</label>
+                                        <input
+                                            type="date"
+                                            required
+                                            value={indForm.effective_date}
+                                            onChange={(e) =>
+                                                setIndForm({
+                                                    ...indForm,
+                                                    effective_date: e.target.value,
+                                                })
+                                            }
+                                            className="w-full border px-3 py-1.5"
+                                        />
+                                    </div>
+                                </div>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setShowAdvancedIndFormula((v) => !v)}
+                                    className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                                >
+                                    <Code2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>
+                                        {showAdvancedIndFormula
+                                            ? 'Sembunyikan pengaturan teknis'
+                                            : 'Pengaturan teknis rumus & JSON (Opsional — khusus Admin IT)'}
+                                    </span>
+                                </button>
+
+                                {showAdvancedIndFormula && (
+                                    <div className="rounded-lg border border-[#E4E7EC] bg-slate-50 p-3 space-y-3">
+                                        <div>
+                                            <label className="block mb-1">
+                                                Rumus Perhitungan Teknis *
+                                            </label>
+                                            <input
+                                                type="text"
+                                                required
+                                                value={indForm.formula_expression}
+                                                onChange={(e) =>
+                                                    setIndForm({
+                                                        ...indForm,
+                                                        formula_expression: e.target.value,
+                                                    })
+                                                }
+                                                placeholder="(realisasi / target) * 100"
+                                                className="w-full border px-3 py-1.5 text-xs font-mono"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block mb-1">
+                                                Parameter Tambahan (JSON)
+                                            </label>
+                                            <textarea
+                                                rows={2}
+                                                value={indForm.parameters_json}
+                                                onChange={(e) =>
+                                                    setIndForm({
+                                                        ...indForm,
+                                                        parameters_json: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full border px-3 py-1.5 text-xs font-mono"
+                                            />
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        ) : (
+                            <>
+                                <div className="rounded-lg border border-[#E4E7EC] bg-slate-50/70 px-3.5 py-2.5">
+                                    <label className="inline-flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={indForm.is_active}
+                                            onChange={(e) =>
+                                                setIndForm({
+                                                    ...indForm,
+                                                    is_active: e.target.checked,
+                                                })
+                                            }
+                                            className="mt-0.5"
+                                        />
+                                        <span>
+                                            <strong className="font-semibold">
+                                                Indikator Aktif (masuk perhitungan skor)
+                                            </strong>
+                                            <span className="block text-[11px] text-slate-500 mt-0.5">
+                                                Hilangkan centang untuk mengarsipkan indikator
+                                                secara aman tanpa menghapus histori penilaian lama.
+                                            </span>
+                                        </span>
+                                    </label>
+                                </div>
+                                <div>
+                                    <label className="block mb-1">
+                                        Alasan Perubahan (Catatan Audit) *
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required
+                                        minLength={5}
+                                        value={indForm.reason}
+                                        onChange={(e) =>
+                                            setIndForm({ ...indForm, reason: e.target.value })
+                                        }
+                                        placeholder="Contoh: Penyesuaian bobot internal modul agar tepat 100%"
+                                        className="w-full border px-3 py-1.5"
+                                    />
+                                </div>
+                            </>
+                        )}
+
+                        <div className="epms-modal-footer">
                             <button
                                 type="button"
-                                onClick={() => setEditInd(null)}
-                                className="rounded-lg border border-slate-300 px-3 py-1.5 cursor-pointer"
+                                onClick={() => setIndicatorModal(null)}
+                                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                             >
                                 Batal
                             </button>
                             <button
                                 type="submit"
-                                className="rounded-lg bg-indigo-600 px-4 py-1.5 font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                                disabled={indBusy}
+                                className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
                             >
-                                Simpan Perubahan
+                                {indBusy ? 'Menyimpan...' : 'Simpan Indikator'}
                             </button>
                         </div>
                     </form>
-                </div>
-            )}
+                )}
+            </Modal>
 
-            {/* Publish Formula Version Modal */}
-            {formulaTarget && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <form
-                        onSubmit={handlePublishFormula}
-                        className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl space-y-3 text-xs"
-                    >
-                        <h3 className="text-sm font-bold text-slate-900">
-                            Terbitkan Versi Rumus Baru: {formulaTarget.code}
-                        </h3>
-                        <p className="text-[11px] text-slate-500">
-                            Versi lama tetap tersimpan secara permanen (immutable). Tanggal berlaku wajib &ge;{' '}
-                            {formulaTarget.formula_effective_date ?? formulaTarget.effective_date}.
-                        </p>
-                        <div className="grid grid-cols-2 gap-3">
+            {/* MODAL 4: Visual No-Code Rule Builder ("Atur Cara Penilaian") */}
+            <Modal
+                open={formulaTarget !== null}
+                onClose={() => setFormulaTarget(null)}
+                preventClose={formulaBusy}
+                size="lg"
+                title="Atur Cara Penilaian"
+                subtitle={
+                    formulaTarget
+                        ? `${formulaTarget.name} (${formulaTarget.code} · Versi ${formulaTarget.formula_version ?? formulaTarget.version})`
+                        : undefined
+                }
+            >
+                {formulaTarget && (
+                    <form onSubmit={handlePublishFormula} className="space-y-4">
+                        {formulaTarget.description && (
+                            <div className="rounded-lg bg-slate-50 border border-[#E4E7EC] px-3.5 py-2.5 text-xs text-slate-700">
+                                <span className="font-semibold text-slate-900">Yang Dinilai:</span>{' '}
+                                {formulaTarget.description}
+                            </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                             <div>
-                                <label className="block font-medium mb-1">Tipe Rumus</label>
+                                <label className="block mb-1">Metode Penilaian *</label>
                                 <select
                                     value={formulaForm.formula_type}
-                                    onChange={(e) => setFormulaForm({ ...formulaForm, formula_type: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                                    onChange={(e) => handleFormulaTypeChange(e.target.value)}
+                                    className="w-full border px-3 py-1.5"
                                 >
                                     {FORMULA_TYPES.map((ft) => (
                                         <option key={ft.key} value={ft.key}>
@@ -1350,70 +2659,697 @@ export default function KpiIndex({
                                 </select>
                             </div>
                             <div>
-                                <label className="block font-medium mb-1">Tanggal Berlaku</label>
+                                <label className="block mb-1">Mulai Berlaku Tanggal *</label>
                                 <input
                                     type="date"
                                     required
                                     value={formulaForm.effective_date}
                                     onChange={(e) =>
-                                        setFormulaForm({ ...formulaForm, effective_date: e.target.value })
+                                        setFormulaForm({
+                                            ...formulaForm,
+                                            effective_date: e.target.value,
+                                        })
                                     }
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                                    className="w-full border px-3 py-1.5"
                                 />
                             </div>
                         </div>
+
+                        {/* Contextual Visual No-Code Rule Controls */}
+                        <div className="rounded-xl border border-[#E4E7EC] bg-slate-50/70 p-4 space-y-3">
+                            <p className="text-xs font-semibold text-slate-800">
+                                Pengaturan Standar Nilai
+                            </p>
+
+                            {formulaForm.formula_type === 'defect_rate' ? (
+                                <div className="space-y-2.5">
+                                    <div>
+                                        <label className="block mb-1">
+                                            Potongan Poin per 1% Cacat / Rework Aktual
+                                        </label>
+                                        <div className="flex items-center gap-2">
+                                            <input
+                                                type="number"
+                                                min={1}
+                                                max={50}
+                                                value={visualRules.penalty_multiplier}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        penalty_multiplier: e.target.value,
+                                                    })
+                                                }
+                                                className="w-24 border px-3 py-1.5 font-mono"
+                                            />
+                                            <span className="text-xs text-slate-500">
+                                                poin / 1% cacat aktual
+                                            </span>
+                                        </div>
+                                    </div>
+                                    <p className="text-[11px] text-slate-600 bg-white border border-[#E4E7EC] rounded-lg px-3 py-2">
+                                        Prinsip Evidence-Based: dihitung dari total defect / rework
+                                        aktual hasil inspeksi QC atau produksi tanpa atribusi
+                                        dugaan penyebab.
+                                    </p>
+                                </div>
+                            ) : formulaForm.formula_type === 'threshold' ? (
+                                formulaCodeUpper === 'HRD-DSP' ? (
+                                    <div className="grid grid-cols-3 gap-3">
+                                        <div>
+                                            <label className="block mb-1">Potongan SP 1</label>
+                                            <input
+                                                type="number"
+                                                min={0}
+                                                max={100}
+                                                value={visualRules.sp1_penalty}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        sp1_penalty: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full border px-3 py-1.5 font-mono"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block mb-1">Potongan SP 2</label>
+                                            <input
+                                                type="number"
+                                                min={0}
+                                                max={100}
+                                                value={visualRules.sp2_penalty}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        sp2_penalty: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full border px-3 py-1.5 font-mono"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block mb-1">Potongan SP 3</label>
+                                            <input
+                                                type="number"
+                                                min={0}
+                                                max={100}
+                                                value={visualRules.sp3_penalty}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        sp3_penalty: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full border px-3 py-1.5 font-mono"
+                                            />
+                                        </div>
+                                    </div>
+                                ) : formulaCodeUpper === 'HSE-VIO' ? (
+                                    <div className="grid grid-cols-3 gap-3">
+                                        <div>
+                                            <label className="block mb-1">Pelanggaran Ringan</label>
+                                            <input
+                                                type="number"
+                                                min={0}
+                                                max={100}
+                                                value={visualRules.minor_penalty}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        minor_penalty: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full border px-3 py-1.5 font-mono"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block mb-1">Pelanggaran Sedang</label>
+                                            <input
+                                                type="number"
+                                                min={0}
+                                                max={100}
+                                                value={visualRules.major_penalty}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        major_penalty: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full border px-3 py-1.5 font-mono"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block mb-1">Pelanggaran Kritis</label>
+                                            <input
+                                                type="number"
+                                                min={0}
+                                                max={100}
+                                                value={visualRules.critical_penalty}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        critical_penalty: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full border px-3 py-1.5 font-mono"
+                                            />
+                                        </div>
+                                    </div>
+                                ) : formulaCodeUpper.includes('MTTR') ||
+                                  formulaCodeUpper.includes('RSP') ? (
+                                    <div>
+                                        <label className="block mb-1">
+                                            Target Batas Waktu Penanganan (SLA)
+                                        </label>
+                                        <div className="flex items-center gap-2">
+                                            <input
+                                                type="number"
+                                                min={5}
+                                                max={240}
+                                                value={visualRules.sla_minutes}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        sla_minutes: e.target.value,
+                                                    })
+                                                }
+                                                className="w-28 border px-3 py-1.5 font-mono"
+                                            />
+                                            <span className="text-xs text-slate-500">
+                                                menit (selesai ≤ batas ini = nilai 100)
+                                            </span>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div>
+                                        <label className="block mb-1">
+                                            Potongan Poin per Kasus / Insiden
+                                        </label>
+                                        <div className="flex items-center gap-2">
+                                            <input
+                                                type="number"
+                                                min={1}
+                                                max={100}
+                                                value={visualRules.penalty_per_case}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        penalty_per_case: e.target.value,
+                                                    })
+                                                }
+                                                className="w-28 border px-3 py-1.5 font-mono"
+                                            />
+                                            <span className="text-xs text-slate-500">
+                                                poin dipotong per insiden terverifikasi
+                                            </span>
+                                        </div>
+                                    </div>
+                                )
+                            ) : formulaForm.formula_type === 'productivity' ? (
+                                <div className="space-y-2.5">
+                                    <div>
+                                        <label className="block mb-1">Batas Nilai Maksimal</label>
+                                        <div className="flex items-center gap-2">
+                                            <input
+                                                type="number"
+                                                min={100}
+                                                max={120}
+                                                value={visualRules.cap_max}
+                                                onChange={(e) =>
+                                                    updateVisualRule({ cap_max: e.target.value })
+                                                }
+                                                className="w-28 border px-3 py-1.5 font-mono"
+                                            />
+                                            <span className="text-xs text-slate-500">poin</span>
+                                        </div>
+                                    </div>
+                                    <p className="text-[11px] text-slate-600 bg-white border border-[#E4E7EC] rounded-lg px-3 py-2">
+                                        {smvEnabled ? (
+                                            <>
+                                                Prinsip Evidence-Based: dihitung langsung dari{' '}
+                                                <strong>Earned SMV ÷ Jam Kerja Aktual</strong> tanpa
+                                                pencatatan downtime manual.
+                                            </>
+                                        ) : (
+                                            <>
+                                                Prinsip Evidence-Based (Mode Per-Line Non-SMV):
+                                                membandingkan{' '}
+                                                <strong>
+                                                    Output per Orang-Jam Aktual Line
+                                                </strong>{' '}
+                                                terhadap standar target Line pada hari hadir
+                                                operator.
+                                            </>
+                                        )}
+                                    </p>
+                                </div>
+                            ) : formulaCodeUpper === 'PROD-CST' ? (
+                                <div>
+                                    <label className="block mb-1">
+                                        Ambang Pencapaian Target Harian Line (%)
+                                    </label>
+                                    <div className="flex items-center gap-2">
+                                        <input
+                                            type="number"
+                                            min={50}
+                                            max={100}
+                                            value={visualRules.consistency_threshold}
+                                            onChange={(e) =>
+                                                updateVisualRule({
+                                                    consistency_threshold: e.target.value,
+                                                })
+                                            }
+                                            className="w-24 border px-3 py-1.5 font-mono"
+                                        />
+                                        <span className="text-xs text-slate-500">
+                                            % (hari dengan pencapaian ≥ ambang ini dihitung
+                                            konsisten)
+                                        </span>
+                                    </div>
+                                </div>
+                            ) : formulaForm.formula_type === 'skill_based' ? (
+                                <div className="flex flex-wrap gap-2">
+                                    {[
+                                        'L0 = 0',
+                                        'L1 = 25',
+                                        'L2 = 50',
+                                        'L3 = 75',
+                                        'L4 = 100',
+                                    ].map((lvl) => (
+                                        <span
+                                            key={lvl}
+                                            className="rounded-lg bg-white border border-[#E4E7EC] px-2.5 py-1 text-xs font-semibold text-slate-800 font-mono"
+                                        >
+                                            {lvl}
+                                        </span>
+                                    ))}
+                                </div>
+                            ) : formulaCodeUpper === 'HRD-TRN' ? (
+                                <div className="space-y-2.5">
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                        <div>
+                                            <label className="block mb-1">
+                                                Sertifikasi / Post-Test (Tinggi)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                min={1}
+                                                max={100}
+                                                value={visualRules.training_cert_score}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        training_cert_score: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full border px-3 py-1.5 font-mono"
+                                            />
+                                            <p className="mt-0.5 text-[10px] text-slate-500">
+                                                Bobot 3× · memakai nilai post-test bila diisi
+                                            </p>
+                                        </div>
+                                        <div>
+                                            <label className="block mb-1">
+                                                Training / Drill Wajib (Sedang)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                min={1}
+                                                max={100}
+                                                value={visualRules.training_mandatory_score}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        training_mandatory_score: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full border px-3 py-1.5 font-mono"
+                                            />
+                                            <p className="mt-0.5 text-[10px] text-slate-500">
+                                                Bobot 2× · drill K3 / APAR / SOP wajib
+                                            </p>
+                                        </div>
+                                        <div>
+                                            <label className="block mb-1">
+                                                Training Rutin (Kecil)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                min={1}
+                                                max={100}
+                                                value={visualRules.training_routine_score}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        training_routine_score: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full border px-3 py-1.5 font-mono"
+                                            />
+                                            <p className="mt-0.5 text-[10px] text-slate-500">
+                                                Bobot 1× · briefing / training rutin internal
+                                            </p>
+                                        </div>
+                                    </div>
+                                    <p className="text-[11px] text-slate-600 bg-white border border-[#E4E7EC] rounded-lg px-3 py-2">
+                                        Skor mengikuti tingkat tertinggi yang lulus dikalikan rasio
+                                        penyelesaian berbobot (Sertifikasi 3×, Wajib/Drill 2×, Rutin
+                                        1×). Jika belum ada jadwal pelatihan pada periode ini, skor
+                                        otomatis 100.
+                                    </p>
+                                </div>
+                            ) : formulaCodeUpper === 'HRD-PNC' ? (
+                                <div>
+                                    <label className="block mb-1">
+                                        Toleransi Keterlambatan (Grace Period)
+                                    </label>
+                                    <div className="flex items-center gap-2">
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            max={30}
+                                            value={visualRules.grace_minutes}
+                                            onChange={(e) =>
+                                                updateVisualRule({ grace_minutes: e.target.value })
+                                            }
+                                            className="w-24 border px-3 py-1.5 font-mono"
+                                        />
+                                        <span className="text-xs text-slate-500">
+                                            menit setelah jam masuk (0 = ketat tepat waktu)
+                                        </span>
+                                    </div>
+                                </div>
+                            ) : formulaCodeUpper === 'HRD-REG' ? (
+                                <div>
+                                    <label className="block mb-1">
+                                        Potongan Poin per Pelanggaran PP
+                                    </label>
+                                    <div className="flex items-center gap-2">
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            max={50}
+                                            value={visualRules.penalty_per_case}
+                                            onChange={(e) =>
+                                                updateVisualRule({
+                                                    penalty_per_case: e.target.value,
+                                                })
+                                            }
+                                            className="w-24 border px-3 py-1.5 font-mono"
+                                        />
+                                        <span className="text-xs text-slate-500">
+                                            poin per pelanggaran terverifikasi
+                                        </span>
+                                    </div>
+                                </div>
+                            ) : (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <div>
+                                        <label className="block mb-1">Batas Nilai Maksimal</label>
+                                        <div className="flex items-center gap-1.5">
+                                            <input
+                                                type="number"
+                                                min={100}
+                                                max={120}
+                                                value={visualRules.cap_max}
+                                                onChange={(e) =>
+                                                    updateVisualRule({ cap_max: e.target.value })
+                                                }
+                                                className="w-24 border px-3 py-1.5 font-mono"
+                                            />
+                                            <span className="text-xs text-slate-500">poin</span>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="block mb-1">
+                                            Target Minimal Lulus (Opsional)
+                                        </label>
+                                        <div className="flex items-center gap-1.5">
+                                            <input
+                                                type="number"
+                                                min={0}
+                                                max={100}
+                                                value={visualRules.target_min}
+                                                onChange={(e) =>
+                                                    updateVisualRule({
+                                                        target_min: e.target.value,
+                                                    })
+                                                }
+                                                placeholder="Misal: 90"
+                                                className="w-28 border px-3 py-1.5 font-mono"
+                                            />
+                                            <span className="text-xs text-slate-500">%</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Live Plain-Indonesian Calculation Simulation */}
+                        {formulaPreviewLines.length > 0 && (
+                            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-1.5">
+                                <p className="text-xs font-semibold text-emerald-900 flex items-center gap-1.5">
+                                    <Sparkles
+                                        className="w-3.5 h-3.5 text-emerald-700"
+                                        aria-hidden="true"
+                                    />
+                                    <span>Contoh Hasil Penilaian Otomatis</span>
+                                </p>
+                                <ul className="space-y-1 text-xs text-emerald-800">
+                                    {formulaPreviewLines.map((line, idx) => (
+                                        <li key={idx}>• {line}</li>
+                                    ))}
+                                </ul>
+                            </div>
+                        )}
+
                         <div>
-                            <label className="block font-medium mb-1">Ekspresi Rumus</label>
+                            <label className="block mb-1">
+                                Alasan Perubahan Aturan (Wajib untuk Audit) *
+                            </label>
                             <textarea
                                 rows={2}
-                                required
-                                value={formulaForm.formula_expression}
-                                onChange={(e) =>
-                                    setFormulaForm({ ...formulaForm, formula_expression: e.target.value })
-                                }
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
-                            />
-                        </div>
-                        <div>
-                            <label className="block font-medium mb-1">Parameters JSON</label>
-                            <textarea
-                                rows={2}
-                                value={formulaForm.parameters_json}
-                                onChange={(e) =>
-                                    setFormulaForm({ ...formulaForm, parameters_json: e.target.value })
-                                }
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
-                            />
-                        </div>
-                        <div>
-                            <label className="block font-medium mb-1">Catatan Versi (min 5 karakter)</label>
-                            <input
-                                type="text"
                                 required
                                 minLength={5}
                                 value={formulaForm.change_notes}
-                                onChange={(e) => setFormulaForm({ ...formulaForm, change_notes: e.target.value })}
-                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                onChange={(e) =>
+                                    setFormulaForm({
+                                        ...formulaForm,
+                                        change_notes: e.target.value,
+                                    })
+                                }
+                                placeholder="Contoh: Penyesuaian standar penilaian mulai bulan depan..."
+                                className="w-full border px-3 py-1.5"
                             />
                         </div>
-                        <div className="flex justify-end gap-2 pt-2">
+
+                        {/* Collapsed Technical Override */}
+                        <div>
                             <button
                                 type="button"
-                                onClick={() => setFormulaTarget(null)}
-                                className="rounded-lg border border-slate-300 px-3 py-1.5 cursor-pointer"
+                                onClick={() => setShowAdvancedFormula((v) => !v)}
+                                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
                             >
-                                Batal
+                                <Code2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>
+                                    {showAdvancedFormula
+                                        ? 'Sembunyikan mode teknis'
+                                        : 'Mode Teknis: Edit Rumus & JSON Manual (Khusus Admin IT)'}
+                                </span>
                             </button>
-                            <button
-                                type="submit"
-                                className="rounded-lg bg-indigo-600 px-4 py-1.5 font-semibold text-white hover:bg-indigo-700 cursor-pointer"
-                            >
-                                Terbitkan Versi Rumus
-                            </button>
+
+                            {showAdvancedFormula && (
+                                <div className="mt-2.5 rounded-lg border border-[#E4E7EC] bg-slate-50 p-3 space-y-3">
+                                    <div>
+                                        <label className="block mb-1">
+                                            Ekspresi Rumus Teknis *
+                                        </label>
+                                        <textarea
+                                            rows={2}
+                                            required
+                                            value={formulaForm.formula_expression}
+                                            onChange={(e) =>
+                                                setFormulaForm({
+                                                    ...formulaForm,
+                                                    formula_expression: e.target.value,
+                                                })
+                                            }
+                                            className="w-full border px-3 py-1.5 text-xs font-mono"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block mb-1">Parameter JSON</label>
+                                        <textarea
+                                            rows={3}
+                                            value={formulaForm.parameters_json}
+                                            onChange={(e) =>
+                                                setFormulaForm({
+                                                    ...formulaForm,
+                                                    parameters_json: e.target.value,
+                                                })
+                                            }
+                                            className="w-full border px-3 py-1.5 text-xs font-mono"
+                                        />
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="epms-modal-footer !justify-between">
+                            <span className="text-[11px] text-slate-500">
+                                Aturan lama tetap tersimpan di riwayat.
+                            </span>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setFormulaTarget(null)}
+                                    className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={formulaBusy}
+                                    className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
+                                >
+                                    {formulaBusy ? 'Menyimpan...' : 'Simpan Aturan Baru'}
+                                </button>
+                            </div>
                         </div>
                     </form>
-                </div>
-            )}
+                )}
+            </Modal>
+
+            {/* DRAWER 5: Formula Version History */}
+            <SlideOverDrawer
+                open={Boolean(filters.historyIndicatorId)}
+                onClose={closeFormulaHistoryDrawer}
+                title="Riwayat Perubahan Rumus"
+                subtitle={
+                    historyIndicator
+                        ? `${historyIndicator.name} (${historyIndicator.code})`
+                        : filters.historyIndicatorId
+                          ? `Indikator #${filters.historyIndicatorId}`
+                          : undefined
+                }
+            >
+                {formulaHistory.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                        Belum ada riwayat versi rumus tercatat untuk indikator ini.
+                    </p>
+                ) : (
+                    formulaHistory.map((f) => {
+                        const formattedParams = prettyJson(f.parameters_json);
+                        return (
+                            <div
+                                key={f.id}
+                                className={`rounded-xl border p-4 space-y-2.5 ${
+                                    f.is_current
+                                        ? 'border-[#C7DCF5] bg-[#EEF4FC]/45'
+                                        : 'border-[#E4E7EC] bg-slate-50/60'
+                                }`}
+                            >
+                                <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                        <span
+                                            className={`font-mono text-xs font-bold px-2 py-0.5 rounded ${
+                                                f.is_current
+                                                    ? 'bg-[#1E4D8C] text-white'
+                                                    : 'bg-slate-200 text-slate-700'
+                                            }`}
+                                        >
+                                            v{f.version}
+                                        </span>
+                                        <span className="text-xs font-semibold text-slate-800">
+                                            {f.formula_type_label}
+                                        </span>
+                                    </div>
+                                    <span className="text-xs text-slate-500 tabular-nums">
+                                        Efektif {formatIdDate(f.effective_date)}
+                                    </span>
+                                </div>
+                                <code className="block text-xs font-mono bg-slate-900 text-emerald-300 rounded-lg p-3 overflow-x-auto">
+                                    {f.formula_expression}
+                                </code>
+                                {formattedParams !== '' && (
+                                    <pre className="text-[11px] font-mono bg-white border border-[#E4E7EC] rounded-lg p-2.5 text-slate-700 overflow-x-auto">
+                                        {formattedParams}
+                                    </pre>
+                                )}
+                                <p className="text-xs text-slate-600">
+                                    <strong>Catatan:</strong> {f.change_notes || '-'}
+                                </p>
+                                <p className="text-[11px] text-slate-400">
+                                    Diterbitkan oleh {f.created_by_name ?? 'Sistem'}
+                                    {f.created_at ? ` · ${formatIdDate(f.created_at)}` : ''}
+                                </p>
+                            </div>
+                        );
+                    })
+                )}
+            </SlideOverDrawer>
+
+            {/* DRAWER 6: Weight Version History */}
+            <SlideOverDrawer
+                open={showWeightHistoryDrawer && selectedProfile !== null}
+                onClose={() => setShowWeightHistoryDrawer(false)}
+                title="Riwayat Perubahan Bobot"
+                subtitle={selectedProfile?.display_name}
+            >
+                {weightHistoryByVersion.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                        Belum ada riwayat perubahan bobot untuk profil ini.
+                    </p>
+                ) : (
+                    weightHistoryByVersion.map(([ver, rows]) => {
+                        const first = rows[0];
+                        return (
+                            <div
+                                key={ver}
+                                className={`rounded-xl border p-4 space-y-3 ${
+                                    first.is_active
+                                        ? 'border-[#C7DCF5] bg-[#EEF4FC]/45'
+                                        : 'border-[#E4E7EC] bg-slate-50/60'
+                                }`}
+                            >
+                                <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                        <span
+                                            className={`font-mono text-xs font-bold px-2 py-0.5 rounded ${
+                                                first.is_active
+                                                    ? 'bg-[#1E4D8C] text-white'
+                                                    : 'bg-slate-200 text-slate-700'
+                                            }`}
+                                        >
+                                            v{ver}
+                                        </span>
+                                        <span className="text-xs font-medium text-slate-700">
+                                            {first.is_active ? 'Aktif Saat Ini' : 'Arsip Lama'}
+                                        </span>
+                                    </div>
+                                    <span className="text-xs text-slate-500 tabular-nums">
+                                        Efektif {formatIdDate(first.effective_date)}
+                                    </span>
+                                </div>
+                                <div className="grid grid-cols-3 gap-2">
+                                    {SOURCE_MODULES.map((src) => {
+                                        const r = rows.find((x) => x.source_module === src.key);
+                                        if (!r) return null;
+                                        return (
+                                            <div
+                                                key={src.key}
+                                                className="rounded-md bg-white border border-[#E4E7EC] px-2.5 py-1.5 text-xs"
+                                            >
+                                                <span className="text-slate-500 block text-[10px] truncate">
+                                                    {src.shortLabel}
+                                                </span>
+                                                <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                                                    {formatPct(r.weight_pct)}%
+                                                </span>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                                <p className="text-xs text-slate-600">
+                                    <strong>Catatan:</strong> {first.change_notes ?? '-'}
+                                </p>
+                                <p className="text-[11px] text-slate-400">
+                                    Oleh {first.created_by_name ?? 'Sistem'}
+                                    {first.created_at ? ` · ${formatIdDate(first.created_at)}` : ''}
+                                </p>
+                            </div>
+                        );
+                    })
+                )}
+            </SlideOverDrawer>
         </div>
     );
 }

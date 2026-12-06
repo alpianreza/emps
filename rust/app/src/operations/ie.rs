@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use calamine::Reader;
 use chrono::NaiveDate;
 use laravel::db;
 use laravel::prelude::Request;
@@ -27,6 +28,64 @@ pub fn skill_level_score_e2(level: i16) -> Option<i128> {
     }
 }
 
+pub fn skill_grade_label(level: i16) -> &'static str {
+    match level {
+        4 => "A",
+        3 => "B",
+        2 => "C",
+        1 => "D",
+        _ => "-",
+    }
+}
+
+async fn generate_skill_code(name: &str, skill_type: &str) -> laravel::Result<String> {
+    let prefix = match skill_type {
+        "machine" => "SKL-MCH",
+        "operation" => "SKL-OPR",
+        "quality" => "SKL-QLT",
+        "technical" => "SKL-TEC",
+        "administrative" => "SKL-ADM",
+        _ => "SKL-GEN",
+    };
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_uppercase());
+            last_dash = false;
+        } else if !slug.is_empty() && !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 18 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let base = if slug.is_empty() {
+        format!("{prefix}-ITEM")
+    } else {
+        format!("{prefix}-{slug}")
+    };
+
+    for idx in 0..1000u32 {
+        let candidate = if idx == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{idx}")
+        };
+        let exists: i64 = db::query!("SELECT COUNT(*) FROM skill_categories WHERE code = {candidate}")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+        if exists == 0 {
+            return Ok(candidate);
+        }
+    }
+
+    Ok(format!("{prefix}-{}", chrono::Utc::now().timestamp()))
+}
+
 pub struct SkillCategoryPayload {
     pub id: Option<i64>,
     pub department_id: Option<i64>,
@@ -51,8 +110,23 @@ pub async fn save_skill_category(
         invalid!(skill_type => "Tipe kompetensi IE tidak valid.");
     }
 
-    let code = payload.code.trim().to_ascii_uppercase();
     let name = payload.name.trim().to_string();
+    if name.is_empty() {
+        invalid!(name => "Nama kompetensi skill wajib diisi.");
+    }
+    let raw_code = payload.code.trim().to_ascii_uppercase();
+    let code = if raw_code.is_empty() {
+        if let Some(id) = payload.id {
+            db::query!("SELECT code FROM skill_categories WHERE id = {id} LIMIT 1")
+                .scalar::<String>()
+                .await?
+                .unwrap_or(generate_skill_code(&name, &payload.skill_type).await?)
+        } else {
+            generate_skill_code(&name, &payload.skill_type).await?
+        }
+    } else {
+        raw_code
+    };
     let stype = payload.skill_type.clone();
     let desc = payload.description.filter(|s| !s.trim().is_empty());
     let reason = payload
@@ -63,6 +137,7 @@ pub async fn save_skill_category(
     let dept = payload.department_id;
     let sec = payload.section_id;
     let act = payload.is_active;
+    let code_audit = code.clone();
 
     let (cat_id, is_new, old_snap) = if let Some(id) = payload.id {
         let existing = db::query!(
@@ -106,7 +181,7 @@ pub async fn save_skill_category(
     };
 
     let new_v = json!({
-        "code": payload.code.trim().to_ascii_uppercase(),
+        "code": code_audit,
         "name": payload.name.trim(),
         "department_id": payload.department_id,
         "section_id": payload.section_id,
@@ -252,12 +327,9 @@ pub async fn record_skill_assessment(
     request: Option<&Request>,
 ) -> laravel::Result<i64> {
     let ev_notes = payload.evidence_notes.unwrap_or_default().trim().to_string();
-    if ev_notes.is_empty() && payload.evidence.is_none() {
-        invalid!(evidence_notes => "Bukti hasil uji skill (catatan observasi time-study atau berkas bukti) wajib dilampirkan.");
-    }
 
     let Some(new_score_e2) = skill_level_score_e2(payload.new_level) else {
-        invalid!(new_level => "Level skill harus L0 hingga L4 (0..4).");
+        invalid!(new_level => "Standar penilaian skill harus A, B, C, atau D.");
     };
     governance::assert_date_not_locked(payload.assessment_date, "assessment_date").await?;
 
@@ -383,8 +455,8 @@ pub async fn record_skill_assessment(
         "employee_id": eid,
         "skill_category_id": cat_id,
         "assessment_date": payload.assessment_date.format("%Y-%m-%d").to_string(),
-        "previous_level": format!("L{prev_lvl}"),
-        "new_level": format!("L{new_lvl}"),
+        "previous_level": skill_grade_label(prev_lvl),
+        "new_level": skill_grade_label(new_lvl),
         "verification_status": if auto_verify { "verified" } else { "pending" },
     });
     audit::record(
@@ -479,7 +551,7 @@ pub async fn verify_skill_assessment(
     let new_v = json!({
         "verification_status": decision,
         "verified_by": verifier_id,
-        "new_level": format!("L{new_lvl}"),
+        "new_level": skill_grade_label(new_lvl),
     });
     audit::record(
         Some(verifier_id),
@@ -875,7 +947,7 @@ pub async fn evaluate(
         IndicatorRawInput {
             code: "IE-SKL",
             raw_e6: skill_matrix_raw_e6,
-            detail: format!("Rata-rata {total_skills} kompetensi terverifikasi berkala (skala baku L0=0..L4=100)"),
+            detail: format!("Rata-rata {total_skills} kompetensi terverifikasi berkala (skala baku A=100, B=75, C=50, D=25)"),
         },
         IndicatorRawInput {
             code: "IE-MCH",
@@ -900,4 +972,1017 @@ pub async fn evaluate(
             "improvement_delta_excluded_from_score": true,
         }),
     ))
+}
+
+pub async fn delete_skill_assessment(
+    assessment_id: i64,
+    actor_id: i64,
+    request: Option<&Request>,
+) -> laravel::Result<()> {
+    let row = db::query!(
+        "SELECT employee_id, skill_category_id, TO_CHAR(assessment_date, 'YYYY-MM-DD') AS d,
+                new_level, verification_status
+         FROM skill_assessments WHERE id = {assessment_id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let d_str: String = row.try_get("d")?;
+    if let Ok(dt) = NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+        governance::assert_date_not_locked(dt, "assessment_date").await?;
+    }
+    let eid: i64 = row.try_get("employee_id")?;
+    let cat_id: i64 = row.try_get("skill_category_id")?;
+    let new_lvl: i16 = row.try_get("new_level")?;
+    let ver_status: String = row.try_get("verification_status")?;
+    let old_v = json!({
+        "employee_id": eid,
+        "skill_category_id": cat_id,
+        "assessment_date": d_str,
+        "new_level": skill_grade_label(new_lvl),
+        "verification_status": ver_status,
+    });
+
+    db::transaction(async move |tx| {
+        let _: Option<String> = db::query!(tx, "SELECT set_config('epms.allow_skill_delete', 'on', true)")
+            .scalar()
+            .await?;
+
+        // Remove pointer in employee_skills first so FK last_assessment_id never blocks delete.
+        db::query!(
+            tx,
+            "DELETE FROM employee_skills WHERE employee_id = {eid} AND skill_category_id = {cat_id}"
+        )
+        .delete()
+        .await?;
+
+        db::query!(tx, "DELETE FROM skill_assessments WHERE id = {assessment_id}")
+            .delete()
+            .await?;
+
+        // Recompute employee_skills from latest remaining verified assessment, if any.
+        let latest = db::query!(
+            tx,
+            "SELECT id, new_level, CAST(new_score AS text) AS ns,
+                    TO_CHAR(assessment_date, 'YYYY-MM-DD') AS d,
+                    COALESCE(verified_by, assessor_id) AS vby
+             FROM skill_assessments
+             WHERE employee_id = {eid}
+               AND skill_category_id = {cat_id}
+               AND verification_status = 'verified'
+             ORDER BY assessment_date DESC, id DESC
+             LIMIT 1"
+        )
+        .select_one()
+        .await?;
+
+        if let Some(lr) = latest {
+            let lid: i64 = lr.try_get("id")?;
+            let llvl: i16 = lr.try_get("new_level")?;
+            let lscore: String = lr.try_get("ns")?;
+            let ld: String = lr.try_get("d")?;
+            let lvby: i64 = lr.try_get("vby")?;
+            let ldate =
+                NaiveDate::parse_from_str(&ld, "%Y-%m-%d").unwrap_or_else(|_| chrono::Local::now().date_naive());
+            upsert_employee_skill_tx(
+                tx,
+                SkillUpsert {
+                    employee_id: eid,
+                    skill_category_id: cat_id,
+                    current_level: llvl,
+                    current_score_str: &lscore,
+                    last_assessment_id: lid,
+                    last_assessed_at: ldate,
+                    verified_by: lvby,
+                },
+            )
+            .await?;
+        }
+
+        Ok(())
+    })
+    .await?;
+
+    audit::record(
+        Some(actor_id),
+        "ie_skill_assessment_deleted",
+        r"App\Modules\Ie\Models\SkillAssessment",
+        Some(assessment_id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan asesmen skill IE oleh admin/asesor"),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(())
+}
+
+pub async fn delete_employee_skill(
+    employee_skill_id: i64,
+    actor_id: i64,
+    request: Option<&Request>,
+) -> laravel::Result<()> {
+    let row = db::query!(
+        "SELECT employee_id, skill_category_id, current_level, TO_CHAR(last_assessed_at, 'YYYY-MM-DD') AS d
+         FROM employee_skills WHERE id = {employee_skill_id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let eid: i64 = row.try_get("employee_id")?;
+    let cat_id: i64 = row.try_get("skill_category_id")?;
+    let lvl: i16 = row.try_get("current_level")?;
+    let d_str: String = row.try_get("d")?;
+    let old_v = json!({
+        "employee_id": eid,
+        "skill_category_id": cat_id,
+        "current_level": skill_grade_label(lvl),
+        "last_assessed_at": d_str,
+    });
+
+    db::transaction(async move |tx| {
+        let _: Option<String> = db::query!(tx, "SELECT set_config('epms.allow_skill_delete', 'on', true)")
+            .scalar()
+            .await?;
+        db::query!(tx, "DELETE FROM employee_skills WHERE id = {employee_skill_id}")
+            .delete()
+            .await?;
+        db::query!(
+            tx,
+            "DELETE FROM skill_assessments WHERE employee_id = {eid} AND skill_category_id = {cat_id}"
+        )
+        .delete()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    audit::record(
+        Some(actor_id),
+        "ie_employee_skill_deleted",
+        r"App\Modules\Ie\Models\EmployeeSkill",
+        Some(employee_skill_id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan entri skill matrix karyawan"),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(())
+}
+
+pub async fn delete_skill_category(
+    cat_id: i64,
+    actor_id: i64,
+    request: Option<&Request>,
+) -> laravel::Result<bool> {
+    let row = db::query!("SELECT code, name, skill_type FROM skill_categories WHERE id = {cat_id} LIMIT 1")
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+    let old_v = json!({
+        "code": row.try_get::<String>("code")?,
+        "name": row.try_get::<String>("name")?,
+        "skill_type": row.try_get::<String>("skill_type")?,
+    });
+
+    let used_skills: i64 = db::query!("SELECT COUNT(*) FROM employee_skills WHERE skill_category_id = {cat_id}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    let used_asm: i64 = db::query!("SELECT COUNT(*) FROM skill_assessments WHERE skill_category_id = {cat_id}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+
+    let hard_deleted = if used_skills == 0 && used_asm == 0 {
+        db::query!("DELETE FROM skill_categories WHERE id = {cat_id}")
+            .delete()
+            .await?;
+        true
+    } else {
+        db::query!("UPDATE skill_categories SET is_active = false, updated_at = NOW() WHERE id = {cat_id}")
+            .update()
+            .await?;
+        false
+    };
+
+    audit::record(
+        Some(actor_id),
+        if hard_deleted {
+            "ie_skill_category_deleted"
+        } else {
+            "ie_skill_category_archived"
+        },
+        r"App\Modules\Ie\Models\SkillCategory",
+        Some(cat_id),
+        Some(&old_v),
+        None,
+        Some(if hard_deleted {
+            "Penghapusan master kategori skill IE"
+        } else {
+            "Nonaktifkan kategori skill IE (sudah memiliki riwayat penilaian)"
+        }),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(hard_deleted)
+}
+
+pub async fn delete_efficiency(eff_id: i64, actor_id: i64, request: Option<&Request>) -> laravel::Result<()> {
+    let row = db::query!(
+        "SELECT employee_id, TO_CHAR(period_date, 'YYYY-MM-DD') AS d, CAST(efficiency_pct AS text) AS ep
+         FROM efficiency_records WHERE id = {eff_id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let d_str: String = row.try_get("d")?;
+    if let Ok(dt) = NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+        governance::assert_date_not_locked(dt, "period_date").await?;
+    }
+    let old_v = json!({
+        "employee_id": row.try_get::<i64>("employee_id")?,
+        "period_date": d_str,
+        "efficiency_pct": row.try_get::<String>("ep")?,
+    });
+    db::query!("DELETE FROM efficiency_records WHERE id = {eff_id}")
+        .delete()
+        .await?;
+    audit::record(
+        Some(actor_id),
+        "ie_efficiency_deleted",
+        r"App\Modules\Ie\Models\EfficiencyRecord",
+        Some(eff_id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan catatan efisiensi SMV"),
+        None,
+        request,
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn delete_smv_standard(smv_id: i64, actor_id: i64, request: Option<&Request>) -> laravel::Result<()> {
+    let row = db::query!(
+        "SELECT operation_id, style_code, version, is_current, CAST(smv_minutes AS text) AS smv
+         FROM smv_standards WHERE id = {smv_id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let op_id: i64 = row.try_get("operation_id")?;
+    let style_code: String = row.try_get("style_code")?;
+    let was_current: bool = row.try_get("is_current")?;
+    let old_v = json!({
+        "operation_id": op_id,
+        "style_code": style_code,
+        "version": row.try_get::<i32>("version")?,
+        "smv_minutes": row.try_get::<String>("smv")?,
+    });
+
+    db::transaction(async move |tx| {
+        db::query!(tx, "DELETE FROM smv_standards WHERE id = {smv_id}")
+            .delete()
+            .await?;
+        if was_current {
+            let next_id: Option<i64> = db::query!(
+                tx,
+                "SELECT id FROM smv_standards
+                 WHERE operation_id = {op_id} AND style_code = {style_code}
+                 ORDER BY version DESC, id DESC LIMIT 1"
+            )
+            .scalar()
+            .await?;
+            if let Some(nid) = next_id {
+                db::query!(
+                    tx,
+                    "UPDATE smv_standards SET is_current = true, updated_at = NOW() WHERE id = {nid}"
+                )
+                .update()
+                .await?;
+            }
+        }
+        Ok(())
+    })
+    .await?;
+
+    audit::record(
+        Some(actor_id),
+        "ie_smv_standard_deleted",
+        r"App\Modules\Ie\Models\SmvStandard",
+        Some(smv_id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan standar SMV IE"),
+        None,
+        request,
+    )
+    .await?;
+    Ok(())
+}
+
+pub struct BatchSkillRating {
+    pub skill_category_id: i64,
+    pub new_level: i16,
+}
+
+pub struct RecordBatchSkillAssessmentPayload {
+    pub employee_id: i64,
+    pub assessment_date: NaiveDate,
+    pub ratings: Vec<BatchSkillRating>,
+    pub evidence_notes: Option<String>,
+    pub notes: Option<String>,
+    pub auto_verify: bool,
+    pub evidence: Option<(Vec<u8>, String)>,
+}
+
+pub async fn record_skill_assessments_batch(
+    payload: RecordBatchSkillAssessmentPayload,
+    actor_id: i64,
+    request: Option<&Request>,
+) -> laravel::Result<usize> {
+    if payload.ratings.is_empty() {
+        invalid!(ratings_json => "Pilih minimal satu kompetensi skill dengan nilai A, B, C, atau D.");
+    }
+    for r in &payload.ratings {
+        if !(1..=4).contains(&r.new_level) {
+            invalid!(ratings_json => "Nilai skill harus A, B, C, atau D.");
+        }
+    }
+    governance::assert_date_not_locked(payload.assessment_date, "assessment_date").await?;
+
+    let eid = payload.employee_id;
+    let emp_code: Option<String> = db::query!("SELECT employee_code FROM employees WHERE id = {eid} LIMIT 1")
+        .scalar()
+        .await?;
+    let Some(emp_code) = emp_code else {
+        invalid!(employee_id => "Karyawan tidak ditemukan.");
+    };
+
+    let (ev_path, ev_orig) = match payload.evidence {
+        Some((bytes, orig)) => {
+            let folder = format!("ie-evidence/{emp_code}");
+            (Some(store_evidence_file(&folder, &orig, bytes).await?), Some(orig))
+        }
+        None => (None, None),
+    };
+
+    let date_str = payload.assessment_date.format("%Y-%m-%d").to_string();
+    let auto_verify = payload.auto_verify;
+    let status_str = if auto_verify { "verified" } else { "pending" };
+    let ev_notes = payload.evidence_notes.unwrap_or_default().trim().to_string();
+    let ev_notes_opt = (!ev_notes.is_empty()).then_some(ev_notes.clone());
+    let notes_opt = payload.notes.filter(|s| !s.trim().is_empty());
+    let ver_notes_opt = auto_verify.then(|| "Terverifikasi langsung oleh asesor berwenang IE.".to_string());
+    let ratings = payload.ratings;
+    let asm_date = payload.assessment_date;
+
+    let saved = db::transaction(async move |tx| {
+        let mut count = 0usize;
+        for item in ratings {
+            let cat_id = item.skill_category_id;
+            let new_lvl = item.new_level;
+            let new_score_e2 = skill_level_score_e2(new_lvl).unwrap_or(0);
+            let new_score_str = format_e2(new_score_e2);
+
+            let dup: i64 = db::query!(
+                tx,
+                "SELECT COUNT(*) FROM skill_assessments
+                 WHERE employee_id = {eid}
+                   AND skill_category_id = {cat_id}
+                   AND assessment_date = CAST({date_str} AS date)
+                   AND new_level = {new_lvl}
+                   AND verification_status IN ('pending', 'verified')"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            if dup > 0 {
+                continue;
+            }
+
+            let existing_lvl: Option<i16> = db::query!(
+                tx,
+                "SELECT current_level FROM employee_skills
+                 WHERE employee_id = {eid} AND skill_category_id = {cat_id}
+                 LIMIT 1"
+            )
+            .scalar()
+            .await?;
+            let prev_lvl = existing_lvl.unwrap_or(0);
+            let prev_score_str = format_e2(skill_level_score_e2(prev_lvl).unwrap_or(0));
+
+            let id: i64 = if auto_verify {
+                db::query!(
+                    tx,
+                    "INSERT INTO skill_assessments
+                        (employee_id, skill_category_id, assessor_id, assessment_date, previous_level, new_level,
+                         previous_score, new_score, evidence_path, evidence_original_name, evidence_notes,
+                         verification_status, verified_by, verified_at, verification_notes, notes, created_at, updated_at)
+                     VALUES
+                        ({eid}, {cat_id}, {actor_id}, CAST({date_str} AS date), {prev_lvl}, {new_lvl},
+                         CAST({prev_score_str} AS numeric(6,2)), CAST({new_score_str} AS numeric(6,2)),
+                         {ev_path}, {ev_orig}, {ev_notes_opt}, {status_str}, {actor_id}, NOW(), {ver_notes_opt}, {notes_opt}, NOW(), NOW())
+                     RETURNING id"
+                )
+                .scalar()
+                .await?
+                .expect("skill_assessment id")
+            } else {
+                db::query!(
+                    tx,
+                    "INSERT INTO skill_assessments
+                        (employee_id, skill_category_id, assessor_id, assessment_date, previous_level, new_level,
+                         previous_score, new_score, evidence_path, evidence_original_name, evidence_notes,
+                         verification_status, notes, created_at, updated_at)
+                     VALUES
+                        ({eid}, {cat_id}, {actor_id}, CAST({date_str} AS date), {prev_lvl}, {new_lvl},
+                         CAST({prev_score_str} AS numeric(6,2)), CAST({new_score_str} AS numeric(6,2)),
+                         {ev_path}, {ev_orig}, {ev_notes_opt}, {status_str}, {notes_opt}, NOW(), NOW())
+                     RETURNING id"
+                )
+                .scalar()
+                .await?
+                .expect("skill_assessment id")
+            };
+
+            if auto_verify {
+                upsert_employee_skill_tx(
+                    tx,
+                    SkillUpsert {
+                        employee_id: eid,
+                        skill_category_id: cat_id,
+                        current_level: new_lvl,
+                        current_score_str: &new_score_str,
+                        last_assessment_id: id,
+                        last_assessed_at: asm_date,
+                        verified_by: actor_id,
+                    },
+                )
+                .await?;
+            }
+            count += 1;
+        }
+        Ok(count)
+    })
+    .await?;
+
+    let new_v = json!({
+        "employee_id": eid,
+        "assessment_date": asm_date.format("%Y-%m-%d").to_string(),
+        "saved_skills_count": saved,
+        "auto_verify": auto_verify,
+    });
+    audit::record(
+        Some(actor_id),
+        "ie_skill_assessment_batch_recorded",
+        r"App\Modules\Ie\Models\SkillAssessment",
+        None,
+        None,
+        Some(&new_v),
+        Some("Pencatatan asesmen batch multi-skill IE"),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(saved)
+}
+
+#[derive(Debug, Default)]
+pub struct SkillMatrixImportReport {
+    pub employees_matched: usize,
+    pub skills_saved: usize,
+    pub skills_unchanged: usize,
+    pub categories_created: usize,
+    pub unmatched_niks: Vec<String>,
+}
+
+fn normalize_machine_name(raw: &str) -> String {
+    let words: Vec<String> = raw
+        .split_whitespace()
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut s = first.to_uppercase().to_string();
+                    s.push_str(&chars.as_str().to_lowercase());
+                    s
+                }
+                None => String::new(),
+            }
+        })
+        .collect();
+    words.join(" ")
+}
+
+fn norm_key(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+fn parse_grade_letter(raw: &str) -> Option<i16> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "A" => Some(4),
+        "B" => Some(3),
+        "C" => Some(2),
+        "D" => Some(1),
+        _ => None,
+    }
+}
+
+fn parse_excel_or_text_date(raw: &str) -> Option<NaiveDate> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(t, "%Y-%m-%d") {
+        return Some(d);
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(t, "%d/%m/%Y") {
+        return Some(d);
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(t, "%d-%m-%Y") {
+        return Some(d);
+    }
+    if let Ok(serial) = t.parse::<f64>()
+        && (30_000.0..=80_000.0).contains(&serial)
+        && let Some(epoch) = NaiveDate::from_ymd_opt(1899, 12, 30)
+    {
+        return epoch.checked_add_signed(chrono::Duration::days(serial.trunc() as i64));
+    }
+    None
+}
+
+fn parse_csv_rows(bytes: &[u8]) -> Vec<Vec<String>> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let mut fields = Vec::new();
+        let mut cur = String::new();
+        let mut in_quotes = false;
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if in_quotes {
+                if ch == '"' {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        cur.push('"');
+                    } else {
+                        in_quotes = false;
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            } else if ch == '"' {
+                in_quotes = true;
+            } else if ch == ',' {
+                fields.push(cur.trim().to_string());
+                cur.clear();
+            } else if ch != '\r' {
+                cur.push(ch);
+            }
+        }
+        fields.push(cur.trim().to_string());
+        rows.push(fields);
+    }
+    rows
+}
+
+fn calamine_cell_to_string(cell: &calamine::Data) -> String {
+    match cell {
+        calamine::Data::Empty => String::new(),
+        calamine::Data::String(s) => s.trim().to_string(),
+        calamine::Data::Int(i) => i.to_string(),
+        calamine::Data::Float(f) => {
+            if (f.fract()).abs() < 1e-9 {
+                format!("{}", *f as i64)
+            } else {
+                f.to_string()
+            }
+        }
+        calamine::Data::Bool(b) => b.to_string(),
+        calamine::Data::DateTime(dt) => format!("{}", dt.as_f64().trunc() as i64),
+        calamine::Data::DateTimeIso(s) | calamine::Data::DurationIso(s) => s.trim().to_string(),
+        calamine::Data::Error(_) => String::new(),
+    }
+}
+
+fn is_stop_machine_header(upper: &str) -> bool {
+    matches!(
+        upper,
+        "" | "RUMUS"
+            | "A"
+            | "B"
+            | "C"
+            | "D"
+            | "TOTAL NILAI"
+            | "GRADE"
+            | "KETERANGAN"
+            | "KETERANGAN HASIL TRAINING"
+            | "LINK DOKUMENTASI TRAINING"
+            | "NO"
+            | "NIK"
+            | "NAMA"
+            | "DEPT"
+    ) || upper.starts_with("TOTAL")
+        || upper.starts_with("KETERANGAN")
+        || upper.starts_with("LINK")
+}
+
+struct ParsedMatrixEntry {
+    nik: String,
+    date: NaiveDate,
+    skills: Vec<(String, i16)>,
+    notes: Option<String>,
+}
+
+fn extract_entries_from_grid(rows: &[Vec<String>], fallback_date: NaiveDate) -> Vec<ParsedMatrixEntry> {
+    let mut entries = Vec::new();
+    let mut active_date = fallback_date;
+    let mut nik_col: Option<usize> = None;
+    let mut machine_cols: Vec<(usize, String)> = Vec::new();
+    let mut notes_col: Option<usize> = None;
+    let mut link_col: Option<usize> = None;
+    let mut skip_row: Option<usize> = None;
+
+    for (r_idx, row) in rows.iter().enumerate() {
+        if skip_row == Some(r_idx) {
+            continue;
+        }
+        // Check metadata date ("Update" followed by ":" and value, or "Update : ...")
+        for (c_idx, cell) in row.iter().enumerate() {
+            let low = cell.trim().to_ascii_lowercase();
+            if low == "update" || low.starts_with("update:") || low.starts_with("update :") {
+                if let Some(after) = cell.split_once(':').map(|(_, rhs)| rhs)
+                    && let Some(d) = parse_excel_or_text_date(after)
+                {
+                    active_date = d;
+                } else {
+                    for candidate in row.iter().take(row.len().min(c_idx + 4)).skip(c_idx + 1) {
+                        if let Some(d) = parse_excel_or_text_date(candidate) {
+                            active_date = d;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Detect header row containing NIK
+        let found_nik = row.iter().position(|c| c.trim().eq_ignore_ascii_case("NIK"));
+        if let Some(nc) = found_nik {
+            nik_col = Some(nc);
+            notes_col = row
+                .iter()
+                .position(|c| c.to_ascii_lowercase().contains("keterangan"));
+            link_col = row
+                .iter()
+                .position(|c| c.to_ascii_lowercase().contains("link"));
+
+            let end_col = row
+                .iter()
+                .enumerate()
+                .skip(nc + 1)
+                .find(|(_, c)| {
+                    let u = c.trim().to_ascii_uppercase();
+                    u == "RUMUS" || u.starts_with("TOTAL") || u == "GRADE"
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(row.len());
+
+            let jenis_col = row
+                .iter()
+                .position(|c| c.trim().to_ascii_uppercase().contains("JENIS MESIN"));
+
+            let mut parsed_machines = Vec::new();
+            // Case A: two-row header (JENIS MESIN on row r_idx, machine names on r_idx + 1)
+            if let Some(next_row) = rows.get(r_idx + 1) {
+                let start_c = jenis_col.unwrap_or(nc + 3);
+                let upper_bound = end_col.min(next_row.len());
+                for (c, cell) in next_row.iter().enumerate().take(upper_bound).skip(start_c) {
+                    let u = cell.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
+                    if is_stop_machine_header(&u) {
+                        if !parsed_machines.is_empty() {
+                            break;
+                        }
+                        continue;
+                    }
+                    parsed_machines.push((c, normalize_machine_name(cell)));
+                }
+                if !parsed_machines.is_empty() {
+                    skip_row = Some(r_idx + 1);
+                }
+            }
+            // Case B: single-row flat header (NIK, Nama, Dept, Jarum 1, Jarum 2, ...)
+            if parsed_machines.is_empty() {
+                let start_c = nc + 1;
+                for (c, cell) in row.iter().enumerate().take(end_col).skip(start_c) {
+                    let u = cell.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
+                    if is_stop_machine_header(&u) {
+                        continue;
+                    }
+                    parsed_machines.push((c, normalize_machine_name(cell)));
+                }
+            }
+            machine_cols = parsed_machines;
+            continue;
+        }
+
+        let Some(nc) = nik_col else {
+            continue;
+        };
+        if machine_cols.is_empty() {
+            continue;
+        }
+        let nik = row.get(nc).map(|s| s.trim().to_ascii_uppercase()).unwrap_or_default();
+        if nik.is_empty()
+            || nik == "NIK"
+            || nik.starts_with("SKILL MATRIX")
+            || nik.starts_with("A =")
+            || nik.starts_with("B =")
+        {
+            continue;
+        }
+
+        let mut skills = Vec::new();
+        for (mc, mname) in &machine_cols {
+            if let Some(val) = row.get(*mc)
+                && let Some(lvl) = parse_grade_letter(val)
+            {
+                skills.push((mname.clone(), lvl));
+            }
+        }
+        if skills.is_empty() {
+            continue;
+        }
+
+        let note_part = notes_col
+            .and_then(|c| row.get(c))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && *s != "-");
+        let link_part = link_col
+            .and_then(|c| row.get(c))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && *s != "-");
+        let combined_note = match (note_part, link_part) {
+            (Some(n), Some(l)) => Some(format!("{n} | Dokumentasi: {l}")),
+            (Some(n), None) => Some(n.to_string()),
+            (None, Some(l)) => Some(format!("Dokumentasi: {l}")),
+            (None, None) => None,
+        };
+
+        entries.push(ParsedMatrixEntry {
+            nik,
+            date: active_date,
+            skills,
+            notes: combined_note,
+        });
+    }
+    entries
+}
+
+pub async fn import_skill_matrix_bytes(
+    bytes: &[u8],
+    filename: &str,
+    default_department_id: Option<i64>,
+    fallback_date: NaiveDate,
+    actor_id: i64,
+    request: Option<&Request>,
+) -> laravel::Result<SkillMatrixImportReport> {
+    let lower = filename.to_ascii_lowercase();
+    let mut grids: Vec<Vec<Vec<String>>> = Vec::new();
+
+    if lower.ends_with(".csv") || lower.ends_with(".txt") {
+        grids.push(parse_csv_rows(bytes));
+    } else {
+        let cursor = std::io::Cursor::new(bytes.to_vec());
+        let Ok(mut wb) = calamine::open_workbook_auto_from_rs(cursor) else {
+            invalid!(matrix_file => "File Excel Skill Matrix tidak dapat dibaca. Pastikan format .xlsx, .xls, atau .csv valid.");
+        };
+        let sheet_names = wb.sheet_names();
+        for sname in sheet_names {
+            if let Ok(range) = wb.worksheet_range(&sname) {
+                let mut rows = Vec::with_capacity(range.height());
+                for r in range.rows() {
+                    rows.push(r.iter().map(calamine_cell_to_string).collect());
+                }
+                grids.push(rows);
+            }
+        }
+    }
+
+    let mut all_entries = Vec::new();
+    for grid in &grids {
+        all_entries.extend(extract_entries_from_grid(grid, fallback_date));
+    }
+    if all_entries.is_empty() {
+        invalid!(matrix_file => "Tidak ditemukan baris Skill Matrix (NIK & nilai A/B/C/D) pada file yang diunggah.");
+    }
+
+    // Resolve default Sewing department ID when not explicitly passed.
+    let target_dept_id: Option<i64> = if default_department_id.is_some() {
+        default_department_id
+    } else {
+        db::query!(
+            "SELECT department_id FROM assessment_profiles
+             WHERE code = 'KPI-SEWING' AND department_id IS NOT NULL LIMIT 1"
+        )
+        .scalar::<i64>()
+        .await?
+        .or(
+            db::query!("SELECT id FROM departments WHERE LOWER(name) = 'sewing' OR code = 'SEW' LIMIT 1")
+                .scalar::<i64>()
+                .await?,
+        )
+    };
+
+    // Preload active employees map: UPPER(TRIM(employee_code)) -> id
+    let emp_rows = db::query!("SELECT id, employee_code FROM employees WHERE deleted_at IS NULL")
+        .select()
+        .await?;
+    let mut emp_by_nik: HashMap<String, i64> = HashMap::with_capacity(emp_rows.len());
+    for r in emp_rows {
+        let id: i64 = r.try_get("id")?;
+        let code: String = r.try_get("employee_code")?;
+        emp_by_nik.insert(code.trim().to_ascii_uppercase(), id);
+    }
+
+    // Preload skill categories map: norm_key(name) -> id
+    let cat_rows = db::query!("SELECT id, name FROM skill_categories WHERE is_active = true")
+        .select()
+        .await?;
+    let mut cat_by_name: HashMap<String, i64> = HashMap::with_capacity(cat_rows.len());
+    for r in cat_rows {
+        let id: i64 = r.try_get("id")?;
+        let name: String = r.try_get("name")?;
+        cat_by_name.insert(norm_key(&name), id);
+    }
+
+    // Ensure all machine names from the file exist in skill_categories.
+    let mut report = SkillMatrixImportReport::default();
+    for entry in &all_entries {
+        for (mname, _) in &entry.skills {
+            let key = norm_key(mname);
+            if let std::collections::hash_map::Entry::Vacant(e) = cat_by_name.entry(key) {
+                let code = generate_skill_code(mname, "machine").await?;
+                let dept = target_dept_id;
+                let desc = Some("Kategori mesin dari Skill Matrix IE (Skala A/B/C/D)".to_string());
+                let cid: i64 = db::query!(
+                    "INSERT INTO skill_categories
+                        (department_id, section_id, code, name, skill_type, description, is_active, created_at, updated_at)
+                     VALUES
+                        ({dept}, NULL, {code}, {mname}, 'machine', {desc}, true, NOW(), NOW())
+                     RETURNING id"
+                )
+                .scalar()
+                .await?
+                .expect("skill_category id");
+                e.insert(cid);
+                report.categories_created += 1;
+            }
+        }
+    }
+
+    // Preload current employee_skills levels so re-imports skip unchanged records.
+    let cur_rows = db::query!("SELECT employee_id, skill_category_id, current_level FROM employee_skills")
+        .select()
+        .await?;
+    let mut cur_levels: HashMap<(i64, i64), i16> = HashMap::with_capacity(cur_rows.len());
+    for r in cur_rows {
+        let eid: i64 = r.try_get("employee_id")?;
+        let cid: i64 = r.try_get("skill_category_id")?;
+        let lvl: i16 = r.try_get("current_level")?;
+        cur_levels.insert((eid, cid), lvl);
+    }
+
+    let mut matched_emp_ids = std::collections::HashSet::new();
+    let mut unmatched_seen = std::collections::HashSet::new();
+
+    // Prepare resolved write items before single transaction.
+    struct ResolvedSkillWrite {
+        employee_id: i64,
+        category_id: i64,
+        date: NaiveDate,
+        prev_level: i16,
+        new_level: i16,
+        notes: Option<String>,
+    }
+    let mut writes: Vec<ResolvedSkillWrite> = Vec::new();
+    for entry in all_entries {
+        let Some(&eid) = emp_by_nik.get(&entry.nik) else {
+            if unmatched_seen.insert(entry.nik.clone()) && report.unmatched_niks.len() < 10 {
+                report.unmatched_niks.push(entry.nik);
+            }
+            continue;
+        };
+        matched_emp_ids.insert(eid);
+        for (mname, new_lvl) in entry.skills {
+            let Some(&cid) = cat_by_name.get(&norm_key(&mname)) else {
+                continue;
+            };
+            let prev_lvl = cur_levels.get(&(eid, cid)).copied().unwrap_or(0);
+            if prev_lvl == new_lvl {
+                report.skills_unchanged += 1;
+                continue;
+            }
+            cur_levels.insert((eid, cid), new_lvl);
+            writes.push(ResolvedSkillWrite {
+                employee_id: eid,
+                category_id: cid,
+                date: entry.date,
+                prev_level: prev_lvl,
+                new_level: new_lvl,
+                notes: entry.notes.clone(),
+            });
+        }
+    }
+
+    let total_writes = writes.len();
+    if !writes.is_empty() {
+        db::transaction(async move |tx| {
+            let ver_note = Some("Impor otomatis Skill Matrix IE.".to_string());
+            for w in writes {
+                let eid = w.employee_id;
+                let cid = w.category_id;
+                let d_str = w.date.format("%Y-%m-%d").to_string();
+                let prev_lvl = w.prev_level;
+                let new_lvl = w.new_level;
+                let prev_score_str = format_e2(skill_level_score_e2(prev_lvl).unwrap_or(0));
+                let new_score_str = format_e2(skill_level_score_e2(new_lvl).unwrap_or(0));
+                let ev_notes = w.notes;
+
+                let asm_id: i64 = db::query!(
+                    tx,
+                    "INSERT INTO skill_assessments
+                        (employee_id, skill_category_id, assessor_id, assessment_date, previous_level, new_level,
+                         previous_score, new_score, evidence_notes, verification_status, verified_by, verified_at,
+                         verification_notes, created_at, updated_at)
+                     VALUES
+                        ({eid}, {cid}, {actor_id}, CAST({d_str} AS date), {prev_lvl}, {new_lvl},
+                         CAST({prev_score_str} AS numeric(6,2)), CAST({new_score_str} AS numeric(6,2)),
+                         {ev_notes}, 'verified', {actor_id}, NOW(), {ver_note}, NOW(), NOW())
+                     RETURNING id"
+                )
+                .scalar()
+                .await?
+                .expect("skill_assessment id");
+
+                upsert_employee_skill_tx(
+                    tx,
+                    SkillUpsert {
+                        employee_id: eid,
+                        skill_category_id: cid,
+                        current_level: new_lvl,
+                        current_score_str: &new_score_str,
+                        last_assessment_id: asm_id,
+                        last_assessed_at: w.date,
+                        verified_by: actor_id,
+                    },
+                )
+                .await?;
+            }
+            Ok(())
+        })
+        .await?;
+    }
+
+    report.employees_matched = matched_emp_ids.len();
+    report.skills_saved = total_writes;
+
+    let summary_v = json!({
+        "filename": filename,
+        "employees_matched": report.employees_matched,
+        "skills_saved": report.skills_saved,
+        "skills_unchanged": report.skills_unchanged,
+        "categories_created": report.categories_created,
+        "unmatched_count": unmatched_seen.len(),
+    });
+    audit::record(
+        Some(actor_id),
+        "ie_skill_matrix_imported",
+        r"App\Modules\Ie\Models\EmployeeSkill",
+        None,
+        None,
+        Some(&summary_v),
+        Some("Impor massal Skill Matrix IE (Excel/CSV)"),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(report)
 }

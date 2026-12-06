@@ -66,44 +66,69 @@ pub fn routes(route: &mut Router) {
 
         // Wave 4: Operational Modules (Non-HRD)
         route.get("/production", production::index);
+        route.get("/production/lines/{id}", production::show_line);
+        route.get("/production/line-manpower", production::line_manpower);
         route.post("/production/line-outputs", production::store_line_output);
+        route.post("/production/line-outputs/{id}", production::update_line_output);
+        route.post("/production/line-outputs/{id}/delete", production::delete_line_output);
         route.post("/production/outputs", production::store_output);
+        route.post("/production/outputs/{id}/delete", production::delete_output);
         route.post("/production/orders", production::store_order);
         route.post("/production/operations", production::store_operation);
         route.post("/production/downtime", production::store_downtime);
+        route.post("/production/downtime/{id}/delete", production::delete_downtime);
         route.post("/production/working-hours", production::store_working_hour);
 
         route.get("/qc", qc::index);
+        route.get("/qc/lines/{id}", qc::show_line);
+        route.get("/qc/inline-context", qc::inline_context);
         route.post("/qc/line-inspections", qc::store_line_inspection);
+        route.post("/qc/line-inspections/{id}", qc::update_line_inspection);
+        route.post("/qc/line-inspections/{id}/delete", qc::delete_line_inspection);
         route.post("/qc/inspections", qc::store_inspection);
+        route.post("/qc/inspections/{id}/delete", qc::delete_inspection);
         route.post("/qc/defects/{id}/investigate", qc::investigate_defect);
 
         route.get("/ie", ie::index);
         route
             .post("/ie/assessments", ie::store_assessment)
             .middleware(LimitUploads::megabytes(10));
+        route
+            .post("/ie/assessments/batch", ie::store_assessments_batch)
+            .middleware(LimitUploads::megabytes(10));
         route.post("/ie/assessments/{id}/verify", ie::verify_assessment);
+        route.post("/ie/assessments/{id}/delete", ie::delete_assessment);
         route.get("/ie/assessments/{id}/evidence", ie::download_assessment_evidence);
+        route
+            .post("/ie/matrix/import", ie::import_matrix)
+            .middleware(LimitUploads::megabytes(15));
+        route.post("/ie/matrix/{id}/delete", ie::delete_matrix_row);
         route.post("/ie/efficiency", ie::store_efficiency);
+        route.post("/ie/efficiency/{id}/delete", ie::delete_efficiency);
         route.post("/ie/efficiency/sync-production", ie::sync_production_efficiency);
         route.post("/ie/smv-standards", ie::store_smv_standard);
+        route.post("/ie/smv-standards/{id}/delete", ie::delete_smv_standard);
         route.post("/ie/skill-categories", ie::store_skill_category);
+        route.post("/ie/skill-categories/{id}/delete", ie::delete_skill_category);
 
         route.get("/hse", hse::index);
         route
             .post("/hse/inspections", hse::store_inspection)
             .middleware(LimitUploads::megabytes(10));
+        route.post("/hse/inspections/{id}/delete", hse::delete_inspection);
         route.get("/hse/inspections/{id}/evidence", hse::download_inspection_evidence);
         route
             .post("/hse/violations", hse::store_violation)
             .middleware(LimitUploads::megabytes(10));
         route.post("/hse/violations/{id}/review", hse::review_violation);
+        route.post("/hse/violations/{id}/delete", hse::delete_violation);
         route.get("/hse/violations/{id}/evidence", hse::download_violation_evidence);
 
         route.get("/five-s", five_s::index);
         route
             .post("/five-s/audits", five_s::store_audit)
             .middleware(LimitUploads::megabytes(10));
+        route.post("/five-s/audits/{id}/delete", five_s::delete_audit);
         route.get("/five-s/audits/{id}/evidence", five_s::download_audit_evidence);
         route.post("/five-s/findings/{id}/status", five_s::update_finding_status);
 
@@ -176,6 +201,21 @@ pub fn routes(route: &mut Router) {
 
         // Wave 1: HRD Assessment & Log Importers
         route.get("/hrd", hrd::index);
+        route.post("/hrd/schedules/generate", hrd::generate_schedules);
+        route.post("/hrd/attendance", hrd::store_attendance);
+        route.post("/hrd/attendance/{id}/delete", hrd::delete_attendance);
+        route
+            .post("/hrd/leaves", hrd::store_leave)
+            .middleware(LimitUploads::megabytes(6));
+        route.post("/hrd/leaves/{id}/decide", hrd::decide_leave);
+        route.post("/hrd/leaves/{id}/delete", hrd::delete_leave);
+        route
+            .post("/hrd/disciplinary", hrd::store_disciplinary)
+            .middleware(LimitUploads::megabytes(6));
+        route.post("/hrd/disciplinary/{id}/revoke", hrd::revoke_disciplinary);
+        route.post("/hrd/disciplinary/{id}/delete", hrd::delete_disciplinary);
+        route.post("/hrd/trainings", hrd::store_training);
+        route.post("/hrd/trainings/{id}/delete", hrd::delete_training);
         route.get("/hrd/fingerprint-template", hrd::download_fingerprint_template);
         route.get("/hrd/leaves/{id}/document", hrd::download_leave_document);
         route.get("/hrd/disciplinary/{id}/document", hrd::download_disciplinary_document);

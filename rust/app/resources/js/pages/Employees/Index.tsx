@@ -2,6 +2,7 @@ import { Head, Link, router, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 import AppHeader from '../../components/AppHeader';
 import EmployeePicker from '../../components/EmployeePicker';
+import Modal from '../../components/Modal';
 
 interface SimpleOption {
     id: number;
@@ -14,6 +15,8 @@ interface EmployeeRow {
     id: number;
     employee_code: string;
     nik: string | null;
+    kk_number: string | null;
+    education_level: string | null;
     full_name: string;
     gender: string;
     join_date: string;
@@ -29,6 +32,8 @@ interface EmployeeRow {
     supervisor_label: string | null;
     employment_type: string;
     employment_type_label: string;
+    duty_kind: string;
+    duty_kind_label: string;
     employment_status: string;
     employment_status_label: string;
     contract_start: string | null;
@@ -59,6 +64,7 @@ interface PageProps {
         departmentId: number | null;
         status: string | null;
         employmentType: string | null;
+        dutyKind: string | null;
         page: number;
     };
     stats: {
@@ -66,6 +72,8 @@ interface PageProps {
         active: number;
         pkwt: number;
         pkwtt: number;
+        duty_contract: number;
+        duty_all_in: number;
         exited: number;
     };
     employees: {
@@ -87,6 +95,11 @@ const EMP_TYPES = [
     { value: 'pkwtt', label: 'Karyawan Tetap (PKWTT)' },
     { value: 'probation', label: 'Masa Percobaan' },
     { value: 'daily', label: 'Harian Lepas' },
+];
+
+const DUTY_KINDS = [
+    { value: 'contract', label: 'Kontrak (Lembur Dibayar)' },
+    { value: 'all_in', label: 'All-In (Tanpa Lembur)' },
 ];
 
 const EMP_STATUSES = [
@@ -157,6 +170,9 @@ export default function EmployeesIndex({
     const [fPosId, setFPosId] = useState<string>(positions[0] ? String(positions[0].id) : '');
     const [fLocId, setFLocId] = useState<string>(locations[0] ? String(locations[0].id) : '');
     const [fEmpType, setFEmpType] = useState('pkwt');
+    const [fDutyKind, setFDutyKind] = useState('contract');
+    const [fKk, setFKk] = useState('');
+    const [fEdu, setFEdu] = useState('');
     const [fEmpStatus, setFEmpStatus] = useState('active');
     const [fContractEnd, setFContractEnd] = useState('');
     const [fSupId, setFSupId] = useState<number | null>(null);
@@ -193,12 +209,14 @@ export default function EmployeesIndex({
             overrides.employment_type !== undefined
                 ? overrides.employment_type
                 : filters.employmentType;
+        const dk = overrides.duty_kind !== undefined ? overrides.duty_kind : filters.dutyKind;
         const pg = overrides.page !== undefined ? overrides.page : 1;
 
         if (q) params.search = String(q).trim();
         if (d) params.department_id = d;
         if (st) params.status = st;
         if (tp) params.employment_type = tp;
+        if (dk) params.duty_kind = dk;
         if (Number(pg) > 1) params.page = Number(pg);
 
         router.get('/employees', params, { preserveState: true, preserveScroll: true });
@@ -209,6 +227,8 @@ export default function EmployeesIndex({
         const matchingPos = positions.find((p) => String(p.department_id) === defaultDept);
         setFCode('');
         setFNik('');
+        setFKk('');
+        setFEdu('');
         setFName('');
         setFGender('L');
         setFJoin('2026-11-01');
@@ -217,6 +237,7 @@ export default function EmployeesIndex({
         setFPosId(matchingPos ? String(matchingPos.id) : positions[0] ? String(positions[0].id) : '');
         setFLocId(locations[0] ? String(locations[0].id) : '');
         setFEmpType('pkwt');
+        setFDutyKind('contract');
         setFEmpStatus('active');
         setFContractEnd('');
         setFSupId(null);
@@ -230,6 +251,9 @@ export default function EmployeesIndex({
     function openEditModal(emp: EmployeeRow) {
         setFCode(emp.employee_code);
         setFNik(emp.nik ?? '');
+        setFKk(emp.kk_number ?? '');
+        setFEdu(emp.education_level ?? '');
+        setFDutyKind(emp.duty_kind || 'contract');
         setFName(emp.full_name);
         setFGender(emp.gender);
         setFJoin(emp.join_date);
@@ -263,6 +287,8 @@ export default function EmployeesIndex({
             {
                 employee_code: fCode,
                 nik: fNik,
+                kk_number: fKk || null,
+                education_level: fEdu || null,
                 full_name: fName,
                 gender: fGender,
                 join_date: fJoin,
@@ -271,6 +297,7 @@ export default function EmployeesIndex({
                 position_id: Number(fPosId),
                 work_location_id: Number(fLocId),
                 employment_type: fEmpType,
+                duty_kind: fDutyKind,
                 employment_status: fEmpStatus,
                 contract_start: fJoin,
                 contract_end: fEmpType === 'pkwtt' ? null : fContractEnd || null,
@@ -296,6 +323,9 @@ export default function EmployeesIndex({
             {
                 employee_code: fCode,
                 nik: fNik,
+                kk_number: fKk || null,
+                education_level: fEdu || null,
+                duty_kind: fDutyKind,
                 full_name: fName,
                 gender: fGender,
                 join_date: fJoin,
@@ -429,6 +459,9 @@ export default function EmployeesIndex({
                             <p className="mt-1 text-2xl font-semibold font-mono tabular-nums text-emerald-700">
                                 {stats.active}
                             </p>
+                            <p className="mt-0.5 text-[10px] font-mono text-slate-500">
+                                Kontrak: {stats.duty_contract} · All-In: {stats.duty_all_in}
+                            </p>
                         </div>
                         <div className="bg-white rounded-xl border border-slate-200 p-4">
                             <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
@@ -502,10 +535,27 @@ export default function EmployeesIndex({
                                 }
                                 className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
                             >
-                                <option value="">Semua Jenis Kerja</option>
+                                <option value="">Semua Hubungan Kerja</option>
                                 {EMP_TYPES.map((t) => (
                                     <option key={t.value} value={t.value}>
                                         {t.label}
+                                    </option>
+                                ))}
+                            </select>
+                            <select
+                                value={filters.dutyKind ?? ''}
+                                onChange={(e) =>
+                                    visitEmployees({
+                                        duty_kind: e.target.value || null,
+                                        page: 1,
+                                    })
+                                }
+                                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                            >
+                                <option value="">Semua Duty Kind</option>
+                                {DUTY_KINDS.map((dk) => (
+                                    <option key={dk.value} value={dk.value}>
+                                        {dk.label}
                                     </option>
                                 ))}
                             </select>
@@ -539,7 +589,7 @@ export default function EmployeesIndex({
                                     <tr>
                                         <th className="px-4 py-3">Karyawan</th>
                                         <th className="px-4 py-3">Departemen &amp; Jabatan</th>
-                                        <th className="px-4 py-3">Hubungan Kerja</th>
+                                        <th className="px-4 py-3">Hubungan Kerja &amp; Duty</th>
                                         <th className="px-4 py-3">Tgl Masuk</th>
                                         <th className="px-4 py-3">Status</th>
                                         {(canUpdate || canRecordMovement) && (
@@ -583,9 +633,22 @@ export default function EmployeesIndex({
                                                     </p>
                                                 </td>
                                                 <td className="px-4 py-2.5">
-                                                    <p className="font-medium text-slate-800">
-                                                        {emp.employment_type_label}
-                                                    </p>
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <span className="font-medium text-slate-800">
+                                                            {emp.employment_type_label}
+                                                        </span>
+                                                        <span
+                                                            className={`inline-flex rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${
+                                                                emp.duty_kind === 'all_in'
+                                                                    ? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+                                                                    : 'bg-slate-100 text-slate-700 ring-slate-500/20'
+                                                            }`}
+                                                        >
+                                                            {emp.duty_kind === 'all_in'
+                                                                ? 'All-In (Non-Lembur)'
+                                                                : 'Kontrak (Lembur)'}
+                                                        </span>
+                                                    </div>
                                                     {emp.contract_end && (
                                                         <p className="text-[11px] font-mono text-slate-500">
                                                             s/d {emp.contract_end}
@@ -670,23 +733,15 @@ export default function EmployeesIndex({
             </div>
 
             {/* Create Employee Modal */}
-            {showCreate && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <div className="bg-white rounded-xl border border-slate-200 max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
-                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-                            <h2 className="text-sm font-semibold text-slate-900">
-                                Daftarkan Karyawan Baru
-                            </h2>
-                            <button
-                                type="button"
-                                onClick={() => setShowCreate(false)}
-                                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs text-slate-600 cursor-pointer"
-                            >
-                                Tutup
-                            </button>
-                        </div>
-
-                        <form onSubmit={submitCreate} className="p-5 space-y-3 text-xs">
+            <Modal
+                open={showCreate}
+                onClose={() => setShowCreate(false)}
+                preventClose={busy}
+                size="lg"
+                title="Daftarkan Karyawan Baru"
+                subtitle="NIK Karyawan, No. KTP, dan penempatan awal wajib diisi."
+            >
+                <form onSubmit={submitCreate} className="space-y-3.5">
                             {firstError && (
                                 <p className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">
                                     {firstError}
@@ -829,7 +884,7 @@ export default function EmployeesIndex({
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-3 gap-3">
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                                 <div>
                                     <label className="block font-medium text-slate-700 mb-1">
                                         Hubungan Kerja *
@@ -842,6 +897,22 @@ export default function EmployeesIndex({
                                         {EMP_TYPES.map((t) => (
                                             <option key={t.value} value={t.value}>
                                                 {t.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block font-medium text-slate-700 mb-1">
+                                        Duty Kind (Lembur) *
+                                    </label>
+                                    <select
+                                        value={fDutyKind}
+                                        onChange={(e) => setFDutyKind(e.target.value)}
+                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                                    >
+                                        {DUTY_KINDS.map((dk) => (
+                                            <option key={dk.value} value={dk.value}>
+                                                {dk.label}
                                             </option>
                                         ))}
                                     </select>
@@ -875,6 +946,32 @@ export default function EmployeesIndex({
                                     />
                                 </div>
                             </div>
+                            <div className="grid grid-cols-2 gap-3">
+                                <div>
+                                    <label className="block font-medium text-slate-700 mb-1">
+                                        No. KK (Opsional)
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={fKk}
+                                        onChange={(e) => setFKk(e.target.value)}
+                                        placeholder="16 digit No. KK"
+                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block font-medium text-slate-700 mb-1">
+                                        Pendidikan Terakhir
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={fEdu}
+                                        onChange={(e) => setFEdu(e.target.value)}
+                                        placeholder="SD / SLTP / SMA / D3 / S1"
+                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                    />
+                                </div>
+                            </div>
 
                             <div>
                                 <label className="block font-medium text-slate-700 mb-1">
@@ -890,467 +987,468 @@ export default function EmployeesIndex({
                                 />
                             </div>
 
-                            <div className="flex justify-end gap-2 pt-2">
+                            <div className="epms-modal-footer">
                                 <button
                                     type="button"
                                     onClick={() => setShowCreate(false)}
-                                    className="rounded-lg border border-slate-300 px-3.5 py-2 font-medium text-slate-700 cursor-pointer"
+                                    className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                                 >
                                     Batal
                                 </button>
                                 <button
                                     type="submit"
                                     disabled={busy}
-                                    className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                                    className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
                                 >
                                     {busy ? 'Menyimpan...' : 'Simpan Karyawan'}
                                 </button>
                             </div>
                         </form>
-                    </div>
-                </div>
-            )}
+            </Modal>
 
             {/* Edit Biodata Modal (non-structural only) */}
-            {editingEmp && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full shadow-xl">
-                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-                            <div>
-                                <h2 className="text-sm font-semibold text-slate-900">
-                                    Ubah Biodata — {editingEmp.full_name}
-                                </h2>
-                                <p className="text-[11px] text-slate-500">
-                                    Perubahan Departemen/Jabatan/Status wajib melalui menu Mutasi.
-                                </p>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={() => setEditingEmp(null)}
-                                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs text-slate-600 cursor-pointer"
-                            >
-                                Tutup
-                            </button>
-                        </div>
-
-                        <form onSubmit={submitEdit} className="p-5 space-y-3 text-xs">
-                            {firstError && (
-                                <p className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">
-                                    {firstError}
-                                </p>
-                            )}
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        NIK Karyawan *
-                                    </label>
-                                    <input
-                                        required
-                                        type="text"
-                                        value={fCode}
-                                        onChange={(e) => setFCode(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono uppercase"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        No. KTP *
-                                    </label>
-                                    <input
-                                        required
-                                        type="text"
-                                        value={fNik}
-                                        onChange={(e) => setFNik(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
-                                    />
-                                </div>
-                            </div>
+            <Modal
+                open={editingEmp !== null}
+                onClose={() => setEditingEmp(null)}
+                preventClose={busy}
+                size="sm"
+                title={editingEmp ? `Ubah Biodata — ${editingEmp.full_name}` : ''}
+                subtitle="Perubahan Departemen/Jabatan/Status wajib melalui menu Mutasi."
+            >
+                {editingEmp && (
+                    <form onSubmit={submitEdit} className="space-y-3.5">
+                        {firstError && (
+                            <p className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">
+                                {firstError}
+                            </p>
+                        )}
+                        <div className="grid grid-cols-2 gap-3">
                             <div>
                                 <label className="block font-medium text-slate-700 mb-1">
-                                    Nama Lengkap *
+                                    NIK Karyawan *
                                 </label>
                                 <input
                                     required
                                     type="text"
-                                    value={fName}
-                                    onChange={(e) => setFName(e.target.value)}
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                    value={fCode}
+                                    onChange={(e) => setFCode(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono uppercase"
                                 />
-                            </div>
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        Gender
-                                    </label>
-                                    <select
-                                        value={fGender}
-                                        onChange={(e) => setFGender(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
-                                    >
-                                        <option value="L">Laki-laki (L)</option>
-                                        <option value="P">Perempuan (P)</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        Tanggal Masuk *
-                                    </label>
-                                    <input
-                                        required
-                                        type="date"
-                                        value={fJoin}
-                                        onChange={(e) => setFJoin(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
-                                    />
-                                </div>
-                            </div>
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        Email
-                                    </label>
-                                    <input
-                                        type="email"
-                                        value={fEmail}
-                                        onChange={(e) => setFEmail(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        Telepon
-                                    </label>
-                                    <input
-                                        type="text"
-                                        value={fPhone}
-                                        onChange={(e) => setFPhone(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
-                                    />
-                                </div>
                             </div>
                             <div>
                                 <label className="block font-medium text-slate-700 mb-1">
-                                    Catatan
+                                    No. KTP *
                                 </label>
-                                <textarea
-                                    rows={2}
-                                    value={fNotes}
-                                    onChange={(e) => setFNotes(e.target.value)}
+                                <input
+                                    required
+                                    type="text"
+                                    value={fNik}
+                                    onChange={(e) => setFNik(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
+                                />
+                            </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    No. KK
+                                </label>
+                                <input
+                                    type="text"
+                                    value={fKk}
+                                    onChange={(e) => setFKk(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
+                                />
+                            </div>
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    Pendidikan Terakhir
+                                </label>
+                                <input
+                                    type="text"
+                                    value={fEdu}
+                                    onChange={(e) => setFEdu(e.target.value)}
                                     className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
                                 />
                             </div>
-                            <div className="flex justify-end gap-2 pt-2">
-                                <button
-                                    type="button"
-                                    onClick={() => setEditingEmp(null)}
-                                    className="rounded-lg border border-slate-300 px-3.5 py-2 font-medium text-slate-700 cursor-pointer"
+                        </div>
+                        <div>
+                            <label className="block font-medium text-slate-700 mb-1">
+                                Nama Lengkap *
+                            </label>
+                            <input
+                                required
+                                type="text"
+                                value={fName}
+                                onChange={(e) => setFName(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                        <div className="grid grid-cols-3 gap-3">
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    Gender
+                                </label>
+                                <select
+                                    value={fGender}
+                                    onChange={(e) => setFGender(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
                                 >
-                                    Batal
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={busy}
-                                    className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
-                                >
-                                    {busy ? 'Menyimpan...' : 'Simpan Biodata'}
-                                </button>
+                                    <option value="L">Laki-laki (L)</option>
+                                    <option value="P">Perempuan (P)</option>
+                                </select>
                             </div>
-                        </form>
-                    </div>
-                </div>
-            )}
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    Tanggal Masuk *
+                                </label>
+                                <input
+                                    required
+                                    type="date"
+                                    value={fJoin}
+                                    onChange={(e) => setFJoin(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                />
+                            </div>
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    Duty Kind *
+                                </label>
+                                <select
+                                    value={fDutyKind}
+                                    onChange={(e) => setFDutyKind(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                                >
+                                    {DUTY_KINDS.map((dk) => (
+                                        <option key={dk.value} value={dk.value}>
+                                            {dk.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    Email
+                                </label>
+                                <input
+                                    type="email"
+                                    value={fEmail}
+                                    onChange={(e) => setFEmail(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                />
+                            </div>
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    Telepon
+                                </label>
+                                <input
+                                    type="text"
+                                    value={fPhone}
+                                    onChange={(e) => setFPhone(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                />
+                            </div>
+                        </div>
+                        <div>
+                            <label className="block font-medium text-slate-700 mb-1">
+                                Catatan
+                            </label>
+                            <textarea
+                                rows={2}
+                                value={fNotes}
+                                onChange={(e) => setFNotes(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                        <div className="epms-modal-footer">
+                            <button
+                                type="button"
+                                onClick={() => setEditingEmp(null)}
+                                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                                Batal
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={busy}
+                                className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
+                            >
+                                {busy ? 'Menyimpan...' : 'Simpan Biodata'}
+                            </button>
+                        </div>
+                    </form>
+                )}
+            </Modal>
 
             {/* Record Movement Modal */}
-            {movingEmp && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <div className="bg-white rounded-xl border border-slate-200 max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
-                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+            <Modal
+                open={movingEmp !== null}
+                onClose={() => setMovingEmp(null)}
+                preventClose={busy}
+                size="lg"
+                title={
+                    movingEmp
+                        ? `Catat Mutasi Resmi — ${movingEmp.full_name} (${movingEmp.employee_code})`
+                        : ''
+                }
+                subtitle="Histori lama ditutup otomatis untuk menjaga akurasi KPI historis."
+            >
+                {movingEmp && (
+                    <form onSubmit={submitMovement} className="space-y-3.5">
+                        {firstError && (
+                            <p className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">
+                                {firstError}
+                            </p>
+                        )}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
-                                <h2 className="text-sm font-semibold text-slate-900">
-                                    Catat Mutasi Resmi — {movingEmp.full_name} (
-                                    {movingEmp.employee_code})
-                                </h2>
-                                <p className="text-[11px] text-slate-500">
-                                    Histori lama ditutup otomatis untuk menjaga akurasi KPI
-                                    historis.
-                                </p>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    Jenis Mutasi *
+                                </label>
+                                <select
+                                    value={mType}
+                                    onChange={(e) => setMType(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                                >
+                                    {MOVEMENT_TYPES.map((t) => (
+                                        <option key={t.value} value={t.value}>
+                                            {t.label}
+                                        </option>
+                                    ))}
+                                </select>
                             </div>
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    Tanggal Efektif *
+                                </label>
+                                <input
+                                    required
+                                    type="date"
+                                    value={mEffDate}
+                                    onChange={(e) => setMEffDate(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                                />
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    Departemen Tujuan *
+                                </label>
+                                <select
+                                    value={mDeptId}
+                                    onChange={(e) => {
+                                        setMDeptId(e.target.value);
+                                        setMSecId('');
+                                        const pos = positions.find(
+                                            (p) => String(p.department_id) === e.target.value,
+                                        );
+                                        if (pos) setMPosId(String(pos.id));
+                                    }}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                                >
+                                    {departments.map((d) => (
+                                        <option key={d.id} value={d.id}>
+                                            {d.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    Jabatan Tujuan *
+                                </label>
+                                <select
+                                    value={mPosId}
+                                    onChange={(e) => setMPosId(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                                >
+                                    {positions
+                                        .filter(
+                                            (p) =>
+                                                !mDeptId ||
+                                                String(p.department_id) === mDeptId,
+                                        )
+                                        .map((p) => (
+                                            <option key={p.id} value={p.id}>
+                                                {p.name}
+                                            </option>
+                                        ))}
+                                </select>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    Hubungan Kerja
+                                </label>
+                                <select
+                                    value={mEmpType}
+                                    onChange={(e) => setMEmpType(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                                >
+                                    {EMP_TYPES.map((t) => (
+                                        <option key={t.value} value={t.value}>
+                                            {t.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    Status Kerja
+                                </label>
+                                <select
+                                    value={mEmpStatus}
+                                    onChange={(e) => setMEmpStatus(e.target.value)}
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+                                >
+                                    {EMP_STATUSES.map((s) => (
+                                        <option key={s.value} value={s.value}>
+                                            {s.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block font-medium text-slate-700 mb-1">
+                                    No. SK / Referensi
+                                </label>
+                                <input
+                                    type="text"
+                                    value={mDecree}
+                                    onChange={(e) => setMDecree(e.target.value)}
+                                    placeholder="SK-MUT-2026-001"
+                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
+                                />
+                            </div>
+                        </div>
+
+                        <div>
+                            <label className="block font-medium text-slate-700 mb-1">
+                                Atasan Baru (Opsional)
+                            </label>
+                            <EmployeePicker
+                                value={mSupId}
+                                selectedLabel={mSupLabel}
+                                excludeId={movingEmp.id}
+                                onChange={(id, lbl) => {
+                                    setMSupId(id);
+                                    setMSupLabel(lbl);
+                                }}
+                            />
+                        </div>
+
+                        <div>
+                            <label className="block font-medium text-slate-700 mb-1">
+                                Alasan Resmi (Audit Trail) *
+                            </label>
+                            <textarea
+                                required
+                                minLength={5}
+                                rows={2}
+                                value={mReason}
+                                onChange={(e) => setMReason(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+
+                        <div className="epms-modal-footer">
                             <button
                                 type="button"
                                 onClick={() => setMovingEmp(null)}
-                                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs text-slate-600 cursor-pointer"
+                                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                             >
-                                Tutup
+                                Batal
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={busy}
+                                className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                            >
+                                {busy ? 'Menyimpan...' : 'Catat Mutasi'}
                             </button>
                         </div>
-
-                        <form onSubmit={submitMovement} className="p-5 space-y-3 text-xs">
-                            {firstError && (
-                                <p className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">
-                                    {firstError}
-                                </p>
-                            )}
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        Jenis Mutasi *
-                                    </label>
-                                    <select
-                                        value={mType}
-                                        onChange={(e) => setMType(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
-                                    >
-                                        {MOVEMENT_TYPES.map((t) => (
-                                            <option key={t.value} value={t.value}>
-                                                {t.label}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        Tanggal Efektif *
-                                    </label>
-                                    <input
-                                        required
-                                        type="date"
-                                        value={mEffDate}
-                                        onChange={(e) => setMEffDate(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
-                                    />
-                                </div>
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        Departemen Tujuan *
-                                    </label>
-                                    <select
-                                        value={mDeptId}
-                                        onChange={(e) => {
-                                            setMDeptId(e.target.value);
-                                            setMSecId('');
-                                            const pos = positions.find(
-                                                (p) => String(p.department_id) === e.target.value,
-                                            );
-                                            if (pos) setMPosId(String(pos.id));
-                                        }}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
-                                    >
-                                        {departments.map((d) => (
-                                            <option key={d.id} value={d.id}>
-                                                {d.name}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        Jabatan Tujuan *
-                                    </label>
-                                    <select
-                                        value={mPosId}
-                                        onChange={(e) => setMPosId(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
-                                    >
-                                        {positions
-                                            .filter(
-                                                (p) =>
-                                                    !mDeptId ||
-                                                    String(p.department_id) === mDeptId,
-                                            )
-                                            .map((p) => (
-                                                <option key={p.id} value={p.id}>
-                                                    {p.name}
-                                                </option>
-                                            ))}
-                                    </select>
-                                </div>
-                            </div>
-
-                            <div className="grid grid-cols-3 gap-3">
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        Hubungan Kerja
-                                    </label>
-                                    <select
-                                        value={mEmpType}
-                                        onChange={(e) => setMEmpType(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
-                                    >
-                                        {EMP_TYPES.map((t) => (
-                                            <option key={t.value} value={t.value}>
-                                                {t.label}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        Status Kerja
-                                    </label>
-                                    <select
-                                        value={mEmpStatus}
-                                        onChange={(e) => setMEmpStatus(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
-                                    >
-                                        {EMP_STATUSES.map((s) => (
-                                            <option key={s.value} value={s.value}>
-                                                {s.label}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block font-medium text-slate-700 mb-1">
-                                        No. SK / Referensi
-                                    </label>
-                                    <input
-                                        type="text"
-                                        value={mDecree}
-                                        onChange={(e) => setMDecree(e.target.value)}
-                                        placeholder="SK-MUT-2026-001"
-                                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono"
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <label className="block font-medium text-slate-700 mb-1">
-                                    Atasan Baru (Opsional)
-                                </label>
-                                <EmployeePicker
-                                    value={mSupId}
-                                    selectedLabel={mSupLabel}
-                                    excludeId={movingEmp.id}
-                                    onChange={(id, lbl) => {
-                                        setMSupId(id);
-                                        setMSupLabel(lbl);
-                                    }}
-                                />
-                            </div>
-
-                            <div>
-                                <label className="block font-medium text-slate-700 mb-1">
-                                    Alasan Resmi (Audit Trail) *
-                                </label>
-                                <textarea
-                                    required
-                                    minLength={5}
-                                    rows={2}
-                                    value={mReason}
-                                    onChange={(e) => setMReason(e.target.value)}
-                                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
-                                />
-                            </div>
-
-                            <div className="flex justify-end gap-2 pt-2">
-                                <button
-                                    type="button"
-                                    onClick={() => setMovingEmp(null)}
-                                    className="rounded-lg border border-slate-300 px-3.5 py-2 font-medium text-slate-700 cursor-pointer"
-                                >
-                                    Batal
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={busy}
-                                    className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-                                >
-                                    {busy ? 'Menyimpan...' : 'Catat Mutasi'}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
-            )}
+                    </form>
+                )}
+            </Modal>
 
             {/* Masterlist Excel Import Modal */}
-            {showMasterlist && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full shadow-xl">
-                        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-                            <h2 className="text-sm font-semibold text-slate-900">
-                                Impor Masterlist Karyawan (.xlsx / .xls)
-                            </h2>
-                            <button
-                                type="button"
-                                onClick={() => setShowMasterlist(false)}
-                                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs text-slate-600 cursor-pointer"
-                            >
-                                Tutup
-                            </button>
-                        </div>
+            <Modal
+                open={showMasterlist}
+                onClose={() => setShowMasterlist(false)}
+                preventClose={busy}
+                size="md"
+                title="Impor Masterlist Karyawan (.xlsx / .xls)"
+                subtitle="Idempoten — membuat departemen/jabatan otomatis dan memperbarui data karyawan yang ada."
+            >
+                <form onSubmit={submitMasterlist} className="space-y-4">
+                    <p className="text-slate-600">
+                        Membaca sheet <code className="font-mono">ALL</code> (atau sheet pertama)
+                        berformat Masterlist PT YoungHyun Star.
+                    </p>
 
-                        <form onSubmit={submitMasterlist} className="p-5 space-y-4 text-xs">
-                            <p className="text-slate-600">
-                                Membaca sheet <code className="font-mono">ALL</code> (atau sheet
-                                pertama) berformat Masterlist PT YoungHyun Star secara idempoten
-                                (membuat departemen/jabatan otomatis &amp; update karyawan yang
-                                sudah ada).
-                            </p>
-
-                            <div>
-                                <input
-                                    type="file"
-                                    accept=".xlsx,.xls"
-                                    onChange={(e) => setMlFile(e.target.files?.[0] ?? null)}
-                                    className="block w-full text-xs text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-indigo-700 hover:file:bg-indigo-100"
-                                />
-                                {errors.masterlist_file && (
-                                    <p className="mt-1.5 text-red-600">{errors.masterlist_file}</p>
-                                )}
-                            </div>
-
-                            <label className="flex items-center gap-2 text-slate-700">
-                                <input
-                                    type="checkbox"
-                                    checked={mlIncludeExited}
-                                    onChange={(e) => setMlIncludeExited(e.target.checked)}
-                                />
-                                <span>Sertakan karyawan historis keluar (Resign/PHK/Pensiun)</span>
-                            </label>
-
-                            {masterlistReport && (
-                                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 space-y-1 font-mono">
-                                    <p className="font-semibold text-emerald-900">
-                                        Hasil Impor Terakhir ({masterlistReport.total_read} baris)
-                                    </p>
-                                    <p className="text-emerald-800">
-                                        Baru: {masterlistReport.created} · Diperbarui:{' '}
-                                        {masterlistReport.updated} · Dilewati:{' '}
-                                        {masterlistReport.skipped}
-                                    </p>
-                                    <p className="text-emerald-800">
-                                        Aktif: {masterlistReport.active_imported} · Keluar:{' '}
-                                        {masterlistReport.exited_imported} · Dept/Jabatan Baru:{' '}
-                                        {masterlistReport.sections_created}/
-                                        {masterlistReport.positions_created}
-                                    </p>
-                                </div>
-                            )}
-
-                            <div className="flex justify-end gap-2 pt-2">
-                                <button
-                                    type="button"
-                                    onClick={() => setShowMasterlist(false)}
-                                    className="rounded-lg border border-slate-300 px-3.5 py-2 font-medium text-slate-700 cursor-pointer"
-                                >
-                                    Batal
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={!mlFile || busy}
-                                    className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
-                                >
-                                    {busy ? 'Mengimpor...' : 'Jalankan Impor Masterlist'}
-                                </button>
-                            </div>
-                        </form>
+                    <div>
+                        <input
+                            type="file"
+                            accept=".xlsx,.xls"
+                            onChange={(e) => setMlFile(e.target.files?.[0] ?? null)}
+                            className="block w-full text-xs text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-[#EEF4FC] file:px-3 file:py-2 file:text-xs file:font-semibold file:text-[#1E4D8C] hover:file:bg-[#DCEAF9]"
+                        />
+                        {errors.masterlist_file && (
+                            <p className="mt-1.5 text-red-600">{errors.masterlist_file}</p>
+                        )}
                     </div>
-                </div>
-            )}
+
+                    <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                        <input
+                            type="checkbox"
+                            checked={mlIncludeExited}
+                            onChange={(e) => setMlIncludeExited(e.target.checked)}
+                        />
+                        <span>Sertakan karyawan historis keluar (Resign/PHK/Pensiun)</span>
+                    </label>
+
+                    {masterlistReport && (
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 space-y-1 font-mono text-xs">
+                            <p className="font-semibold text-emerald-900">
+                                Hasil Impor Terakhir ({masterlistReport.total_read} baris)
+                            </p>
+                            <p className="text-emerald-800">
+                                Baru: {masterlistReport.created} · Diperbarui:{' '}
+                                {masterlistReport.updated} · Dilewati: {masterlistReport.skipped}
+                            </p>
+                            <p className="text-emerald-800">
+                                Aktif: {masterlistReport.active_imported} · Keluar:{' '}
+                                {masterlistReport.exited_imported} · Dept/Jabatan Baru:{' '}
+                                {masterlistReport.sections_created}/
+                                {masterlistReport.positions_created}
+                            </p>
+                        </div>
+                    )}
+
+                    <div className="epms-modal-footer">
+                        <button
+                            type="button"
+                            onClick={() => setShowMasterlist(false)}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                            Batal
+                        </button>
+                        <button
+                            type="submit"
+                            disabled={!mlFile || busy}
+                            className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
+                        >
+                            {busy ? 'Mengimpor...' : 'Jalankan Impor Masterlist'}
+                        </button>
+                    </div>
+                </form>
+            </Modal>
         </>
     );
 }

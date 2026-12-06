@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::audit;
-use crate::employee::{EmploymentStatus, EmploymentType};
+use crate::employee::{DutyKind, EmploymentStatus, EmploymentType};
 
 const AUDITABLE_EMPLOYEE: &str = r"App\Modules\Employee\Models\Employee";
 
@@ -31,12 +31,16 @@ pub struct MasterlistImportReport {
 struct ParsedRow {
     employee_code: String,
     nik: String,
+    has_real_ktp: bool,
+    kk_number: Option<String>,
+    education_level: Option<String>,
     full_name: String,
     gender: String,
     join_date: String,
     department_id: i64,
     position_id: i64,
     employment_type: String,
+    duty_kind: String,
     contract_start: String,
     contract_end: Option<String>,
     work_location_id: i64,
@@ -53,12 +57,15 @@ struct ParsedRow {
 struct EmpInsertRow<'a> {
     employee_code: &'a str,
     nik: &'a str,
+    kk_number: Option<&'a str>,
+    education_level: Option<&'a str>,
     full_name: &'a str,
     gender: &'a str,
     join_date: &'a str,
     department_id: i64,
     position_id: i64,
     employment_type: &'a str,
+    duty_kind: &'a str,
     contract_start: &'a str,
     contract_end: Option<&'a str>,
     work_location_id: i64,
@@ -74,18 +81,32 @@ struct EmpInsertRow<'a> {
 struct EmpUpdateRow<'a> {
     id: i64,
     nik: &'a str,
+    kk_number: Option<&'a str>,
+    education_level: Option<&'a str>,
     full_name: &'a str,
     gender: &'a str,
     join_date: &'a str,
     department_id: i64,
     position_id: i64,
     employment_type: &'a str,
+    duty_kind: &'a str,
     contract_end: Option<&'a str>,
     employment_status: &'a str,
     email: Option<&'a str>,
     phone: Option<&'a str>,
     notes: &'a str,
     updated_by: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct DocSyncRow {
+    employee_id: i64,
+    document_type: &'static str,
+    title: String,
+    document_number: String,
+    file_path: &'static str,
+    original_filename: &'static str,
+    uploaded_by: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -322,20 +343,23 @@ pub async fn import_from_bytes(
             .and_then(parse_excel_date)
             .unwrap_or_else(|| "2020-01-01".to_string());
         let exit_date = cell_raw("tgl_keluar").and_then(parse_excel_date);
-        let mut contract_end = cell_raw("habis_kontrak").and_then(parse_excel_date);
+        let contract_end = cell_raw("habis_kontrak").and_then(parse_excel_date);
 
+        let duty_kind = map_duty_kind(&raw_duty);
         let emp_type = map_employment_type(&raw_duty);
         let emp_status = map_employment_status(&raw_status, &raw_exit_reason);
-        if emp_type == EmploymentType::Pkwtt {
-            contract_end = None;
-        }
 
         let ktp_clean = cell_raw("no_ktp").map(clean_numeric_cell).unwrap_or_default();
-        let ktp = if !ktp_clean.is_empty() {
+        let has_real_ktp = !ktp_clean.is_empty();
+        let ktp = if has_real_ktp {
             truncate_chars(&ktp_clean, 32)
         } else {
             truncate_chars(&format!("NO-KTP-{employee_code}"), 32)
         };
+        let kk_clean = cell_raw("no_kk").map(clean_numeric_cell).unwrap_or_default();
+        let kk_number = (!kk_clean.is_empty()).then(|| truncate_chars(&kk_clean, 32));
+        let edu_clean = collapse_whitespace(&raw_education);
+        let education_level = (!edu_clean.is_empty() && edu_clean != "-").then(|| truncate_chars(&edu_clean, 40));
 
         let phone_clean = cell_raw("no_kontak").and_then(clean_phone_cell);
         let email_clean = {
@@ -426,12 +450,16 @@ pub async fn import_from_bytes(
             ParsedRow {
                 employee_code,
                 nik: ktp,
+                has_real_ktp,
+                kk_number,
+                education_level,
                 full_name,
                 gender,
                 join_date: join_date.clone(),
                 department_id,
                 position_id,
                 employment_type: emp_type.as_str().to_string(),
+                duty_kind: duty_kind.as_str().to_string(),
                 contract_start: join_date,
                 contract_end,
                 work_location_id: default_location_id,
@@ -476,19 +504,23 @@ pub async fn import_from_bytes(
     let mut created: usize = 0;
     let mut updated: usize = 0;
 
-    // 1. Chunked PostgreSQL batch inserts for new employees + movements + contracts
+    // 1. Chunked PostgreSQL batch inserts for new employees + movements + contracts + admin docs
+    let mut synced_emp_docs: Vec<(i64, &ParsedRow)> = Vec::with_capacity(to_insert.len() + to_update.len());
     for chunk in to_insert.chunks(400) {
         let emp_payload: Vec<EmpInsertRow<'_>> = chunk
             .iter()
             .map(|r| EmpInsertRow {
                 employee_code: &r.employee_code,
                 nik: &r.nik,
+                kk_number: r.kk_number.as_deref(),
+                education_level: r.education_level.as_deref(),
                 full_name: &r.full_name,
                 gender: &r.gender,
                 join_date: &r.join_date,
                 department_id: r.department_id,
                 position_id: r.position_id,
                 employment_type: &r.employment_type,
+                duty_kind: &r.duty_kind,
                 contract_start: &r.contract_start,
                 contract_end: r.contract_end.as_deref(),
                 work_location_id: r.work_location_id,
@@ -506,19 +538,20 @@ pub async fn import_from_bytes(
             let rows = db::query!(
                 tx,
                 "INSERT INTO employees (
-                    employee_code, nik, full_name, gender, join_date,
-                    department_id, section_id, position_id, employment_type,
+                    employee_code, nik, kk_number, education_level, full_name, gender, join_date,
+                    department_id, section_id, position_id, employment_type, duty_kind,
                     contract_start, contract_end, supervisor_id, work_location_id,
                     employment_status, email, phone, notes, created_by, updated_by, created_at, updated_at
                  )
                  SELECT
-                    x.employee_code, x.nik, x.full_name, x.gender, x.join_date,
-                    x.department_id, NULL, x.position_id, x.employment_type,
+                    x.employee_code, x.nik, x.kk_number, x.education_level, x.full_name, x.gender, x.join_date,
+                    x.department_id, NULL, x.position_id, x.employment_type, x.duty_kind,
                     x.contract_start, x.contract_end, NULL, x.work_location_id,
                     x.employment_status, x.email, x.phone, x.notes, x.created_by, x.updated_by, NOW(), NOW()
                  FROM jsonb_to_recordset(CAST({emp_json} AS jsonb)) AS x(
-                    employee_code text, nik text, full_name text, gender text, join_date date,
-                    department_id bigint, position_id bigint, employment_type text,
+                    employee_code text, nik text, kk_number text, education_level text,
+                    full_name text, gender text, join_date date,
+                    department_id bigint, position_id bigint, employment_type text, duty_kind text,
                     contract_start date, contract_end date, work_location_id bigint,
                     employment_status text, email text, phone text, notes text,
                     created_by bigint, updated_by bigint
@@ -549,6 +582,7 @@ pub async fn import_from_bytes(
             let Some(&emp_id) = id_by_code.get(&r.employee_code) else {
                 continue;
             };
+            synced_emp_docs.push((emp_id, r));
             let has_exited = !r.is_active_row;
             let exit_eff = r
                 .exit_date
@@ -604,7 +638,6 @@ pub async fn import_from_bytes(
                 });
             }
 
-            let is_pkwtt = r.employment_type == "pkwtt";
             let ctr_status = if has_exited {
                 if r.employment_status == "terminated" {
                     "terminated"
@@ -617,9 +650,9 @@ pub async fn import_from_bytes(
             ctr_payload.push(ContractInsertRow {
                 employee_id: emp_id,
                 contract_number: format!("CTR-ML-{}", r.employee_code),
-                contract_type: if is_pkwtt { "pkwtt" } else { "pkwt_1" },
+                contract_type: "pkwt_1",
                 start_date: r.contract_start.clone(),
-                end_date: if is_pkwtt { None } else { r.contract_end.clone() },
+                end_date: r.contract_end.clone(),
                 status: ctr_status,
                 notes: "Disinkronkan dari Masterlist HRD",
                 created_by: actor_id,
@@ -684,19 +717,22 @@ pub async fn import_from_bytes(
         .await?;
     }
 
-    // 2. Chunked batch UPDATE for existing employees (1 SQL roundtrip per 400 employees!)
+    // 2. Chunked batch UPDATE for existing employees + contract/document sync
     for chunk in to_update.chunks(400) {
         let upd_payload: Vec<EmpUpdateRow<'_>> = chunk
             .iter()
             .map(|(id, r)| EmpUpdateRow {
                 id: *id,
                 nik: &r.nik,
+                kk_number: r.kk_number.as_deref(),
+                education_level: r.education_level.as_deref(),
                 full_name: &r.full_name,
                 gender: &r.gender,
                 join_date: &r.join_date,
                 department_id: r.department_id,
                 position_id: r.position_id,
                 employment_type: &r.employment_type,
+                duty_kind: &r.duty_kind,
                 contract_end: r.contract_end.as_deref(),
                 employment_status: &r.employment_status,
                 email: r.email.as_deref(),
@@ -707,35 +743,201 @@ pub async fn import_from_bytes(
             .collect();
         let upd_json = serde_json::to_string(&upd_payload)?;
 
-        db::query!(
-            "UPDATE employees AS e
-             SET nik = x.nik,
-                 full_name = x.full_name,
-                 gender = x.gender,
-                 join_date = x.join_date,
-                 department_id = x.department_id,
-                 section_id = NULL,
-                 position_id = x.position_id,
-                 employment_type = x.employment_type,
-                 contract_end = x.contract_end,
-                 employment_status = x.employment_status,
-                 email = x.email,
-                 phone = x.phone,
-                 notes = x.notes,
-                 updated_by = x.updated_by,
-                 updated_at = NOW()
-             FROM jsonb_to_recordset(CAST({upd_json} AS jsonb)) AS x(
-                 id bigint, nik text, full_name text, gender text, join_date date,
-                 department_id bigint, position_id bigint, employment_type text,
-                 contract_end date, employment_status text, email text, phone text,
-                 notes text, updated_by bigint
-             )
-             WHERE e.id = x.id"
-        )
-        .update()
+        let ctr_sync_payload: Vec<ContractInsertRow> = chunk
+            .iter()
+            .map(|(id, r)| {
+                let ctr_status = if !r.is_active_row {
+                    if r.employment_status == "terminated" {
+                        "terminated"
+                    } else {
+                        "completed"
+                    }
+                } else {
+                    "active"
+                };
+                ContractInsertRow {
+                    employee_id: *id,
+                    contract_number: format!("CTR-ML-{}", r.employee_code),
+                    contract_type: "pkwt_1",
+                    start_date: r.contract_start.clone(),
+                    end_date: r.contract_end.clone(),
+                    status: ctr_status,
+                    notes: "Disinkronkan dari Masterlist HRD",
+                    created_by: actor_id,
+                }
+            })
+            .collect();
+        let ctr_sync_json = serde_json::to_string(&ctr_sync_payload)?;
+
+        db::transaction(async move |tx| {
+            db::query!(
+                tx,
+                "UPDATE employees AS e
+                 SET nik = x.nik,
+                     kk_number = x.kk_number,
+                     education_level = x.education_level,
+                     full_name = x.full_name,
+                     gender = x.gender,
+                     join_date = x.join_date,
+                     department_id = x.department_id,
+                     section_id = NULL,
+                     position_id = x.position_id,
+                     employment_type = x.employment_type,
+                     duty_kind = x.duty_kind,
+                     contract_end = x.contract_end,
+                     employment_status = x.employment_status,
+                     email = x.email,
+                     phone = x.phone,
+                     notes = x.notes,
+                     updated_by = x.updated_by,
+                     updated_at = NOW()
+                 FROM jsonb_to_recordset(CAST({upd_json} AS jsonb)) AS x(
+                     id bigint, nik text, kk_number text, education_level text,
+                     full_name text, gender text, join_date date,
+                     department_id bigint, position_id bigint, employment_type text, duty_kind text,
+                     contract_end date, employment_status text, email text, phone text,
+                     notes text, updated_by bigint
+                 )
+                 WHERE e.id = x.id"
+            )
+            .update()
+            .await?;
+
+            // Re-sync existing Masterlist contracts (correcting any previously mistaken `pkwtt` contracts)
+            db::query!(
+                tx,
+                "UPDATE employee_contracts AS c
+                 SET contract_type = x.contract_type,
+                     start_date = x.start_date,
+                     end_date = x.end_date,
+                     status = x.status,
+                     updated_at = NOW()
+                 FROM jsonb_to_recordset(CAST({ctr_sync_json} AS jsonb)) AS x(
+                     employee_id bigint, contract_number text, contract_type text,
+                     start_date date, end_date date, status text, notes text, created_by bigint
+                 )
+                 WHERE c.employee_id = x.employee_id
+                   AND c.contract_number = x.contract_number"
+            )
+            .update()
+            .await?;
+
+            db::query!(
+                tx,
+                "INSERT INTO employee_contracts (
+                    employee_id, contract_number, contract_type, start_date, end_date,
+                    status, document_path, notes, created_by, created_at, updated_at
+                 )
+                 SELECT
+                    x.employee_id, x.contract_number, x.contract_type, x.start_date, x.end_date,
+                    x.status, NULL, x.notes, x.created_by, NOW(), NOW()
+                 FROM jsonb_to_recordset(CAST({ctr_sync_json} AS jsonb)) AS x(
+                    employee_id bigint, contract_number text, contract_type text,
+                    start_date date, end_date date, status text, notes text, created_by bigint
+                 )
+                 WHERE NOT EXISTS (
+                    SELECT 1 FROM employee_contracts c WHERE c.employee_id = x.employee_id
+                 )"
+            )
+            .insert()
+            .await?;
+
+            Ok(())
+        })
         .await?;
 
+        for (id, r) in chunk {
+            synced_emp_docs.push((*id, *r));
+        }
         updated += chunk.len();
+    }
+
+    // 3. Batch sync Masterlist administrative records (KTP, KK, Ijazah) without overwriting uploaded scans
+    for chunk in synced_emp_docs.chunks(400) {
+        let mut docs_payload: Vec<DocSyncRow> = Vec::with_capacity(chunk.len() * 3);
+        for &(emp_id, r) in chunk {
+            if r.has_real_ktp {
+                docs_payload.push(DocSyncRow {
+                    employee_id: emp_id,
+                    document_type: "ktp",
+                    title: "KTP — Terdata di Masterlist HRD".to_string(),
+                    document_number: r.nik.clone(),
+                    file_path: "masterlist:ktp",
+                    original_filename: "Terdata di Masterlist HRD",
+                    uploaded_by: actor_id,
+                });
+            }
+            if let Some(ref kk) = r.kk_number {
+                docs_payload.push(DocSyncRow {
+                    employee_id: emp_id,
+                    document_type: "kk",
+                    title: "Kartu Keluarga (KK) — Terdata di Masterlist HRD".to_string(),
+                    document_number: kk.clone(),
+                    file_path: "masterlist:kk",
+                    original_filename: "Terdata di Masterlist HRD",
+                    uploaded_by: actor_id,
+                });
+            }
+            if let Some(ref edu) = r.education_level {
+                docs_payload.push(DocSyncRow {
+                    employee_id: emp_id,
+                    document_type: "ijazah",
+                    title: format!("Ijazah Pendidikan ({edu}) — Terdata di Masterlist HRD"),
+                    document_number: edu.clone(),
+                    file_path: "masterlist:ijazah",
+                    original_filename: "Terdata di Masterlist HRD",
+                    uploaded_by: actor_id,
+                });
+            }
+        }
+        if docs_payload.is_empty() {
+            continue;
+        }
+        let docs_json = serde_json::to_string(&docs_payload)?;
+        db::transaction(async move |tx| {
+            db::query!(
+                tx,
+                "UPDATE employee_documents AS ed
+                 SET title = x.title,
+                     document_number = x.document_number,
+                     updated_at = NOW()
+                 FROM jsonb_to_recordset(CAST({docs_json} AS jsonb)) AS x(
+                     employee_id bigint, document_type text, title text, document_number text,
+                     file_path text, original_filename text, uploaded_by bigint
+                 )
+                 WHERE ed.employee_id = x.employee_id
+                   AND ed.document_type = x.document_type
+                   AND ed.file_path LIKE 'masterlist:%'"
+            )
+            .update()
+            .await?;
+
+            db::query!(
+                tx,
+                "INSERT INTO employee_documents (
+                    employee_id, document_type, title, document_number,
+                    file_path, original_filename, mime_type, file_size,
+                    uploaded_by, notes, created_at, updated_at
+                 )
+                 SELECT
+                    x.employee_id, x.document_type, x.title, x.document_number,
+                    x.file_path, x.original_filename, 'text/plain', 0,
+                    x.uploaded_by, 'Disinkronkan dari Masterlist HRD', NOW(), NOW()
+                 FROM jsonb_to_recordset(CAST({docs_json} AS jsonb)) AS x(
+                    employee_id bigint, document_type text, title text, document_number text,
+                    file_path text, original_filename text, uploaded_by bigint
+                 )
+                 WHERE NOT EXISTS (
+                    SELECT 1 FROM employee_documents ed
+                    WHERE ed.employee_id = x.employee_id AND ed.document_type = x.document_type
+                 )"
+            )
+            .insert()
+            .await?;
+
+            Ok(())
+        })
+        .await?;
     }
 
     let report = MasterlistImportReport {
@@ -809,6 +1011,8 @@ fn build_column_map(row_vals: &[(u32, String)]) -> HashMap<&'static str, u32> {
             map.entry("habis_kontrak").or_insert(c);
         } else if label.contains("pendidikan") {
             map.entry("pendidikan").or_insert(c);
+        } else if label.contains("no kk") || label == "kk" {
+            map.entry("no_kk").or_insert(c);
         } else if label.contains("ktp") {
             map.entry("no_ktp").or_insert(c);
         } else if label.contains("kontak") {
@@ -923,15 +1127,23 @@ fn is_valid_email(s: &str) -> bool {
     !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
 }
 
+fn map_duty_kind(duty_kind: &str) -> DutyKind {
+    let low = duty_kind.trim().to_lowercase();
+    if low.contains("all-in") || low.contains("all in") {
+        DutyKind::AllIn
+    } else {
+        DutyKind::Contract
+    }
+}
+
 fn map_employment_type(duty_kind: &str) -> EmploymentType {
     let low = duty_kind.trim().to_lowercase();
-    if low.contains("all-in") || low.contains("all in") || low.contains("tetap") || low.contains("pkwtt") {
-        EmploymentType::Pkwtt
-    } else if low.contains("percobaan") || low.contains("probation") {
+    if low.contains("percobaan") || low.contains("probation") {
         EmploymentType::Probation
     } else if low.contains("harian") || low.contains("daily") {
         EmploymentType::Daily
     } else {
+        // Both `Kontrak` and `All-in` duty kinds are PKWT (no PKWTT employees yet per Masterlist)
         EmploymentType::Pkwt
     }
 }

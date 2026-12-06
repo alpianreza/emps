@@ -6,13 +6,22 @@ use serde::Serialize;
 
 use crate::governance;
 use crate::http::handlers::op_common::{
-    OpFilterQuery, evaluate_employee_board, fetch_org_options, parse_ymd, resolve_month,
+    OpFilterQuery, available_years_for, evaluate_employee_board, fetch_line_supervisors_map, fetch_org_options,
+    fetch_prod_lines, parse_ymd, render_line_profile, resolve_period,
 };
 use crate::models::User;
 use crate::operations::production::{
     self, LineProductionSummary, ProductionOperationPayload, ProductionOrderPayload, RecordDowntimePayload,
     RecordLineProductionPayload, RecordProductionOutputPayload, RecordWorkingHourPayload,
 };
+
+#[laravel::query]
+pub struct LineManpowerQuery {
+    #[validate(required, min_value(1))]
+    department_id: i64,
+    #[validate(required)]
+    date: String,
+}
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -32,6 +41,8 @@ pub struct StoreLineOutputInput {
     standard_manpower: i16,
     #[validate(required, min_value(1))]
     actual_manpower: i16,
+    #[serde(default)]
+    manual_manpower_override: bool,
     #[serde(default = "default_480")]
     standard_working_minutes: i16,
     #[serde(default = "default_480")]
@@ -160,12 +171,15 @@ struct LineSummaryRow {
     department_id: i64,
     department_code: String,
     department_name: String,
+    active_employees_count: i64,
+    supervisor_name: Option<String>,
     summary: LineProductionSummary,
 }
 
 #[derive(Serialize)]
 struct LineOutputLogRow {
     id: i64,
+    department_id: i64,
     record_date: String,
     department_name: String,
     style_code: Option<String>,
@@ -173,6 +187,8 @@ struct LineOutputLogRow {
     actual_output: i32,
     standard_manpower: i16,
     actual_manpower: i16,
+    standard_working_minutes: i16,
+    actual_working_minutes: i16,
     rework_qty: i32,
     notes: Option<String>,
 }
@@ -240,7 +256,14 @@ pub async fn index(
     let can_manage = user.can("production.manage").await?;
     let smv_enabled = governance::is_smv_enabled().await?;
 
-    let (ym, start, end, month_label) = resolve_month(query.month.as_deref());
+    let period = resolve_period(query.scope.as_deref(), query.month.as_deref(), query.year);
+    let ym = period.month;
+    let start = period.start;
+    let end = period.end;
+    let month_label = period.label;
+    let period_scope = period.scope;
+    let selected_year = period.year;
+    let available_years = available_years_for(selected_year);
     let start_str = start.format("%Y-%m-%d").to_string();
     let end_str = end.format("%Y-%m-%d").to_string();
     let active_tab = match (query.tab.as_deref(), smv_enabled) {
@@ -260,32 +283,69 @@ pub async fn index(
     let search = query.search.unwrap_or_default().trim().to_string();
 
     let (departments, sections, _) = fetch_org_options().await?;
+    let prod_lines = fetch_prod_lines().await?;
 
     let mut line_summaries = Vec::new();
     if !smv_enabled {
-        for dept in &departments {
-            let sum = production::evaluate_line_summary(dept.id, start, end).await?;
-            if sum.has_data || query.department_id == Some(dept.id) {
+        let supervisors = fetch_line_supervisors_map().await?;
+        let mut included_ids = std::collections::HashSet::new();
+        for line in &prod_lines {
+            included_ids.insert(line.id);
+            let sum = production::evaluate_line_summary(line.id, start, end).await?;
+            line_summaries.push(LineSummaryRow {
+                department_id: line.id,
+                department_code: line.code.clone(),
+                department_name: line.name.clone(),
+                active_employees_count: line.active_employees_count,
+                supervisor_name: supervisors.get(&line.id).cloned(),
+                summary: sum,
+            });
+        }
+        // Include any non-standard department that already has records in this period so history is never hidden.
+        let extra_dept_rows = db::query!(
+            "SELECT DISTINCT department_id FROM line_production_records
+             WHERE record_date >= CAST({start_str} AS date)
+               AND record_date <= CAST({end_str} AS date)"
+        )
+        .select()
+        .await?;
+        for er in extra_dept_rows {
+            let did: i64 = er.try_get("department_id")?;
+            if included_ids.insert(did)
+                && let Some(dept) = departments.iter().find(|d| d.id == did)
+            {
+                let sum = production::evaluate_line_summary(dept.id, start, end).await?;
                 line_summaries.push(LineSummaryRow {
                     department_id: dept.id,
                     department_code: dept.code.clone(),
                     department_name: dept.name.clone(),
+                    active_employees_count: 0,
+                    supervisor_name: supervisors.get(&dept.id).cloned(),
                     summary: sum,
                 });
             }
         }
+        line_summaries.sort_by(|a, b| {
+            (!a.summary.has_data, !a.department_code.starts_with("SEW-"), &a.department_code).cmp(&(
+                !b.summary.has_data,
+                !b.department_code.starts_with("SEW-"),
+                &b.department_code,
+            ))
+        });
     }
 
     let l_rows = db::query!(
-        "SELECT l.id, TO_CHAR(l.record_date, 'YYYY-MM-DD') AS d, d.name AS dept_name,
+        "SELECT l.id, l.department_id, TO_CHAR(l.record_date, 'YYYY-MM-DD') AS d, d.name AS dept_name,
                 l.style_code, l.target_output, l.actual_output,
-                l.standard_manpower, l.actual_manpower, l.rework_qty, l.notes
+                l.standard_manpower, l.actual_manpower,
+                l.standard_working_minutes, l.actual_working_minutes,
+                l.rework_qty, l.notes
          FROM line_production_records l
          INNER JOIN departments d ON d.id = l.department_id
          WHERE l.record_date >= CAST({start_str} AS date)
            AND l.record_date <= CAST({end_str} AS date)
          ORDER BY l.record_date DESC, l.id DESC
-         LIMIT 40"
+         LIMIT 1500"
     )
     .select()
     .await?;
@@ -293,6 +353,7 @@ pub async fn index(
     for r in l_rows {
         line_logs.push(LineOutputLogRow {
             id: r.try_get("id")?,
+            department_id: r.try_get("department_id")?,
             record_date: r.try_get("d")?,
             department_name: r.try_get("dept_name")?,
             style_code: r.try_get("style_code")?,
@@ -300,6 +361,8 @@ pub async fn index(
             actual_output: r.try_get("actual_output")?,
             standard_manpower: r.try_get("standard_manpower")?,
             actual_manpower: r.try_get("actual_manpower")?,
+            standard_working_minutes: r.try_get("standard_working_minutes")?,
+            actual_working_minutes: r.try_get("actual_working_minutes")?,
             rework_qty: r.try_get("rework_qty")?,
             notes: r.try_get("notes")?,
         });
@@ -441,6 +504,9 @@ pub async fn index(
             smvEnabled => smv_enabled,
             month => ym,
             monthLabel => month_label,
+            periodScope => period_scope,
+            year => selected_year,
+            availableYears => available_years,
             activeTab => active_tab,
             filters => props! {
                 search => search,
@@ -455,9 +521,29 @@ pub async fn index(
             operations => operations,
             downtimes => downtimes,
             departments => departments,
+            prodLines => prod_lines,
             sections => sections,
+            styles => crate::operations::list_saved_styles().await?,
         },
     ))
+}
+
+pub async fn show_line(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    Query(query): Query<OpFilterQuery>,
+) -> laravel::Result<Page> {
+    render_line_profile("production", id, &user, query).await
+}
+
+pub async fn line_manpower(
+    Authenticated(user): Authenticated<User>,
+    Query(query): Query<LineManpowerQuery>,
+) -> laravel::Result<Json<production::LineManpowerSnapshot>> {
+    user.require_permission("production.view").await?;
+    let d = parse_ymd(&query.date, "record_date")?;
+    let snap = production::resolve_line_manpower(query.department_id, d).await?;
+    Ok(Json(snap))
 }
 
 pub async fn store_line_output(
@@ -467,6 +553,17 @@ pub async fn store_line_output(
     user.require_permission("production.manage").await?;
     let form: StoreLineOutputInput = request.validate().await?;
     let d = parse_ymd(&form.record_date, "record_date")?;
+
+    // Sync actual manpower automatically with HRD daily attendance (`present` + `late`)
+    // unless SPV explicitly sets manual override (e.g. borrowed cross-line operator).
+    let snap = production::resolve_line_manpower(form.department_id, d).await?;
+    let resolved_actual_mp =
+        if snap.has_attendance_data && snap.attended_manpower > 0 && !form.manual_manpower_override {
+            snap.attended_manpower.min(i64::from(i16::MAX)) as i16
+        } else {
+            form.actual_manpower
+        };
+
     production::record_line_production(
         RecordLineProductionPayload {
             department_id: form.department_id,
@@ -477,7 +574,7 @@ pub async fn store_line_output(
             target_output: form.target_output,
             actual_output: form.actual_output,
             standard_manpower: form.standard_manpower,
-            actual_manpower: form.actual_manpower,
+            actual_manpower: resolved_actual_mp,
             standard_working_minutes: form.standard_working_minutes,
             actual_working_minutes: form.actual_working_minutes,
             rework_qty: form.rework_qty,
@@ -488,6 +585,48 @@ pub async fn store_line_output(
     )
     .await?;
     inertia::flash("toast", "Output produksi harian line (Non-SMV) berhasil dicatat.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn update_line_output(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("production.manage").await?;
+    let form: StoreLineOutputInput = request.validate().await?;
+    let d = parse_ymd(&form.record_date, "record_date")?;
+
+    let snap = production::resolve_line_manpower(form.department_id, d).await?;
+    let resolved_actual_mp =
+        if snap.has_attendance_data && snap.attended_manpower > 0 && !form.manual_manpower_override {
+            snap.attended_manpower.min(i64::from(i16::MAX)) as i16
+        } else {
+            form.actual_manpower
+        };
+
+    production::update_line_production(
+        id,
+        RecordLineProductionPayload {
+            department_id: form.department_id,
+            section_id: form.section_id,
+            production_order_id: form.production_order_id,
+            style_code: form.style_code,
+            record_date: d,
+            target_output: form.target_output,
+            actual_output: form.actual_output,
+            standard_manpower: form.standard_manpower,
+            actual_manpower: resolved_actual_mp,
+            standard_working_minutes: form.standard_working_minutes,
+            actual_working_minutes: form.actual_working_minutes,
+            rework_qty: form.rework_qty,
+            notes: form.notes,
+        },
+        user.id,
+        Some(&request),
+    )
+    .await?;
+    inertia::flash("toast", "Output & style harian line berhasil diperbarui.")?;
     Ok(Redirect::back())
 }
 
@@ -623,5 +762,146 @@ pub async fn store_working_hour(
     )
     .await?;
     inertia::flash("toast", "Jam kerja efektif produksi berhasil dicatat.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_line_output(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("production.manage").await?;
+    let row = db::query!(
+        "SELECT department_id, TO_CHAR(record_date, 'YYYY-MM-DD') AS d, style_code, target_output, actual_output
+         FROM line_production_records WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let d_str: String = row.try_get("d")?;
+    if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+        governance::assert_date_not_locked(dt, "record_date").await?;
+    }
+    let old_v = serde_json::json!({
+        "department_id": row.try_get::<i64>("department_id")?,
+        "record_date": d_str,
+        "style_code": row.try_get::<Option<String>>("style_code")?,
+        "target_output": row.try_get::<i32>("target_output")?,
+        "actual_output": row.try_get::<i32>("actual_output")?,
+    });
+    db::query!("DELETE FROM line_production_records WHERE id = {id}")
+        .delete()
+        .await?;
+    crate::audit::record(
+        Some(user.id),
+        "line_production_deleted",
+        r"App\Modules\Production\Models\LineProductionRecord",
+        Some(id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan data output harian line"),
+        None,
+        Some(&request),
+    )
+    .await?;
+    inertia::flash("toast", "Data output harian line berhasil dihapus.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_output(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("production.manage").await?;
+    let row = db::query!(
+        "SELECT employee_id, production_order_id, TO_CHAR(record_date, 'YYYY-MM-DD') AS d, actual_output
+         FROM production_records WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let d_str: String = row.try_get("d")?;
+    if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+        governance::assert_date_not_locked(dt, "record_date").await?;
+    }
+    let order_id: i64 = row.try_get("production_order_id")?;
+    let actual_out: i32 = row.try_get("actual_output")?;
+    let old_v = serde_json::json!({
+        "employee_id": row.try_get::<i64>("employee_id")?,
+        "production_order_id": order_id,
+        "record_date": d_str,
+        "actual_output": actual_out,
+    });
+    db::transaction(async move |tx| {
+        db::query!(tx, "DELETE FROM production_records WHERE id = {id}")
+            .delete()
+            .await?;
+        db::query!(
+            tx,
+            "UPDATE production_orders
+             SET completed_qty = GREATEST(0, completed_qty - {actual_out}), updated_at = NOW()
+             WHERE id = {order_id}"
+        )
+        .update()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    crate::audit::record(
+        Some(user.id),
+        "production_output_deleted",
+        r"App\Modules\Production\Models\ProductionRecord",
+        Some(id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan data output produksi individu"),
+        None,
+        Some(&request),
+    )
+    .await?;
+    inertia::flash("toast", "Catatan output produksi individu berhasil dihapus.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_downtime(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("production.manage").await?;
+    let row = db::query!(
+        "SELECT TO_CHAR(record_date, 'YYYY-MM-DD') AS d, downtime_minutes, category, reason
+         FROM downtime_records WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let d_str: String = row.try_get("d")?;
+    if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+        governance::assert_date_not_locked(dt, "record_date").await?;
+    }
+    let old_v = serde_json::json!({
+        "record_date": d_str,
+        "downtime_minutes": row.try_get::<i16>("downtime_minutes")?,
+        "category": row.try_get::<String>("category")?,
+        "reason": row.try_get::<String>("reason")?,
+    });
+    db::query!("DELETE FROM downtime_records WHERE id = {id}")
+        .delete()
+        .await?;
+    crate::audit::record(
+        Some(user.id),
+        "production_downtime_deleted",
+        r"App\Modules\Production\Models\DowntimeRecord",
+        Some(id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan catatan downtime produksi"),
+        None,
+        Some(&request),
+    )
+    .await?;
+    inertia::flash("toast", "Catatan downtime produksi berhasil dihapus.")?;
     Ok(Redirect::back())
 }

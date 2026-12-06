@@ -1,6 +1,7 @@
 import { Head, router } from '@inertiajs/react';
 import { FormEvent, useState } from 'react';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
+import Modal from '../../components/Modal';
 
 interface AuditLogRow {
     id: number;
@@ -45,7 +46,7 @@ export default function AuditLogs({ filters, logs, actions, selectedLog }: PageP
         const params: Record<string, string | number> = { page };
         if (nextSearch.trim()) params.search = nextSearch.trim();
         if (nextAction) params.action = nextAction;
-        router.get('/audit-logs', params, { preserveScroll: true });
+        router.get('/audit-logs', params, { preserveState: true, preserveScroll: true });
     }
 
     function handleFilterSubmit(e: FormEvent) {
@@ -186,51 +187,55 @@ export default function AuditLogs({ filters, logs, actions, selectedLog }: PageP
             </main>
 
             {/* JSON Diff Detail Modal */}
-            {modalLog && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-                    <div className="w-full max-w-3xl rounded-2xl bg-white p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto text-xs">
-                        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-                            <div>
-                                <h3 className="text-sm font-bold text-slate-900">
-                                    Audit #{modalLog.id} · {modalLog.action}
-                                </h3>
-                                <p className="text-[11px] text-slate-500">
-                                    {modalLog.created_at} · IP: {modalLog.ip_address ?? '-'} · Ref:{' '}
-                                    {modalLog.approval_reference ?? '-'}
-                                </p>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={() => setModalLog(null)}
-                                className="rounded-lg border border-slate-300 px-3 py-1 cursor-pointer"
-                            >
-                                Tutup
-                            </button>
-                        </div>
-
+            <Modal
+                open={modalLog !== null}
+                onClose={() => setModalLog(null)}
+                size="xl"
+                title={modalLog ? `Audit #${modalLog.id} · ${modalLog.action}` : ''}
+                subtitle={
+                    modalLog
+                        ? `${modalLog.created_at} · IP: ${modalLog.ip_address ?? '-'} · Ref: ${modalLog.approval_reference ?? '-'}`
+                        : undefined
+                }
+                footer={
+                    <button
+                        type="button"
+                        onClick={() => setModalLog(null)}
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                        Tutup
+                    </button>
+                }
+            >
+                {modalLog && (
+                    <div className="space-y-4">
                         {modalLog.reason && (
-                            <p className="rounded-lg bg-slate-50 p-3 text-slate-700">
-                                <span className="font-semibold">Alasan:</span> {modalLog.reason}
+                            <p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+                                <span className="font-semibold text-slate-900">Alasan:</span> {modalLog.reason}
                             </p>
                         )}
 
                         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                             <div>
-                                <p className="font-semibold text-slate-700 mb-1">Nilai Sebelum (old_values)</p>
-                                <pre className="rounded-lg bg-slate-900 p-3 text-[11px] text-amber-200 overflow-x-auto max-h-72">
+                                <p className="font-semibold text-xs text-slate-700 mb-1.5">
+                                    Nilai Sebelum (old_values)
+                                </p>
+                                <pre className="epms-scroll-thin rounded-lg bg-slate-900 p-3 text-[11px] font-mono text-amber-200 overflow-x-auto max-h-72">
                                     {JSON.stringify(modalLog.old_values, null, 2)}
                                 </pre>
                             </div>
                             <div>
-                                <p className="font-semibold text-slate-700 mb-1">Nilai Sesudah (new_values)</p>
-                                <pre className="rounded-lg bg-slate-900 p-3 text-[11px] text-emerald-200 overflow-x-auto max-h-72">
+                                <p className="font-semibold text-xs text-slate-700 mb-1.5">
+                                    Nilai Sesudah (new_values)
+                                </p>
+                                <pre className="epms-scroll-thin rounded-lg bg-slate-900 p-3 text-[11px] font-mono text-emerald-200 overflow-x-auto max-h-72">
                                     {JSON.stringify(modalLog.new_values, null, 2)}
                                 </pre>
                             </div>
                         </div>
                     </div>
-                </div>
-            )}
+                )}
+            </Modal>
         </div>
     );
 }

@@ -137,7 +137,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.big_integer("employee_id");
             table.string("training_code").length(50);
             table.string("training_name").length(160);
-            table.string("category").length(30).default("hrd");
+            table.string("category").length(80).default("hrd");
             table.date("scheduled_date");
             table.date("completed_date").nullable();
             table.boolean("is_mandatory").default(true);

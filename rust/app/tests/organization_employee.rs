@@ -120,6 +120,8 @@ async fn organization_crud_guards_circular_parent_and_active_employee_deactivati
         CreateEmployeePayload {
             employee_code: "YHS77001".into(),
             nik: "3202000000077001".into(),
+            kk_number: None,
+            education_level: None,
             full_name: "Siti Rahayu".into(),
             gender: "P".into(),
             join_date: NaiveDate::from_ymd_opt(2025, 2, 1).unwrap(),
@@ -127,6 +129,7 @@ async fn organization_crud_guards_circular_parent_and_active_employee_deactivati
             section_id: Some(sec_id),
             position_id: pos_id,
             employment_type: EmploymentType::Pkwt,
+            duty_kind: app::employee::DutyKind::Contract,
             contract_start: Some(NaiveDate::from_ymd_opt(2025, 2, 1).unwrap()),
             contract_end: Some(NaiveDate::from_ymd_opt(2026, 2, 1).unwrap()),
             supervisor_id: None,
@@ -248,6 +251,8 @@ async fn employee_lifecycle_movements_and_picker_never_match_ktp_nik(app: Applic
         CreateEmployeePayload {
             employee_code: "YHS88001".into(),
             nik: "3209998887776661".into(),
+            kk_number: None,
+            education_level: None,
             full_name: "Dimas Anggara".into(),
             gender: "L".into(),
             join_date: NaiveDate::from_ymd_opt(2025, 1, 10).unwrap(),
@@ -255,6 +260,7 @@ async fn employee_lifecycle_movements_and_picker_never_match_ktp_nik(app: Applic
             section_id: None,
             position_id: pos1,
             employment_type: EmploymentType::Pkwt,
+            duty_kind: app::employee::DutyKind::Contract,
             contract_start: Some(NaiveDate::from_ymd_opt(2025, 1, 10).unwrap()),
             contract_end: Some(NaiveDate::from_ymd_opt(2026, 1, 10).unwrap()),
             supervisor_id: None,
@@ -277,6 +283,9 @@ async fn employee_lifecycle_movements_and_picker_never_match_ktp_nik(app: Applic
         UpdateEmployeeProfilePayload {
             employee_code: "YHS88001".into(),
             nik: "3209998887776661".into(),
+            kk_number: None,
+            education_level: None,
+            duty_kind: app::employee::DutyKind::Contract,
             full_name: "Dimas Anggara Putra".into(),
             gender: "L".into(),
             join_date: NaiveDate::from_ymd_opt(2025, 1, 10).unwrap(),
@@ -407,7 +416,9 @@ async fn masterlist_excel_importer_creates_departments_positions_employees_and_i
         "Tgl Keluar",
         "Alasan Keluar",
         "Habis Kontrak",
+        "PENDIDIKAN",
         "No KTP",
+        "NO KK",
         "No Kontak",
         "Email",
     ];
@@ -425,10 +436,12 @@ async fn masterlist_excel_importer_creates_departments_positions_employees_and_i
     sheet.write_string(2, 7, "2024-03-15").unwrap();
     sheet.write_string(2, 8, "L").unwrap();
     sheet.write_string(2, 11, "2026-03-15").unwrap();
-    sheet.write_string(2, 12, "3202000015348001").unwrap();
-    sheet.write_string(2, 13, "81234567890").unwrap();
+    sheet.write_string(2, 12, "SMA").unwrap();
+    sheet.write_string(2, 13, "3202000015348001").unwrap();
+    sheet.write_string(2, 14, "3202000015348099").unwrap();
+    sheet.write_string(2, 15, "81234567890").unwrap();
 
-    // Row 2: Active Security All-in -> PKWTT (contract_end must become NULL)
+    // Row 2: Active Security All-in -> duty_kind=all_in, remains pkwt with Habis Kontrak preserved!
     sheet.write_string(3, 1, "YHS10002").unwrap();
     sheet.write_string(3, 2, "Joko Santoso").unwrap();
     sheet.write_string(3, 3, "Security").unwrap();
@@ -437,7 +450,10 @@ async fn masterlist_excel_importer_creates_departments_positions_employees_and_i
     sheet.write_string(3, 6, "All-in").unwrap();
     sheet.write_string(3, 7, "2021-06-01").unwrap();
     sheet.write_string(3, 8, "L").unwrap();
-    sheet.write_string(3, 11, "2025-06-01").unwrap();
+    sheet.write_string(3, 11, "2027-06-01").unwrap();
+    sheet.write_string(3, 12, "D3").unwrap();
+    sheet.write_string(3, 13, "3202000010002001").unwrap();
+    sheet.write_string(3, 14, "3202000010002099").unwrap();
 
     // Row 3: Exited employee (Keluar / Mengundurkan Diri) -> 2 movements (hiring + status_change)
     sheet.write_string(4, 1, "YHS10003").unwrap();
@@ -470,6 +486,9 @@ async fn masterlist_excel_importer_creates_departments_positions_employees_and_i
             "employee_code": "YHS15348",
             "phone": "081234567890",
             "employment_type": "pkwt",
+            "duty_kind": "contract",
+            "kk_number": "3202000015348099",
+            "education_level": "SMA",
             "employment_status": "active",
         }),
     )
@@ -478,7 +497,11 @@ async fn masterlist_excel_importer_creates_departments_positions_employees_and_i
         "employees",
         json!({
             "employee_code": "YHS10002",
-            "employment_type": "pkwtt",
+            "employment_type": "pkwt",
+            "duty_kind": "all_in",
+            "contract_end": "2027-06-01",
+            "kk_number": "3202000010002099",
+            "education_level": "D3",
         }),
     )
     .await;
@@ -490,6 +513,15 @@ async fn masterlist_excel_importer_creates_departments_positions_employees_and_i
         }),
     )
     .await;
+    // Masterlist KTP, KK, Ijazah docs are automatically synced for HRD-ADM 4/4
+    let docs_cnt_15348: i64 = db::query!(
+        "SELECT COUNT(*) FROM employee_documents d JOIN employees e ON e.id = d.employee_id
+         WHERE e.employee_code = 'YHS15348' AND d.document_type IN ('ktp','kk','ijazah')"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(docs_cnt_15348, 3);
 
     // Re-importing the exact same file is 100% idempotent (0 created, 3 updated)
     let r2 = masterlist_import::import_from_bytes(&bytes, "masterlist.xlsx", true, Some(actor.id), None).await?;
@@ -574,6 +606,8 @@ async fn organization_employees_history_and_picker_http_routes_enforce_rbac(app:
         CreateEmployeePayload {
             employee_code: "YHS55001".into(),
             nik: "3201112223334445".into(),
+            kk_number: None,
+            education_level: None,
             full_name: "Nadia Kartika".into(),
             gender: "P".into(),
             join_date: NaiveDate::from_ymd_opt(2025, 4, 1).unwrap(),
@@ -581,6 +615,7 @@ async fn organization_employees_history_and_picker_http_routes_enforce_rbac(app:
             section_id: None,
             position_id: pos_id,
             employment_type: EmploymentType::Pkwtt,
+            duty_kind: app::employee::DutyKind::AllIn,
             contract_start: None,
             contract_end: None,
             supervisor_id: None,

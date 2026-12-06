@@ -669,6 +669,118 @@ pub async fn record_production_output(
     Ok(rec_id)
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct LineManpowerSnapshot {
+    pub department_id: i64,
+    pub record_date: String,
+    pub standard_manpower: i64,
+    pub attended_manpower: i64,
+    pub present_count: i64,
+    pub late_count: i64,
+    pub absent_or_leave_count: i64,
+    pub has_attendance_data: bool,
+    pub line_style_code: Option<String>,
+    pub line_style_source: Option<String>,
+}
+
+/// Resolve standard active manpower & actual HRD-attended operators (`present` + `late`)
+/// for a given production line (`department_id`) on `record_date`.
+pub async fn resolve_line_manpower(
+    department_id: i64,
+    record_date: NaiveDate,
+) -> laravel::Result<LineManpowerSnapshot> {
+    let date_str = record_date.format("%Y-%m-%d").to_string();
+
+    // Match active/probation employees assigned to this department on `record_date`
+    // (respecting historical movements if present, falling back to employees.department_id)
+    let row = db::query!(
+        "WITH line_emps AS (
+             SELECT e.id
+             FROM employees e
+             LEFT JOIN LATERAL (
+                 SELECT m.to_department_id
+                 FROM employee_movements m
+                 WHERE m.employee_id = e.id
+                   AND m.effective_date <= CAST({date_str} AS date)
+                   AND (m.end_date IS NULL OR m.end_date >= CAST({date_str} AS date))
+                 ORDER BY m.effective_date DESC, m.id DESC
+                 LIMIT 1
+             ) mv ON true
+             WHERE e.deleted_at IS NULL
+               AND e.employment_status IN ('active', 'probation')
+               AND e.join_date <= CAST({date_str} AS date)
+               AND COALESCE(mv.to_department_id, e.department_id) = {department_id}
+         )
+         SELECT
+             (SELECT COUNT(*) FROM line_emps) AS std_mp,
+             COUNT(ar.id) AS total_att_rows,
+             COUNT(ar.id) FILTER (WHERE ar.status = 'present') AS present_cnt,
+             COUNT(ar.id) FILTER (WHERE ar.status = 'late') AS late_cnt,
+             COUNT(ar.id) FILTER (WHERE ar.status NOT IN ('present', 'late', 'holiday')) AS absent_leave_cnt
+         FROM line_emps le
+         LEFT JOIN attendance_records ar
+           ON ar.employee_id = le.id
+          AND ar.attendance_date = CAST({date_str} AS date)"
+    )
+    .select_one()
+    .await?
+    .expect("line manpower aggregate");
+
+    let standard_manpower: i64 = row.try_get("std_mp")?;
+    let total_att_rows: i64 = row.try_get("total_att_rows")?;
+    let present_count: i64 = row.try_get("present_cnt")?;
+    let late_count: i64 = row.try_get("late_cnt")?;
+    let absent_or_leave_count: i64 = row.try_get("absent_leave_cnt")?;
+    let attended_manpower = present_count + late_count;
+
+    let prod_style_code: Option<String> = db::query!(
+        "SELECT style_code
+         FROM line_production_records
+         WHERE department_id = {department_id}
+           AND record_date = CAST({date_str} AS date)
+           AND style_code IS NOT NULL
+           AND TRIM(style_code) <> ''
+         ORDER BY id DESC
+         LIMIT 1"
+    )
+    .scalar()
+    .await?;
+
+    let (line_style_code, line_style_source) = if let Some(st) = prod_style_code {
+        (Some(st), Some("production".to_string()))
+    } else {
+        let qc_style_code: Option<String> = db::query!(
+            "SELECT style_code
+             FROM line_qc_inspections
+             WHERE department_id = {department_id}
+               AND inspection_date = CAST({date_str} AS date)
+               AND style_code IS NOT NULL
+               AND TRIM(style_code) <> ''
+             ORDER BY id DESC
+             LIMIT 1"
+        )
+        .scalar()
+        .await?;
+        match qc_style_code {
+            Some(st) => (Some(st), Some("qc".to_string())),
+            None => (None, None),
+        }
+    };
+
+    Ok(LineManpowerSnapshot {
+        department_id,
+        record_date: date_str,
+        standard_manpower,
+        attended_manpower,
+        present_count,
+        late_count,
+        absent_or_leave_count,
+        has_attendance_data: total_att_rows > 0,
+        line_style_code,
+        line_style_source,
+    })
+}
+
 pub struct RecordLineProductionPayload {
     pub department_id: i64,
     pub section_id: Option<i64>,
@@ -716,12 +828,25 @@ pub async fn record_line_production(
         invalid!(department_id => "Departemen / line tidak ditemukan.");
     };
 
-    let st = payload
-        .style_code
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().to_ascii_uppercase());
-    let notes_opt = payload.notes.clone().filter(|s| !s.trim().is_empty());
     let date_str = payload.record_date.format("%Y-%m-%d").to_string();
+    let mut st = payload
+        .style_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase);
+    if st.is_none() {
+        st = db::query!(
+            "SELECT style_code FROM line_qc_inspections
+             WHERE department_id = {did}
+               AND inspection_date = CAST({date_str} AS date)
+               AND style_code IS NOT NULL AND TRIM(style_code) <> ''
+             ORDER BY id DESC LIMIT 1"
+        )
+        .scalar()
+        .await?;
+    }
+    let notes_opt = payload.notes.clone().filter(|s| !s.trim().is_empty());
     let oid = payload.production_order_id;
     let sec = payload.section_id;
     let tgt = payload.target_output;
@@ -731,6 +856,8 @@ pub async fn record_line_production(
     let std_min = payload.standard_working_minutes;
     let act_min = payload.actual_working_minutes;
     let rwk = payload.rework_qty;
+    let st_tx = st.clone();
+    let date_tx = date_str.clone();
 
     let id = db::transaction(async move |tx| {
         let row = db::query!(
@@ -740,7 +867,7 @@ pub async fn record_line_production(
                  target_output, actual_output, standard_manpower, actual_manpower,
                  standard_working_minutes, actual_working_minutes, rework_qty, notes, recorded_by, created_at, updated_at)
              VALUES
-                ({did}, {sec}, {oid}, {st}, CAST({date_str} AS date), {tgt}, {act_out}, {std_mp}, {act_mp},
+                ({did}, {sec}, {oid}, {st_tx}, CAST({date_tx} AS date), {tgt}, {act_out}, {std_mp}, {act_mp},
                  {std_min}, {act_min}, {rwk}, {notes_opt}, {actor_id}, NOW(), NOW())
              RETURNING id"
         )
@@ -765,9 +892,24 @@ pub async fn record_line_production(
     })
     .await?;
 
+    if let Some(ref style_val) = st {
+        db::query!(
+            "UPDATE line_qc_inspections
+             SET style_code = {style_val}, updated_at = NOW()
+             WHERE department_id = {did}
+               AND inspection_date = CAST({date_str} AS date)
+               AND (style_code IS NULL OR TRIM(style_code) = '')"
+        )
+        .update()
+        .await?;
+    }
+
+    crate::operations::upsert_style_code(st.as_deref(), actor_id).await?;
+
     let new_v = json!({
         "department_id": payload.department_id,
-        "record_date": payload.record_date.format("%Y-%m-%d").to_string(),
+        "record_date": date_str,
+        "style_code": st,
         "target_output": payload.target_output,
         "actual_output": payload.actual_output,
         "standard_manpower": payload.standard_manpower,
@@ -795,6 +937,134 @@ pub async fn record_line_production(
     .await?;
 
     Ok(id)
+}
+
+pub async fn update_line_production(
+    id: i64,
+    payload: RecordLineProductionPayload,
+    actor_id: i64,
+    request: Option<&Request>,
+) -> laravel::Result<()> {
+    let existing = db::query!(
+        "SELECT department_id, style_code, TO_CHAR(record_date, 'YYYY-MM-DD') AS rdate,
+                target_output, actual_output, standard_manpower, actual_manpower,
+                standard_working_minutes, actual_working_minutes, notes
+         FROM line_production_records WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let old_date_str: String = existing.try_get("rdate")?;
+    if let Ok(old_d) = NaiveDate::parse_from_str(&old_date_str, "%Y-%m-%d") {
+        governance::assert_date_not_locked(old_d, "record_date").await?;
+    }
+    governance::assert_date_not_locked(payload.record_date, "record_date").await?;
+
+    if payload.target_output <= 0 {
+        invalid!(target_output => "Target produksi line harus lebih besar dari 0 pcs.");
+    }
+    if payload.actual_output < 0 || payload.rework_qty < 0 {
+        invalid!(actual_output => "Realisasi output dan rework tidak boleh bernilai negatif.");
+    }
+    if payload.standard_manpower <= 0 || payload.actual_manpower <= 0 {
+        invalid!(actual_manpower => "Jumlah manpower standar dan hadir aktual harus lebih besar dari 0.");
+    }
+    if payload.standard_working_minutes <= 0
+        || payload.actual_working_minutes <= 0
+        || payload.actual_working_minutes > 960
+    {
+        invalid!(actual_working_minutes => "Jam kerja aktual line harus antara 1 hingga 960 menit.");
+    }
+
+    let old_v = json!({
+        "department_id": existing.try_get::<i64>("department_id")?,
+        "record_date": old_date_str,
+        "style_code": existing.try_get::<Option<String>>("style_code")?,
+        "target_output": existing.try_get::<i32>("target_output")?,
+        "actual_output": existing.try_get::<i32>("actual_output")?,
+        "standard_manpower": existing.try_get::<i16>("standard_manpower")?,
+        "actual_manpower": existing.try_get::<i16>("actual_manpower")?,
+        "standard_working_minutes": existing.try_get::<i16>("standard_working_minutes")?,
+        "actual_working_minutes": existing.try_get::<i16>("actual_working_minutes")?,
+        "notes": existing.try_get::<Option<String>>("notes")?,
+    });
+
+    let did = payload.department_id;
+    let st = payload
+        .style_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase);
+    let notes_opt = payload.notes.clone().filter(|s| !s.trim().is_empty());
+    let date_str = payload.record_date.format("%Y-%m-%d").to_string();
+    let tgt = payload.target_output;
+    let act_out = payload.actual_output;
+    let std_mp = payload.standard_manpower;
+    let act_mp = payload.actual_manpower;
+    let std_min = payload.standard_working_minutes;
+    let act_min = payload.actual_working_minutes;
+    let rwk = payload.rework_qty;
+
+    db::query!(
+        "UPDATE line_production_records
+         SET department_id = {did}, style_code = {st}, record_date = CAST({date_str} AS date),
+             target_output = {tgt}, actual_output = {act_out},
+             standard_manpower = {std_mp}, actual_manpower = {act_mp},
+             standard_working_minutes = {std_min}, actual_working_minutes = {act_min},
+             rework_qty = {rwk}, notes = {notes_opt}, recorded_by = {actor_id}, updated_at = NOW()
+         WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    if let Some(ref style_val) = st {
+        db::query!(
+            "UPDATE line_qc_inspections
+             SET style_code = {style_val}, updated_at = NOW()
+             WHERE department_id = {did}
+               AND inspection_date = CAST({date_str} AS date)
+               AND (style_code IS NULL OR TRIM(style_code) = '')"
+        )
+        .update()
+        .await?;
+    }
+
+    crate::operations::upsert_style_code(st.as_deref(), actor_id).await?;
+
+    let new_v = json!({
+        "department_id": did,
+        "record_date": date_str,
+        "style_code": st,
+        "target_output": tgt,
+        "actual_output": act_out,
+        "standard_manpower": std_mp,
+        "actual_manpower": act_mp,
+        "standard_working_minutes": std_min,
+        "actual_working_minutes": act_min,
+        "notes": notes_opt,
+    });
+    audit::record(
+        Some(actor_id),
+        "line_production_updated",
+        r"App\Modules\Production\Models\LineProductionRecord",
+        Some(id),
+        Some(&old_v),
+        Some(&new_v),
+        Some(
+            payload
+                .notes
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Pembaruan output & style harian line (Non-SMV)"),
+        ),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize)]

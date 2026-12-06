@@ -11,8 +11,36 @@ use crate::http::handlers::op_common::{
 };
 use crate::models::User;
 use crate::operations::ie::{
-    self, PublishSmvStandardPayload, RecordEfficiencyPayload, RecordSkillAssessmentPayload, SkillCategoryPayload,
+    self, BatchSkillRating, PublishSmvStandardPayload, RecordBatchSkillAssessmentPayload, RecordEfficiencyPayload,
+    RecordSkillAssessmentPayload, SkillCategoryPayload,
 };
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct StoreBatchSkillAssessmentInput {
+    #[validate(required, min_value(1))]
+    employee_id: i64,
+    #[validate(required)]
+    assessment_date: String,
+    #[validate(required)]
+    ratings_json: String,
+    evidence_notes: Option<String>,
+    training_link: Option<String>,
+    notes: Option<String>,
+    #[serde(default)]
+    auto_verify: bool,
+    #[validate(extensions("pdf", "jpg", "jpeg", "png"), max_kilobytes(5120))]
+    evidence_file: Option<UploadedFile>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ImportSkillMatrixInput {
+    #[validate(required, extensions("xlsx", "xls", "csv", "txt"), max_kilobytes(15360))]
+    matrix_file: UploadedFile,
+    department_id: Option<i64>,
+    assessment_date: Option<String>,
+}
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -86,8 +114,7 @@ pub struct StoreSkillCategoryInput {
     id: Option<i64>,
     department_id: Option<i64>,
     section_id: Option<i64>,
-    #[validate(required, max_length(40))]
-    code: String,
+    code: Option<String>,
     #[validate(required, max_length(150))]
     name: String,
     #[validate(required)]
@@ -102,12 +129,21 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Clone, Serialize)]
+struct KpiDepartmentOption {
+    id: i64,
+    code: String,
+    name: String,
+}
+
 #[derive(Serialize)]
 struct SkillCategoryOption {
     id: i64,
     code: String,
     name: String,
     skill_type: String,
+    department_id: Option<i64>,
+    department_name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -121,8 +157,12 @@ struct OperationOption {
 #[derive(Serialize)]
 struct SkillMatrixRow {
     id: i64,
+    employee_id: i64,
     employee_code: String,
     employee_name: String,
+    employee_department_id: i64,
+    employee_department_name: String,
+    skill_category_id: i64,
     category_code: String,
     category_name: String,
     skill_type: String,
@@ -171,6 +211,140 @@ struct SmvStandardRow {
     is_current: bool,
 }
 
+fn clean_kpi_dept_name(profile_code: &str, profile_name: &str) -> String {
+    if profile_code == "KPI-SEWING" {
+        return "Sewing".to_string();
+    }
+    let trimmed = profile_name.trim();
+    if let Some(rest) = trimmed.strip_prefix("Template KPI") {
+        let rest = rest.trim_start();
+        for sep in ['—', '–', '-'] {
+            if let Some(after) = rest.strip_prefix(sep) {
+                return after.trim().to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+async fn fetch_kpi_departments() -> laravel::Result<Vec<KpiDepartmentOption>> {
+    // Count active/probation employees per department (grouping SEW-* under Sewing and WSH/AWSH under Washing)
+    let cnt_rows = db::query!(
+        "SELECT d.id, d.code, COUNT(e.id) AS cnt
+         FROM departments d
+         LEFT JOIN employees e
+           ON e.department_id = d.id
+          AND e.deleted_at IS NULL
+          AND e.employment_status IN ('active', 'probation')
+         WHERE d.is_active = true
+         GROUP BY d.id, d.code"
+    )
+    .select()
+    .await?;
+
+    let mut dept_counts = std::collections::HashMap::new();
+    let mut sewing_total = 0i64;
+    let mut washing_total = 0i64;
+    for r in cnt_rows {
+        let did: i64 = r.try_get("id")?;
+        let dcode: String = r.try_get("code")?;
+        let cnt: i64 = r.try_get("cnt")?;
+        dept_counts.insert(did, cnt);
+        if dcode.starts_with("SEW-") {
+            sewing_total += cnt;
+        } else if dcode == "WSH" || dcode == "AWSH" {
+            washing_total += cnt;
+        }
+    }
+
+    let prof_rows = db::query!(
+        "SELECT p.code, p.name, p.department_id
+         FROM assessment_profiles p
+         WHERE p.is_active = true
+           AND p.department_id IS NOT NULL
+         ORDER BY p.id ASC"
+    )
+    .select()
+    .await?;
+
+    let mut staffed: Vec<(i64, KpiDepartmentOption)> = Vec::new();
+    let mut all_profiles: Vec<KpiDepartmentOption> = Vec::new();
+    let mut seen_staffed = std::collections::HashSet::new();
+    let mut seen_all = std::collections::HashSet::new();
+
+    for r in prof_rows {
+        let pcode: String = r.try_get("code")?;
+        let pname: String = r.try_get("name")?;
+        let did: i64 = r.try_get("department_id")?;
+        let covered = match pcode.as_str() {
+            "KPI-SEWING" => sewing_total.max(dept_counts.get(&did).copied().unwrap_or(0)),
+            "KPI-LAUNDRY" | "KPI-WASHING" => washing_total.max(dept_counts.get(&did).copied().unwrap_or(0)),
+            _ => dept_counts.get(&did).copied().unwrap_or(0),
+        };
+        let label = clean_kpi_dept_name(&pcode, &pname);
+        if seen_all.insert(did) {
+            all_profiles.push(KpiDepartmentOption {
+                id: did,
+                code: pcode.clone(),
+                name: label.clone(),
+            });
+        }
+        if covered > 0 && seen_staffed.insert(did) {
+            staffed.push((
+                covered,
+                KpiDepartmentOption {
+                    id: did,
+                    code: pcode,
+                    name: label,
+                },
+            ));
+        }
+    }
+
+    if !staffed.is_empty() {
+        // Put core garment departments first (Sewing, Cutting, Finishing, Packing, Ironing, Sample Room, Washing, QC), then alphabetically.
+        staffed.sort_by(|(_, a), (_, b)| {
+            let rank = |code: &str| match code {
+                "KPI-SEWING" => 1,
+                "KPI-CUTTING" => 2,
+                "KPI-FINISHING" => 3,
+                "KPI-PACKING" => 4,
+                "KPI-IRONING" => 5,
+                "KPI-SAMPLE-ROOM" => 6,
+                "KPI-LAUNDRY" | "KPI-WASHING" => 7,
+                "KPI-QC" => 8,
+                "KPI-IE" => 9,
+                _ => 50,
+            };
+            (rank(&a.code), &a.name).cmp(&(rank(&b.code), &b.name))
+        });
+        return Ok(staffed.into_iter().map(|(_, opt)| opt).collect());
+    }
+
+    if !all_profiles.is_empty() {
+        all_profiles.sort_by(|a, b| a.name.cmp(&b.name));
+        return Ok(all_profiles);
+    }
+
+    // Fallback for minimal test DBs without assessment_profiles
+    let d_rows = db::query!(
+        "SELECT id, code, name FROM departments
+         WHERE is_active = true AND code NOT LIKE 'SEW-%'
+         ORDER BY name ASC"
+    )
+    .select()
+    .await?;
+    let mut fallback = Vec::with_capacity(d_rows.len());
+    for r in d_rows {
+        fallback.push(KpiDepartmentOption {
+            id: r.try_get("id")?,
+            code: r.try_get("code")?,
+            name: r.try_get("name")?,
+        });
+    }
+    Ok(fallback)
+}
+
 pub async fn index(
     Authenticated(user): Authenticated<User>,
     Query(query): Query<OpFilterQuery>,
@@ -196,6 +370,9 @@ pub async fn index(
         .filter(|s| matches!(s.as_str(), "pending" | "verified" | "rejected"));
 
     let (departments, sections, _) = fetch_org_options().await?;
+    let kpi_departments = fetch_kpi_departments().await?;
+    let kpi_dept_name_by_id: std::collections::HashMap<i64, String> =
+        kpi_departments.iter().map(|d| (d.id, d.name.clone())).collect();
 
     let board = evaluate_employee_board(
         start,
@@ -209,17 +386,29 @@ pub async fn index(
     )
     .await?;
 
-    let cat_rows =
-        db::query!("SELECT id, code, name, skill_type FROM skill_categories WHERE is_active = true ORDER BY name ASC")
-            .select()
-            .await?;
+    let cat_rows = db::query!(
+        "SELECT sc.id, sc.code, sc.name, sc.skill_type, sc.department_id, d.name AS dept_name
+         FROM skill_categories sc
+         LEFT JOIN departments d ON d.id = sc.department_id
+         WHERE sc.is_active = true
+         ORDER BY sc.name ASC"
+    )
+    .select()
+    .await?;
     let mut skill_categories = Vec::with_capacity(cat_rows.len());
     for r in cat_rows {
+        let dept_id: Option<i64> = r.try_get("department_id")?;
+        let raw_dept_name: Option<String> = r.try_get("dept_name")?;
+        let dept_name = dept_id
+            .and_then(|id| kpi_dept_name_by_id.get(&id).cloned())
+            .or(raw_dept_name);
         skill_categories.push(SkillCategoryOption {
             id: r.try_get("id")?,
             code: r.try_get("code")?,
             name: r.try_get("name")?,
             skill_type: r.try_get("skill_type")?,
+            department_id: dept_id,
+            department_name: dept_name,
         });
     }
 
@@ -240,14 +429,17 @@ pub async fn index(
     }
 
     let mat_rows = db::query!(
-        "SELECT es.id, e.employee_code, e.full_name, sc.code AS cat_code, sc.name AS cat_name,
+        "SELECT es.id, es.employee_id, e.employee_code, e.full_name,
+                e.department_id AS emp_dept_id, COALESCE(d.name, '-') AS emp_dept_name,
+                es.skill_category_id, sc.code AS cat_code, sc.name AS cat_name,
                 sc.skill_type, es.current_level, CAST(es.current_score AS text) AS cur_score,
                 TO_CHAR(es.last_assessed_at, 'YYYY-MM-DD') AS assessed_at
          FROM employee_skills es
          INNER JOIN employees e ON e.id = es.employee_id
+         LEFT JOIN departments d ON d.id = e.department_id
          INNER JOIN skill_categories sc ON sc.id = es.skill_category_id
-         ORDER BY e.employee_code ASC, sc.code ASC
-         LIMIT 60"
+         ORDER BY d.name ASC, e.full_name ASC, sc.name ASC
+         LIMIT 3000"
     )
     .select()
     .await?;
@@ -255,8 +447,12 @@ pub async fn index(
     for r in mat_rows {
         matrix.push(SkillMatrixRow {
             id: r.try_get("id")?,
+            employee_id: r.try_get("employee_id")?,
             employee_code: r.try_get("employee_code")?,
             employee_name: r.try_get("full_name")?,
+            employee_department_id: r.try_get("emp_dept_id")?,
+            employee_department_name: r.try_get("emp_dept_name")?,
+            skill_category_id: r.try_get("skill_category_id")?,
             category_code: r.try_get("cat_code")?,
             category_name: r.try_get("cat_name")?,
             skill_type: r.try_get("skill_type")?,
@@ -277,7 +473,7 @@ pub async fn index(
          INNER JOIN skill_categories sc ON sc.id = sa.skill_category_id
          WHERE CAST({vf} AS text) IS NULL OR sa.verification_status = CAST({vf} AS text)
          ORDER BY sa.assessment_date DESC, sa.id DESC
-         LIMIT 50"
+         LIMIT 150"
     )
     .select()
     .await?;
@@ -378,6 +574,7 @@ pub async fn index(
             skillCategories => skill_categories,
             operations => operations,
             departments => departments,
+            kpiDepartments => kpi_departments,
             sections => sections,
         },
     ))
@@ -502,7 +699,7 @@ pub async fn store_skill_category(
             id: form.id,
             department_id: form.department_id,
             section_id: form.section_id,
-            code: form.code,
+            code: form.code.unwrap_or_default(),
             name: form.name,
             skill_type: form.skill_type,
             description: form.description,
@@ -537,4 +734,175 @@ pub async fn download_assessment_evidence(
         row.try_get("evidence_original_name")?,
     )
     .await
+}
+
+pub async fn store_assessments_batch(
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("ie.manage").await?;
+    let form: StoreBatchSkillAssessmentInput = request.validate().await?;
+    let asm_date = parse_ymd(&form.assessment_date, "assessment_date")?;
+    let can_verify = user.can("ie.verify").await?;
+
+    #[derive(serde::Deserialize)]
+    struct RawRating {
+        skill_category_id: i64,
+        new_level: i16,
+    }
+    let Ok(parsed) = serde_json::from_str::<Vec<RawRating>>(&form.ratings_json) else {
+        laravel::validation::invalid!(ratings_json => "Format daftar penilaian skill tidak valid.");
+    };
+    let ratings: Vec<BatchSkillRating> = parsed
+        .into_iter()
+        .filter(|r| (1..=4).contains(&r.new_level) && r.skill_category_id > 0)
+        .map(|r| BatchSkillRating {
+            skill_category_id: r.skill_category_id,
+            new_level: r.new_level,
+        })
+        .collect();
+
+    let evidence = match form.evidence_file {
+        Some(file) => {
+            let bytes = file.bytes().await?;
+            let orig = file.client_name().to_string();
+            Some((bytes, orig))
+        }
+        None => None,
+    };
+
+    let note_part = form.evidence_notes.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let link_part = form.training_link.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let combined_notes = match (note_part, link_part) {
+        (Some(n), Some(l)) => Some(format!("{n} | Dokumentasi: {l}")),
+        (Some(n), None) => Some(n.to_string()),
+        (None, Some(l)) => Some(format!("Dokumentasi: {l}")),
+        (None, None) => None,
+    };
+
+    let saved = ie::record_skill_assessments_batch(
+        RecordBatchSkillAssessmentPayload {
+            employee_id: form.employee_id,
+            assessment_date: asm_date,
+            ratings,
+            evidence_notes: combined_notes,
+            notes: form.notes,
+            auto_verify: form.auto_verify && can_verify,
+            evidence,
+        },
+        user.id,
+        Some(&request),
+    )
+    .await?;
+
+    inertia::flash(
+        "toast",
+        format!("{saved} penilaian kompetensi skill berhasil disimpan."),
+    )?;
+    Ok(Redirect::back())
+}
+
+pub async fn import_matrix(
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("ie.manage").await?;
+    let form: ImportSkillMatrixInput = request.validate().await?;
+    let fallback_date = match form.assessment_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => parse_ymd(s, "assessment_date")?,
+        None => chrono::Local::now().date_naive(),
+    };
+    let bytes = form.matrix_file.bytes().await?;
+    let orig_name = form.matrix_file.client_name().to_string();
+
+    let report = ie::import_skill_matrix_bytes(
+        &bytes,
+        &orig_name,
+        form.department_id,
+        fallback_date,
+        user.id,
+        Some(&request),
+    )
+    .await?;
+
+    let mut msg = format!(
+        "Impor Skill Matrix selesai: {} karyawan, {} penilaian skill disimpan",
+        report.employees_matched, report.skills_saved
+    );
+    if report.skills_unchanged > 0 {
+        msg.push_str(&format!(", {} sudah sama", report.skills_unchanged));
+    }
+    if report.categories_created > 0 {
+        msg.push_str(&format!(", {} kategori mesin baru dibuat", report.categories_created));
+    }
+    if !report.unmatched_niks.is_empty() {
+        msg.push_str(&format!(
+            " ({} NIK tidak ditemukan: {})",
+            report.unmatched_niks.len(),
+            report.unmatched_niks.join(", ")
+        ));
+    }
+    msg.push('.');
+    inertia::flash("toast", msg)?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_assessment(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("ie.manage").await?;
+    ie::delete_skill_assessment(id, user.id, Some(&request)).await?;
+    inertia::flash("toast", "Riwayat asesmen skill berhasil dihapus & matriks disinkronkan.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_matrix_row(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("ie.manage").await?;
+    ie::delete_employee_skill(id, user.id, Some(&request)).await?;
+    inertia::flash("toast", "Entri Skill Matrix karyawan berhasil dihapus.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_skill_category(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("ie.manage").await?;
+    let hard = ie::delete_skill_category(id, user.id, Some(&request)).await?;
+    let msg = if hard {
+        "Master kategori skill berhasil dihapus permanen."
+    } else {
+        "Kategori skill dinonaktifkan (arsip) karena sudah dipakai pada riwayat penilaian."
+    };
+    inertia::flash("toast", msg)?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_efficiency(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("ie.manage").await?;
+    ie::delete_efficiency(id, user.id, Some(&request)).await?;
+    inertia::flash("toast", "Catatan efisiensi SMV berhasil dihapus.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_smv_standard(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("ie.manage").await?;
+    ie::delete_smv_standard(id, user.id, Some(&request)).await?;
+    inertia::flash("toast", "Standar SMV berhasil dihapus.")?;
+    Ok(Redirect::back())
 }

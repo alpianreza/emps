@@ -49,7 +49,7 @@ export default function Dashboard(props: PageProps) {
         { href: '/hrd', title: 'Penilaian HRD (Data-Driven)', desc: 'Skor 7-indikator eksak, impor fingerprint CSV & Dry-Run rekap absen Excel.', badge: 'Wave 1', show: can('hrd.view') },
         { href: '/production', title: 'Penilaian Produksi & Line', desc: 'Pencapaian target & produktivitas manpower Line (Non-SMV) maupun Earned SMV.', badge: 'Wave 4', show: can('production.view') },
         { href: '/qc', title: 'Quality Control (QC)', desc: 'Defect aktual, First Pass Yield (FPY), & rework oleh Inspektor QC.', badge: 'Wave 4', show: can('qc.view') },
-        { href: '/ie', title: 'IE & Skill Matrix (L0–L4)', desc: 'Asesmen kompetensi terverifikasi berkala & standar SMV.', badge: 'Wave 4', show: can('ie.view') },
+        { href: '/ie', title: 'IE & Skill Matrix (A–D)', desc: 'Asesmen kompetensi terverifikasi berkala & standar SMV.', badge: 'Wave 4', show: can('ie.view') },
         { href: '/hse', title: 'K3 / Safety Inspection (HSE)', desc: 'Checklist 6-item, APD, SOP keselamatan, & verifikasi pelanggaran K3.', badge: 'Wave 4', show: can('hse.view') },
         { href: '/five-s', title: 'Audit 5R (Ringkas–Rajin)', desc: 'Checklist 5 pilar × 4 item objektif serta tindak lanjut temuan.', badge: 'Wave 4', show: can('five-s.view') },
         { href: '/organization', title: 'Struktur Organisasi', desc: 'Master Departemen, Bagian, Jabatan KPI & Lokasi Kerja.', badge: 'Wave 2', show: can('organization.view') },
@@ -65,25 +65,31 @@ export default function Dashboard(props: PageProps) {
             <div className="min-h-screen bg-slate-50">
                 <AppHeader active="dashboard" />
                 <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-                    <div className="bg-white rounded-xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-4">
-                        <div>
-                            <div className="flex items-center gap-2">
-                                <h1 className="text-xl font-semibold text-slate-900">
+                    <div className="bg-white rounded-xl border border-[#E4E7EC] p-5 flex flex-wrap items-center justify-between gap-4">
+                        <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <h1 className="text-lg sm:text-xl font-semibold tracking-[-0.015em] text-slate-900">
                                     Dashboard Eksekutif — {user?.name ?? 'Pengguna'}
                                 </h1>
-                                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-800">
-                                    Wave 1–5 Aktif · Rust v{props.laravelVersion}
+                                <span className="inline-flex items-center rounded-md border border-[#D8E5F8] bg-[#EEF4FC] px-2 py-0.5 text-[11px] font-semibold text-[#1E4D8C] whitespace-nowrap">
+                                    {props.smvEnabled ? 'Individual SMV' : 'Line Non-SMV'}
                                 </span>
                             </div>
                             <p className="mt-1 text-xs text-slate-500">
-                                Mode Penilaian: <strong>{props.smvEnabled ? 'Individual SMV' : 'Line Non-SMV'}</strong> · Peran: {props.roles.join(', ') || 'Pengguna'} ({props.permissionsCount} izin)
+                                Peran: {props.roles.join(', ') || 'Pengguna'} ({props.permissionsCount} izin aktif)
                             </p>
                         </div>
 
                         {props.periods.length > 0 && (
                             <select
                                 value={props.selectedPeriodId ?? ''}
-                                onChange={(e) => router.get('/dashboard', { period_id: e.target.value }, { preserveState: true })}
+                                onChange={(e) =>
+                                    router.get(
+                                        '/dashboard',
+                                        { period_id: e.target.value },
+                                        { preserveState: true, preserveScroll: true },
+                                    )
+                                }
                                 className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
                             >
                                 {props.periods.map((p) => (

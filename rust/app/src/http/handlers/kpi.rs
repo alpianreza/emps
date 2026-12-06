@@ -146,6 +146,7 @@ struct ProfileSummary {
     id: i64,
     code: String,
     name: String,
+    display_name: String,
     department_id: Option<i64>,
     department_name: Option<String>,
     section_id: Option<i64>,
@@ -155,17 +156,22 @@ struct ProfileSummary {
     effective_date: String,
     version: i32,
     is_active: bool,
+    covered_employees_count: i64,
+    indicators_count: i64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct WeightRow {
     source_module: String,
     source_label: String,
     weight_pct: String,
     is_required: bool,
+    is_active: bool,
     version: i32,
     effective_date: String,
     change_notes: Option<String>,
+    created_by_name: Option<String>,
+    created_at: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -185,6 +191,8 @@ struct IndicatorRow {
     effective_date: String,
     version: i32,
     is_active: bool,
+    formulas_count: i64,
+    formula_version: Option<i32>,
     formula_type: Option<String>,
     formula_type_label: Option<String>,
     formula_expression: Option<String>,
@@ -203,6 +211,8 @@ struct FormulaVersionRow {
     effective_date: String,
     is_current: bool,
     change_notes: String,
+    created_by_name: Option<String>,
+    created_at: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -211,6 +221,47 @@ struct SimpleOrgOption {
     code: String,
     name: String,
     department_id: Option<i64>,
+}
+
+fn strip_template_prefix(name: &str) -> String {
+    let trimmed = name.trim();
+    if let Some(rest) = trimmed.strip_prefix("Template KPI") {
+        let rest = rest.trim_start();
+        for sep in ['—', '–', '-'] {
+            if let Some(after) = rest.strip_prefix(sep) {
+                return after.trim().to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn module_sort_rank(src: &str) -> u8 {
+    match src {
+        "hrd" => 1,
+        "production" => 2,
+        "qc" => 3,
+        "ie" => 4,
+        "hse" => 5,
+        "five_s" => 6,
+        _ => 99,
+    }
+}
+
+fn five_r_sort_rank(code: &str) -> u8 {
+    match code.to_uppercase().as_str() {
+        "5R-RINGKAS" => 1,
+        "5R-RAPI" => 2,
+        "5R-RESIK" => 3,
+        "5R-RAWAT" => 4,
+        "5R-RAJIN" => 5,
+        "5S-SEIRI" => 6,
+        "5S-SEITON" => 7,
+        "5S-SEISO" => 8,
+        "5S-SEIKETSU" => 9,
+        "5S-SHITSUKE" => 10,
+        _ => 99,
+    }
 }
 
 pub async fn index(
@@ -230,26 +281,89 @@ pub async fn index(
     let source_filter = query.source.filter(|s| AssessmentSource::from_db(s).is_some());
     let show_archived = query.show_archived;
 
+    // Active/probation employee count per department (matches KpiManager.php)
+    let dept_cnt_rows = db::query!(
+        "SELECT d.id, d.code, COUNT(e.id) AS cnt
+         FROM departments d
+         LEFT JOIN employees e
+           ON e.department_id = d.id
+          AND e.employment_status IN ('active', 'probation')
+         GROUP BY d.id, d.code"
+    )
+    .select()
+    .await?;
+
+    let mut dept_active_counts: HashMap<i64, i64> = HashMap::new();
+    let mut sewing_active_total: i64 = 0;
+    let mut washing_active_total: i64 = 0;
+    for r in dept_cnt_rows {
+        let did: i64 = r.try_get("id")?;
+        let dcode: String = r.try_get("code")?;
+        let cnt: i64 = r.try_get("cnt")?;
+        dept_active_counts.insert(did, cnt);
+        if dcode.starts_with("SEW-") {
+            sewing_active_total += cnt;
+        } else if dcode == "WSH" || dcode == "AWSH" {
+            washing_active_total += cnt;
+        }
+    }
+
     let prof_rows = db::query!(
         "SELECT p.id, p.code, p.name, p.department_id, d.name AS dept_name,
                 p.section_id, p.position_id, p.job_family, p.description,
                 TO_CHAR(p.effective_date, 'YYYY-MM-DD') AS eff_date,
-                p.version, p.is_active
+                p.version, p.is_active,
+                COALESCE(ic.ind_cnt, 0) AS indicators_count
          FROM assessment_profiles p
          LEFT JOIN departments d ON d.id = p.department_id
-         WHERE CAST({search_like} AS text) IS NULL OR p.code ILIKE {search_like} OR p.name ILIKE {search_like} OR p.job_family ILIKE {search_like}
-         ORDER BY CASE WHEN p.code = 'KPI-SEWING' THEN 0 ELSE 1 END, p.code ASC"
+         LEFT JOIN (
+             SELECT assessment_profile_id, COUNT(*) AS ind_cnt
+             FROM assessment_indicators
+             WHERE is_active = true
+             GROUP BY assessment_profile_id
+         ) ic ON ic.assessment_profile_id = p.id
+         WHERE CAST({search_like} AS text) IS NULL
+            OR p.code ILIKE {search_like}
+            OR p.name ILIKE {search_like}
+            OR p.job_family ILIKE {search_like}
+            OR COALESCE(d.name, '') ILIKE {search_like}"
     )
     .select()
     .await?;
 
     let mut profiles = Vec::with_capacity(prof_rows.len());
     for row in prof_rows {
+        let code: String = row.try_get("code")?;
+        let name: String = row.try_get("name")?;
+        let department_id: Option<i64> = row.try_get("department_id")?;
+        let dept_cnt = department_id
+            .and_then(|id| dept_active_counts.get(&id).copied())
+            .unwrap_or(0);
+        let covered_employees_count = match code.as_str() {
+            "KPI-SEWING" => {
+                if sewing_active_total > 0 {
+                    sewing_active_total
+                } else {
+                    dept_cnt
+                }
+            }
+            "KPI-WASHING" | "KPI-LAUNDRY" => {
+                if washing_active_total > 0 {
+                    washing_active_total
+                } else {
+                    dept_cnt
+                }
+            }
+            _ => dept_cnt,
+        };
+        let display_name = strip_template_prefix(&name);
+
         profiles.push(ProfileSummary {
             id: row.try_get("id")?,
-            code: row.try_get("code")?,
-            name: row.try_get("name")?,
-            department_id: row.try_get("department_id")?,
+            code,
+            name,
+            display_name,
+            department_id,
             department_name: row.try_get("dept_name")?,
             section_id: row.try_get("section_id")?,
             position_id: row.try_get("position_id")?,
@@ -258,26 +372,41 @@ pub async fn index(
             effective_date: row.try_get("eff_date")?,
             version: row.try_get("version")?,
             is_active: row.try_get("is_active")?,
+            covered_employees_count,
+            indicators_count: row.try_get("indicators_count")?,
         });
     }
+
+    // Sort profiles exactly like Blade: covered employees DESC, then display_name ASC
+    profiles.sort_by(|a, b| {
+        b.covered_employees_count
+            .cmp(&a.covered_employees_count)
+            .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+    });
 
     let selected_id = query
         .profile_id
         .filter(|id| profiles.iter().any(|p| p.id == *id))
+        .or_else(|| profiles.iter().find(|p| p.code == "KPI-SEWING").map(|p| p.id))
         .or_else(|| profiles.first().map(|p| p.id));
 
     let mut active_weights: Vec<WeightRow> = Vec::new();
     let mut weight_history: Vec<WeightRow> = Vec::new();
+    let mut all_weights: Vec<WeightRow> = Vec::new();
     let mut indicators: Vec<IndicatorRow> = Vec::new();
     let mut module_weight_sums: HashMap<String, i128> = HashMap::new();
 
     if let Some(pid) = selected_id {
         let w_rows = db::query!(
-            "SELECT source_module, CAST(weight_pct AS text) AS w_text, is_required,
-                    version, TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff_date, is_active, change_notes
-             FROM assessment_weights
-             WHERE assessment_profile_id = {pid}
-             ORDER BY is_active DESC, version DESC, source_module ASC"
+            "SELECT w.source_module, CAST(w.weight_pct AS text) AS w_text, w.is_required,
+                    w.version, TO_CHAR(w.effective_date, 'YYYY-MM-DD') AS eff_date,
+                    w.is_active, w.change_notes,
+                    u.name AS created_by_name,
+                    TO_CHAR(w.created_at, 'YYYY-MM-DD HH24:MI') AS created_at_str
+             FROM assessment_weights w
+             LEFT JOIN users u ON u.id = w.created_by
+             WHERE w.assessment_profile_id = {pid}
+             ORDER BY w.version DESC, w.source_module ASC"
         )
         .select()
         .await?;
@@ -292,10 +421,14 @@ pub async fn index(
                 source_module: src_str,
                 weight_pct: format_e2(parse_e2(&row.try_get::<String>("w_text")?)),
                 is_required: row.try_get("is_required")?,
+                is_active,
                 version: row.try_get("version")?,
                 effective_date: row.try_get("eff_date")?,
                 change_notes: row.try_get("change_notes")?,
+                created_by_name: row.try_get("created_by_name")?,
+                created_at: row.try_get("created_at_str")?,
             };
+            all_weights.push(w_item.clone());
             if is_active {
                 active_weights.push(w_item);
             } else {
@@ -303,6 +436,8 @@ pub async fn index(
             }
         }
 
+        // Load ALL indicators (active + archived) for the selected profile so client
+        // can filter instantaneously by source pill & toggle Arsip Lama without round-trips.
         let ind_rows = db::query!(
             "SELECT i.id, i.source_module, i.code, i.name, i.description, i.data_source,
                     CAST(i.weight_pct AS text) AS w_text,
@@ -311,19 +446,24 @@ pub async fn index(
                     i.applicable_position_id, pos.name AS pos_name,
                     TO_CHAR(i.effective_date, 'YYYY-MM-DD') AS eff_date,
                     i.version, i.is_active,
+                    COALESCE(fc.f_cnt, 0) AS formulas_count,
+                    f.version AS f_version,
                     f.formula_type, f.formula_expression, f.parameters_json,
                     TO_CHAR(f.effective_date, 'YYYY-MM-DD') AS f_eff_date
              FROM assessment_indicators i
              LEFT JOIN positions pos ON pos.id = i.applicable_position_id
              LEFT JOIN assessment_formulas f ON f.assessment_indicator_id = i.id AND f.is_current = true
-             WHERE i.assessment_profile_id = {pid}
-               AND ({show_archived} OR i.is_active = true)
-               AND (CAST({source_filter} AS text) IS NULL OR i.source_module = CAST({source_filter} AS text))
-             ORDER BY i.is_active DESC, i.source_module ASC, i.code ASC"
+             LEFT JOIN (
+                 SELECT assessment_indicator_id, COUNT(*) AS f_cnt
+                 FROM assessment_formulas
+                 GROUP BY assessment_indicator_id
+             ) fc ON fc.assessment_indicator_id = i.id
+             WHERE i.assessment_profile_id = {pid}"
         )
         .select()
         .await?;
 
+        let mut raw_indicators: Vec<(i128, IndicatorRow)> = Vec::with_capacity(ind_rows.len());
         for row in ind_rows {
             let src_str: String = row.try_get("source_module")?;
             let w_e2 = parse_e2(&row.try_get::<String>("w_text")?);
@@ -339,31 +479,54 @@ pub async fn index(
             let pjson: Option<Value> = row.try_get("parameters_json")?;
             let pjson_str = pjson.map(|v| v.to_string());
 
-            indicators.push(IndicatorRow {
-                id: row.try_get("id")?,
-                source_label: AssessmentSource::from_db(&src_str)
-                    .map(|s| s.short_label().to_string())
-                    .unwrap_or_else(|| src_str.clone()),
-                source_module: src_str,
-                code: row.try_get("code")?,
-                name: row.try_get("name")?,
-                description: row.try_get("description")?,
-                data_source: row.try_get("data_source")?,
-                weight_pct: format_e2(w_e2),
-                min_score: format_e2(parse_e2(&row.try_get::<String>("min_s")?)),
-                max_score: format_e2(parse_e2(&row.try_get::<String>("max_s")?)),
-                applicable_position_id: row.try_get("applicable_position_id")?,
-                applicable_position_name: row.try_get("pos_name")?,
-                effective_date: row.try_get("eff_date")?,
-                version: row.try_get("version")?,
-                is_active,
-                formula_type: ftype,
-                formula_type_label: ftype_label,
-                formula_expression: row.try_get("formula_expression")?,
-                parameters_json: pjson_str,
-                formula_effective_date: row.try_get("f_eff_date")?,
-            });
+            raw_indicators.push((
+                w_e2,
+                IndicatorRow {
+                    id: row.try_get("id")?,
+                    source_label: AssessmentSource::from_db(&src_str)
+                        .map(|s| s.short_label().to_string())
+                        .unwrap_or_else(|| src_str.clone()),
+                    source_module: src_str,
+                    code: row.try_get("code")?,
+                    name: row.try_get("name")?,
+                    description: row.try_get("description")?,
+                    data_source: row.try_get("data_source")?,
+                    weight_pct: format_e2(w_e2),
+                    min_score: format_e2(parse_e2(&row.try_get::<String>("min_s")?)),
+                    max_score: format_e2(parse_e2(&row.try_get::<String>("max_s")?)),
+                    applicable_position_id: row.try_get("applicable_position_id")?,
+                    applicable_position_name: row.try_get("pos_name")?,
+                    effective_date: row.try_get("eff_date")?,
+                    version: row.try_get("version")?,
+                    is_active,
+                    formulas_count: row.try_get("formulas_count")?,
+                    formula_version: row.try_get("f_version")?,
+                    formula_type: ftype,
+                    formula_type_label: ftype_label,
+                    formula_expression: row.try_get("formula_expression")?,
+                    parameters_json: pjson_str,
+                    formula_effective_date: row.try_get("f_eff_date")?,
+                },
+            ));
         }
+
+        // Canonical sort matching KpiManager::sortIndicatorsCanonically
+        raw_indicators.sort_by(|(wa, a), (wb, b)| {
+            b.is_active
+                .cmp(&a.is_active)
+                .then_with(|| module_sort_rank(&a.source_module).cmp(&module_sort_rank(&b.source_module)))
+                .then_with(|| {
+                    if a.source_module == "five_s" {
+                        five_r_sort_rank(&a.code).cmp(&five_r_sort_rank(&b.code))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then_with(|| wb.cmp(wa))
+                .then_with(|| a.code.cmp(&b.code))
+        });
+
+        indicators = raw_indicators.into_iter().map(|(_, ind)| ind).collect();
     }
 
     let module_sums_fmt: HashMap<String, String> =
@@ -372,11 +535,14 @@ pub async fn index(
     let mut formula_history: Vec<FormulaVersionRow> = Vec::new();
     if let Some(hid) = query.history_indicator_id {
         let fh_rows = db::query!(
-            "SELECT id, version, formula_type, formula_expression, parameters_json,
-                    TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff_date, is_current, change_notes
-             FROM assessment_formulas
-             WHERE assessment_indicator_id = {hid}
-             ORDER BY version DESC"
+            "SELECT f.id, f.version, f.formula_type, f.formula_expression, f.parameters_json,
+                    TO_CHAR(f.effective_date, 'YYYY-MM-DD') AS eff_date, f.is_current, f.change_notes,
+                    u.name AS created_by_name,
+                    TO_CHAR(f.created_at, 'YYYY-MM-DD HH24:MI') AS created_at_str
+             FROM assessment_formulas f
+             LEFT JOIN users u ON u.id = f.created_by
+             WHERE f.assessment_indicator_id = {hid}
+             ORDER BY f.version DESC"
         )
         .select()
         .await?;
@@ -397,6 +563,8 @@ pub async fn index(
                 effective_date: row.try_get("eff_date")?,
                 is_current: row.try_get("is_current")?,
                 change_notes: row.try_get("change_notes")?,
+                created_by_name: row.try_get("created_by_name")?,
+                created_at: row.try_get("created_at_str")?,
             });
         }
     }
@@ -443,6 +611,7 @@ pub async fn index(
             profiles => profiles,
             activeWeights => active_weights,
             weightHistory => weight_history,
+            allWeights => all_weights,
             indicators => indicators,
             moduleWeightSums => module_sums_fmt,
             formulaHistory => formula_history,

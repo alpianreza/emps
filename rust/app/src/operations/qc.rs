@@ -378,8 +378,160 @@ pub struct RecordLineQcPayload {
     pub notes: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct QcInlineEmployeeOption {
+    pub id: i64,
+    pub employee_code: String,
+    pub full_name: String,
+    pub position_name: Option<String>,
+    pub attendance_status: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct QcInlineContext {
+    pub department_id: i64,
+    pub inspection_date: String,
+    pub line_daily_output: i64,
+    pub line_output_records_count: i64,
+    pub line_style_code: Option<String>,
+    pub line_style_source: Option<String>,
+    pub total_line_employees: usize,
+    pub completed_count: usize,
+    pub pending_employees: Vec<QcInlineEmployeeOption>,
+}
+
+/// Resolve per-employee QC Inline checklist context for a line & date:
+/// - Lists active/probation employees assigned to `department_id` on `inspection_date`
+/// - Excludes employees who already received an `inline` inspection on `inspection_date`
+/// - Pulls daily `line_production_records.actual_output` sum & latest `style_code` for that line/date
+pub async fn resolve_qc_inline_context(
+    department_id: i64,
+    inspection_date: NaiveDate,
+) -> laravel::Result<QcInlineContext> {
+    let date_str = inspection_date.format("%Y-%m-%d").to_string();
+
+    let prod_row = db::query!(
+        "SELECT COALESCE(SUM(actual_output), 0)::bigint AS out_sum,
+                COUNT(*) AS rec_cnt,
+                (SELECT style_code FROM line_production_records
+                 WHERE department_id = {department_id}
+                   AND record_date = CAST({date_str} AS date)
+                   AND style_code IS NOT NULL AND TRIM(style_code) <> ''
+                 ORDER BY id DESC LIMIT 1) AS st_code
+         FROM line_production_records
+         WHERE department_id = {department_id}
+           AND record_date = CAST({date_str} AS date)"
+    )
+    .select_one()
+    .await?
+    .expect("line production aggregate");
+
+    let line_daily_output: i64 = prod_row.try_get("out_sum")?;
+    let line_output_records_count: i64 = prod_row.try_get("rec_cnt")?;
+    let prod_style_code: Option<String> = prod_row.try_get("st_code")?;
+    let (line_style_code, line_style_source) = if let Some(st) = prod_style_code {
+        (Some(st), Some("production".to_string()))
+    } else {
+        let qc_style_code: Option<String> = db::query!(
+            "SELECT style_code
+             FROM line_qc_inspections
+             WHERE department_id = {department_id}
+               AND inspection_date = CAST({date_str} AS date)
+               AND style_code IS NOT NULL
+               AND TRIM(style_code) <> ''
+             ORDER BY id DESC
+             LIMIT 1"
+        )
+        .scalar()
+        .await?;
+        match qc_style_code {
+            Some(st) => (Some(st), Some("qc".to_string())),
+            None => (None, None),
+        }
+    };
+
+    let emp_rows = db::query!(
+        "WITH line_emps AS (
+             SELECT e.id, e.employee_code, e.full_name, e.position_id, mv.to_position_id
+             FROM employees e
+             LEFT JOIN LATERAL (
+                 SELECT m.to_department_id, m.to_position_id
+                 FROM employee_movements m
+                 WHERE m.employee_id = e.id
+                   AND m.effective_date <= CAST({date_str} AS date)
+                   AND (m.end_date IS NULL OR m.end_date >= CAST({date_str} AS date))
+                 ORDER BY m.effective_date DESC, m.id DESC
+                 LIMIT 1
+             ) mv ON true
+             WHERE e.deleted_at IS NULL
+               AND e.employment_status IN ('active', 'probation')
+               AND e.join_date <= CAST({date_str} AS date)
+               AND COALESCE(mv.to_department_id, e.department_id) = {department_id}
+         )
+         SELECT le.id, le.employee_code, le.full_name,
+                p.name AS pos_name,
+                ar.status AS att_status,
+                EXISTS (
+                    SELECT 1 FROM line_qc_inspections q
+                    WHERE q.employee_id = le.id
+                      AND q.inspection_date = CAST({date_str} AS date)
+                      AND q.stage = 'inline'
+                ) AS already_inspected
+         FROM line_emps le
+         LEFT JOIN positions p ON p.id = COALESCE(le.to_position_id, le.position_id)
+         LEFT JOIN attendance_records ar
+           ON ar.employee_id = le.id
+          AND ar.attendance_date = CAST({date_str} AS date)
+         ORDER BY
+           CASE WHEN ar.status IN ('present', 'late') THEN 0 ELSE 1 END,
+           le.full_name ASC"
+    )
+    .select()
+    .await?;
+
+    let total_line_employees = emp_rows.len();
+    let mut completed_count = 0usize;
+    let mut pending_employees = Vec::with_capacity(emp_rows.len());
+
+    for r in emp_rows {
+        let already: bool = r.try_get("already_inspected")?;
+        if already {
+            completed_count += 1;
+            continue;
+        }
+        pending_employees.push(QcInlineEmployeeOption {
+            id: r.try_get("id")?,
+            employee_code: r.try_get("employee_code")?,
+            full_name: r.try_get("full_name")?,
+            position_name: r.try_get("pos_name")?,
+            attendance_status: r.try_get("att_status")?,
+        });
+    }
+
+    Ok(QcInlineContext {
+        department_id,
+        inspection_date: date_str,
+        line_daily_output,
+        line_output_records_count,
+        line_style_code,
+        line_style_source,
+        total_line_employees,
+        completed_count,
+        pending_employees,
+    })
+}
+
 pub async fn record_line_qc_inspection(
     payload: RecordLineQcPayload,
+    actor_id: i64,
+    request: Option<&Request>,
+) -> laravel::Result<i64> {
+    record_line_qc_inspection_with_employee(payload, None, actor_id, request).await
+}
+
+pub async fn record_line_qc_inspection_with_employee(
+    payload: RecordLineQcPayload,
+    employee_id: Option<i64>,
     actor_id: i64,
     request: Option<&Request>,
 ) -> laravel::Result<i64> {
@@ -411,12 +563,66 @@ pub async fn record_line_qc_inspection(
     } else {
         "endline".to_string()
     };
-    let st_code = payload
-        .style_code
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().to_ascii_uppercase());
-    let notes_opt = payload.notes.clone().filter(|s| !s.trim().is_empty());
+    let emp_opt = if stage == "inline" {
+        employee_id.filter(|&eid| eid > 0)
+    } else {
+        None
+    };
+
     let date_str = payload.inspection_date.format("%Y-%m-%d").to_string();
+    let mut emp_label: Option<String> = None;
+    if let Some(eid) = emp_opt {
+        let emp_name: Option<String> =
+            db::query!("SELECT full_name FROM employees WHERE id = {eid} AND deleted_at IS NULL LIMIT 1")
+                .scalar()
+                .await?;
+        let Some(name) = emp_name else {
+            invalid!(employee_id => "Karyawan tidak ditemukan.");
+        };
+        let dup: i64 = db::query!(
+            "SELECT COUNT(*) FROM line_qc_inspections
+             WHERE employee_id = {eid}
+               AND inspection_date = CAST({date_str} AS date)
+               AND stage = 'inline'"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        if dup > 0 {
+            invalid!(employee_id => format!("Karyawan {name} sudah selesai diisi inspeksi QC Inline pada tanggal {date_str}."));
+        }
+        emp_label = Some(name);
+    }
+
+    let mut st_code = payload
+        .style_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase);
+    if st_code.is_none() {
+        st_code = db::query!(
+            "SELECT style_code FROM line_production_records
+             WHERE department_id = {did}
+               AND record_date = CAST({date_str} AS date)
+               AND style_code IS NOT NULL AND TRIM(style_code) <> ''
+             ORDER BY id DESC LIMIT 1"
+        )
+        .scalar()
+        .await?;
+    }
+    if st_code.is_none() {
+        st_code = db::query!(
+            "SELECT style_code FROM line_qc_inspections
+             WHERE department_id = {did}
+               AND inspection_date = CAST({date_str} AS date)
+               AND style_code IS NOT NULL AND TRIM(style_code) <> ''
+             ORDER BY id DESC LIMIT 1"
+        )
+        .scalar()
+        .await?;
+    }
+    let notes_opt = payload.notes.clone().filter(|s| !s.trim().is_empty());
     let sec = payload.section_id;
     let oid = payload.production_order_id;
     let iqty = payload.inspection_qty;
@@ -426,10 +632,10 @@ pub async fn record_line_qc_inspection(
 
     let id: i64 = db::query!(
         "INSERT INTO line_qc_inspections
-            (department_id, section_id, production_order_id, style_code, inspection_date, stage,
+            (department_id, section_id, employee_id, production_order_id, style_code, inspection_date, stage,
              inspection_qty, defect_qty, rework_qty, defect_category_id, inspector_id, notes, created_at, updated_at)
          VALUES
-            ({did}, {sec}, {oid}, {st_code}, CAST({date_str} AS date), {stage}, {iqty}, {dqty}, {rqty},
+            ({did}, {sec}, {emp_opt}, {oid}, {st_code}, CAST({date_str} AS date), {stage}, {iqty}, {dqty}, {rqty},
              {dcat}, {actor_id}, {notes_opt}, NOW(), NOW())
          RETURNING id"
     )
@@ -437,8 +643,23 @@ pub async fn record_line_qc_inspection(
     .await?
     .expect("line_qc_inspection id");
 
+    if let Some(ref style_val) = st_code {
+        db::query!(
+            "UPDATE line_production_records
+             SET style_code = {style_val}, updated_at = NOW()
+             WHERE department_id = {did}
+               AND record_date = CAST({date_str} AS date)
+               AND (style_code IS NULL OR TRIM(style_code) = '')"
+        )
+        .update()
+        .await?;
+    }
+
+    crate::operations::upsert_style_code(st_code.as_deref(), actor_id).await?;
+
     let new_v = json!({
         "department_id": did,
+        "employee_id": emp_opt,
         "inspection_date": date_str,
         "stage": stage,
         "inspection_qty": iqty,
@@ -447,6 +668,10 @@ pub async fn record_line_qc_inspection(
         "defect_category_id": dcat,
         "style_code": st_code,
     });
+    let default_reason = match emp_label {
+        Some(ref name) => format!("Pencatatan inspeksi QC Inline {name} ({dept_name})"),
+        None => format!("Pencatatan inspeksi QC harian line {dept_name}"),
+    };
     audit::record(
         Some(actor_id),
         "line_qc_inspection_recorded",
@@ -459,7 +684,7 @@ pub async fn record_line_qc_inspection(
                 .notes
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&format!("Pencatatan inspeksi QC harian line {dept_name}")),
+                .unwrap_or(&default_reason),
         ),
         None,
         request,
@@ -467,6 +692,147 @@ pub async fn record_line_qc_inspection(
     .await?;
 
     Ok(id)
+}
+
+pub async fn update_line_qc_inspection(
+    id: i64,
+    payload: RecordLineQcPayload,
+    actor_id: i64,
+    request: Option<&Request>,
+) -> laravel::Result<()> {
+    update_line_qc_inspection_with_employee(id, payload, None, actor_id, request).await
+}
+
+pub async fn update_line_qc_inspection_with_employee(
+    id: i64,
+    payload: RecordLineQcPayload,
+    employee_id: Option<i64>,
+    actor_id: i64,
+    request: Option<&Request>,
+) -> laravel::Result<()> {
+    let existing = db::query!(
+        "SELECT department_id, employee_id, style_code, TO_CHAR(inspection_date, 'YYYY-MM-DD') AS idate,
+                stage, inspection_qty, defect_qty, rework_qty, defect_category_id, notes
+         FROM line_qc_inspections WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let old_date_str: String = existing.try_get("idate")?;
+    if let Ok(old_d) = NaiveDate::parse_from_str(&old_date_str, "%Y-%m-%d") {
+        governance::assert_date_not_locked(old_d, "inspection_date").await?;
+    }
+    governance::assert_date_not_locked(payload.inspection_date, "inspection_date").await?;
+
+    if payload.inspection_qty <= 0 {
+        invalid!(inspection_qty => "Jumlah unit diperiksa QC harus lebih besar dari 0.");
+    }
+    if payload.defect_qty < 0 || payload.rework_qty < 0 {
+        invalid!(defect_qty => "Jumlah defect dan rework tidak boleh negatif.");
+    }
+    if payload.defect_qty > payload.inspection_qty {
+        invalid!(defect_qty => format!("Jumlah defect ({}) tidak boleh melebihi jumlah diperiksa ({}).", payload.defect_qty, payload.inspection_qty));
+    }
+    if payload.rework_qty > payload.inspection_qty {
+        invalid!(rework_qty => format!("Jumlah rework ({}) tidak boleh melebihi jumlah diperiksa ({}).", payload.rework_qty, payload.inspection_qty));
+    }
+
+    let prev_emp_id: Option<i64> = existing.try_get("employee_id")?;
+    let old_v = json!({
+        "department_id": existing.try_get::<i64>("department_id")?,
+        "employee_id": prev_emp_id,
+        "inspection_date": old_date_str,
+        "stage": existing.try_get::<String>("stage")?,
+        "style_code": existing.try_get::<Option<String>>("style_code")?,
+        "inspection_qty": existing.try_get::<i32>("inspection_qty")?,
+        "defect_qty": existing.try_get::<i32>("defect_qty")?,
+        "rework_qty": existing.try_get::<i32>("rework_qty")?,
+        "defect_category_id": existing.try_get::<Option<i64>>("defect_category_id")?,
+        "notes": existing.try_get::<Option<String>>("notes")?,
+    });
+
+    let stage = if matches!(payload.stage.as_str(), "inline" | "endline" | "final_aql") {
+        payload.stage.clone()
+    } else {
+        "endline".to_string()
+    };
+    let next_emp_id = if stage == "inline" {
+        employee_id.filter(|&eid| eid > 0).or(prev_emp_id)
+    } else {
+        None
+    };
+    let did = payload.department_id;
+    let st_code = payload
+        .style_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase);
+    let notes_opt = payload.notes.clone().filter(|s| !s.trim().is_empty());
+    let date_str = payload.inspection_date.format("%Y-%m-%d").to_string();
+    let iqty = payload.inspection_qty;
+    let dqty = payload.defect_qty;
+    let rqty = payload.rework_qty;
+    let dcat = payload.defect_category_id;
+
+    db::query!(
+        "UPDATE line_qc_inspections
+         SET department_id = {did}, employee_id = {next_emp_id}, style_code = {st_code},
+             inspection_date = CAST({date_str} AS date),
+             stage = {stage}, inspection_qty = {iqty}, defect_qty = {dqty}, rework_qty = {rqty},
+             defect_category_id = {dcat}, inspector_id = {actor_id}, notes = {notes_opt}, updated_at = NOW()
+         WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    if let Some(ref style_val) = st_code {
+        db::query!(
+            "UPDATE line_production_records
+             SET style_code = {style_val}, updated_at = NOW()
+             WHERE department_id = {did}
+               AND record_date = CAST({date_str} AS date)
+               AND (style_code IS NULL OR TRIM(style_code) = '')"
+        )
+        .update()
+        .await?;
+    }
+
+    crate::operations::upsert_style_code(st_code.as_deref(), actor_id).await?;
+
+    let new_v = json!({
+        "department_id": did,
+        "employee_id": next_emp_id,
+        "inspection_date": date_str,
+        "stage": stage,
+        "style_code": st_code,
+        "inspection_qty": iqty,
+        "defect_qty": dqty,
+        "rework_qty": rqty,
+        "defect_category_id": dcat,
+        "notes": notes_opt,
+    });
+    audit::record(
+        Some(actor_id),
+        "line_qc_inspection_updated",
+        r"App\Modules\Qc\Models\LineQcInspection",
+        Some(id),
+        Some(&old_v),
+        Some(&new_v),
+        Some(
+            payload
+                .notes
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Pembaruan inspeksi & style QC harian line"),
+        ),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -791,6 +1157,7 @@ async fn evaluate_line_non_smv(
          FROM line_qc_inspections
          WHERE inspection_date >= CAST({start_str} AS date)
            AND inspection_date <= CAST({end_str} AS date)
+           AND (employee_id IS NULL OR employee_id = {employee_id})
          ORDER BY inspection_date ASC"
     )
     .select()

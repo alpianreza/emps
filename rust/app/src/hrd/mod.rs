@@ -176,6 +176,199 @@ impl DisciplinaryLetterType {
     }
 }
 
+/// 3-tier training classification for HRD-TRN scoring:
+/// - `Certification`: Sertifikasi / berpenilaian / post-test -> Nilai Tinggi (default max 100, bobot 3)
+/// - `Mandatory`: Training wajib / drill wajib (K3/APAR/evakuasi/SOP wajib) -> Nilai Sedang (default 80, bobot 2)
+/// - `Routine`: Training rutin internal perusahaan -> Nilai Kecil (default 60, bobot 1)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrainingTier {
+    Certification,
+    Mandatory,
+    Routine,
+}
+
+impl TrainingTier {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Certification => "certification",
+            Self::Mandatory => "mandatory",
+            Self::Routine => "routine",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "certification" | "sertifikasi" | "post_test" => Some(Self::Certification),
+            "mandatory" | "drill" | "wajib" => Some(Self::Mandatory),
+            "routine" | "rutin" => Some(Self::Routine),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Certification => "Sertifikasi / Post-Test (Nilai Tinggi)",
+            Self::Mandatory => "Training / Drill Wajib (Nilai Sedang)",
+            Self::Routine => "Training Rutin Perusahaan (Nilai Kecil)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Certification => "Sertifikasi (Tinggi)",
+            Self::Mandatory => "Wajib / Drill (Sedang)",
+            Self::Routine => "Rutin (Kecil)",
+        }
+    }
+
+    pub const fn default_is_mandatory(self) -> bool {
+        matches!(self, Self::Certification | Self::Mandatory)
+    }
+
+    pub const fn default_weight(self) -> i128 {
+        match self {
+            Self::Certification => 3,
+            Self::Mandatory => 2,
+            Self::Routine => 1,
+        }
+    }
+
+    pub const fn default_score_e2(self) -> i128 {
+        match self {
+            Self::Certification => 10_000,
+            Self::Mandatory => 8_000,
+            Self::Routine => 6_000,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrainingCategory {
+    Hrd,
+    Sop,
+    Hse,
+    Technical,
+    FiveS,
+}
+
+impl TrainingCategory {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hrd => "hrd",
+            Self::Sop => "sop",
+            Self::Hse => "hse",
+            Self::Technical => "technical",
+            Self::FiveS => "five_s",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "hrd" => Some(Self::Hrd),
+            "sop" => Some(Self::Sop),
+            "hse" => Some(Self::Hse),
+            "technical" => Some(Self::Technical),
+            "five_s" => Some(Self::FiveS),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hrd => "Orientasi & HRD",
+            Self::Sop => "SOP Operasional",
+            Self::Hse => "Keselamatan Kerja (K3 / HSE)",
+            Self::Technical => "Teknis & Mesin Garmen",
+            Self::FiveS => "Budaya Kerja 5R",
+        }
+    }
+
+    pub fn format_label(code: &str) -> String {
+        if let Some(builtin) = Self::from_db(code.trim()) {
+            return builtin.label().to_string();
+        }
+        code.trim()
+            .split(['_', '-'])
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                let mut ch = w.chars();
+                match ch.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), ch.as_str().to_lowercase()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    pub fn normalize_code(raw: &str) -> String {
+        let trimmed = raw.trim();
+        if let Some(builtin) = Self::from_db(trimmed) {
+            return builtin.as_str().to_string();
+        }
+        let mut slug = String::new();
+        let mut last_underscore = false;
+        for c in trimmed.chars() {
+            if c.is_ascii_alphanumeric() {
+                slug.push(c.to_ascii_lowercase());
+                last_underscore = false;
+            } else if !last_underscore && !slug.is_empty() {
+                slug.push('_');
+                last_underscore = true;
+            }
+            if slug.len() >= 55 {
+                break;
+            }
+        }
+        slug.trim_matches('_').to_string()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrainingCompletionStatus {
+    Assigned,
+    InProgress,
+    Completed,
+    Failed,
+    Excused,
+}
+
+impl TrainingCompletionStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Assigned => "assigned",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Excused => "excused",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "assigned" => Some(Self::Assigned),
+            "in_progress" => Some(Self::InProgress),
+            "completed" => Some(Self::Completed),
+            "failed" => Some(Self::Failed),
+            "excused" => Some(Self::Excused),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Assigned => "Ditugaskan",
+            Self::InProgress => "Sedang Berlangsung",
+            Self::Completed => "Selesai (Lulus)",
+            Self::Failed => "Tidak Lulus / Tidak Hadir",
+            Self::Excused => "Dibebaskan (Resmi)",
+        }
+    }
+}
+
 pub fn is_weekend(date: NaiveDate) -> bool {
     matches!(date.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun)
 }
