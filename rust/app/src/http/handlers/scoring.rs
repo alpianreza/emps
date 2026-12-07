@@ -133,6 +133,7 @@ struct PeriodRow {
     start_date: String,
     end_date: String,
     status: String,
+    results_count: i64,
 }
 
 #[derive(Serialize)]
@@ -165,6 +166,7 @@ struct AssessmentResultListRow {
     latest_snapshot_version: Option<i32>,
     latest_snapshot_hash: Option<String>,
     missing_sources: Value,
+    source_weights: Value,
 }
 
 #[derive(Serialize)]
@@ -185,11 +187,13 @@ struct SnapshotDetailRow {
 
 async fn load_periods() -> laravel::Result<Vec<PeriodRow>> {
     let rows = db::query!(
-        "SELECT id, code, name, period_type,
-                TO_CHAR(start_date, 'YYYY-MM-DD') AS s_str,
-                TO_CHAR(end_date, 'YYYY-MM-DD') AS e_str, status
-         FROM assessment_periods
-         ORDER BY end_date DESC, id DESC"
+        "SELECT p.id, p.code, p.name, p.period_type,
+                TO_CHAR(p.start_date, 'YYYY-MM-DD') AS s_str,
+                TO_CHAR(p.end_date, 'YYYY-MM-DD') AS e_str,
+                p.status,
+                (SELECT COUNT(*) FROM assessment_results r WHERE r.assessment_period_id = p.id) AS res_cnt
+         FROM assessment_periods p
+         ORDER BY p.end_date DESC, p.id DESC"
     )
     .select()
     .await?;
@@ -203,6 +207,7 @@ async fn load_periods() -> laravel::Result<Vec<PeriodRow>> {
             start_date: r.try_get("s_str")?,
             end_date: r.try_get("e_str")?,
             status: r.try_get("status")?,
+            results_count: r.try_get("res_cnt")?,
         });
     }
     Ok(out)
@@ -266,6 +271,7 @@ pub async fn scoring_index(
                     CAST(r.final_score AS text) AS s_final,
                     r.completeness_status,
                     COALESCE(CAST(r.missing_sources AS text), '[]') AS missing_json,
+                    COALESCE(CAST(r.applied_weights_json AS text), '{{}}') AS weights_json,
                     (SELECT sn.version_number FROM assessment_snapshots sn
                      WHERE sn.assessment_result_id = r.id ORDER BY sn.version_number DESC LIMIT 1) AS snap_ver,
                     (SELECT sn.snapshot_hash FROM assessment_snapshots sn
@@ -322,6 +328,18 @@ pub async fn scoring_index(
             let cat = ScoreCategory::from_score(final_2dp.as_deref());
             let missing_v: Value =
                 serde_json::from_str(&r.try_get::<String>("missing_json")?).unwrap_or_else(|_| json!([]));
+            let weights_raw: Value =
+                serde_json::from_str(&r.try_get::<String>("weights_json")?).unwrap_or_else(|_| json!({}));
+            let mut source_weights_map = serde_json::Map::new();
+            for k in ["hrd", "production", "qc", "ie", "hse", "five_s"] {
+                if let Some(wp) = weights_raw
+                    .get(k)
+                    .and_then(|o| o.get("weight_pct"))
+                    .and_then(|v| v.as_str())
+                {
+                    source_weights_map.insert(k.to_string(), Value::String(wp.to_string()));
+                }
+            }
 
             filtered_rows.push(AssessmentResultListRow {
                 id: r.try_get("id")?,
@@ -344,6 +362,7 @@ pub async fn scoring_index(
                 latest_snapshot_version: r.try_get("snap_ver")?,
                 latest_snapshot_hash: r.try_get("snap_hash")?,
                 missing_sources: missing_v,
+                source_weights: Value::Object(source_weights_map),
             });
         }
     }
@@ -465,6 +484,13 @@ pub async fn calculation_progress(
     Params(key): Params<String>,
 ) -> laravel::Result<Json<Option<ScoringProgressSnapshot>>> {
     user.require_permission("scoring.view").await?;
+    Ok(Json(get_scoring_progress(&key)))
+}
+
+pub async fn job_progress(
+    Authenticated(_user): Authenticated<User>,
+    Params(key): Params<String>,
+) -> laravel::Result<Json<Option<ScoringProgressSnapshot>>> {
     Ok(Json(get_scoring_progress(&key)))
 }
 

@@ -844,6 +844,7 @@ pub async fn evaluate(
          INNER JOIN skill_categories sc ON sc.id = sa.skill_category_id
          WHERE sa.employee_id = {employee_id}
            AND sa.verification_status = 'verified'
+           AND sc.is_active = true
            AND sa.assessment_date <= CAST({end_str} AS date)
          ORDER BY sa.assessment_date ASC, sa.id ASC"
     )
@@ -947,7 +948,9 @@ pub async fn evaluate(
         IndicatorRawInput {
             code: "IE-SKL",
             raw_e6: skill_matrix_raw_e6,
-            detail: format!("Rata-rata {total_skills} kompetensi terverifikasi berkala (skala baku A=100, B=75, C=50, D=25)"),
+            detail: format!(
+                "Rata-rata {total_skills} kompetensi terverifikasi berkala (skala baku A=100, B=75, C=50, D=25)"
+            ),
         },
         IndicatorRawInput {
             code: "IE-MCH",
@@ -1137,11 +1140,7 @@ pub async fn delete_employee_skill(
     Ok(())
 }
 
-pub async fn delete_skill_category(
-    cat_id: i64,
-    actor_id: i64,
-    request: Option<&Request>,
-) -> laravel::Result<bool> {
+pub async fn delete_skill_category(cat_id: i64, actor_id: i64, request: Option<&Request>) -> laravel::Result<bool> {
     let row = db::query!("SELECT code, name, skill_type FROM skill_categories WHERE id = {cat_id} LIMIT 1")
         .select_one()
         .await?
@@ -1646,12 +1645,8 @@ fn extract_entries_from_grid(rows: &[Vec<String>], fallback_date: NaiveDate) -> 
         let found_nik = row.iter().position(|c| c.trim().eq_ignore_ascii_case("NIK"));
         if let Some(nc) = found_nik {
             nik_col = Some(nc);
-            notes_col = row
-                .iter()
-                .position(|c| c.to_ascii_lowercase().contains("keterangan"));
-            link_col = row
-                .iter()
-                .position(|c| c.to_ascii_lowercase().contains("link"));
+            notes_col = row.iter().position(|c| c.to_ascii_lowercase().contains("keterangan"));
+            link_col = row.iter().position(|c| c.to_ascii_lowercase().contains("link"));
 
             let end_col = row
                 .iter()
@@ -1674,7 +1669,11 @@ fn extract_entries_from_grid(rows: &[Vec<String>], fallback_date: NaiveDate) -> 
                 let start_c = jenis_col.unwrap_or(nc + 3);
                 let upper_bound = end_col.min(next_row.len());
                 for (c, cell) in next_row.iter().enumerate().take(upper_bound).skip(start_c) {
-                    let u = cell.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
+                    let u = cell
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_ascii_uppercase();
                     if is_stop_machine_header(&u) {
                         if !parsed_machines.is_empty() {
                             break;
@@ -1691,7 +1690,11 @@ fn extract_entries_from_grid(rows: &[Vec<String>], fallback_date: NaiveDate) -> 
             if parsed_machines.is_empty() {
                 let start_c = nc + 1;
                 for (c, cell) in row.iter().enumerate().take(end_col).skip(start_c) {
-                    let u = cell.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
+                    let u = cell
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_ascii_uppercase();
                     if is_stop_machine_header(&u) {
                         continue;
                     }
@@ -1763,6 +1766,37 @@ pub async fn import_skill_matrix_bytes(
     actor_id: i64,
     request: Option<&Request>,
 ) -> laravel::Result<SkillMatrixImportReport> {
+    import_skill_matrix_bytes_with_progress(
+        bytes,
+        filename,
+        default_department_id,
+        fallback_date,
+        actor_id,
+        request,
+        None,
+    )
+    .await
+}
+
+pub async fn import_skill_matrix_bytes_with_progress(
+    bytes: &[u8],
+    filename: &str,
+    default_department_id: Option<i64>,
+    fallback_date: NaiveDate,
+    actor_id: i64,
+    request: Option<&Request>,
+    progress_key: Option<&str>,
+) -> laravel::Result<SkillMatrixImportReport> {
+    crate::scoring::engine::report_job_progress(
+        progress_key,
+        25,
+        0,
+        0,
+        Some(filename.to_string()),
+        "running",
+        "Membaca seluruh sheet Excel/CSV Skill Matrix...",
+    );
+
     let lower = filename.to_ascii_lowercase();
     let mut grids: Vec<Vec<Vec<String>>> = Vec::new();
 
@@ -1912,10 +1946,23 @@ pub async fn import_skill_matrix_bytes(
     }
 
     let total_writes = writes.len();
+    crate::scoring::engine::report_job_progress(
+        progress_key,
+        45,
+        0,
+        total_writes,
+        Some(filename.to_string()),
+        "running",
+        format!(
+            "Menyimpan {total_writes} entri skill ({} karyawan cocok)...",
+            matched_emp_ids.len()
+        ),
+    );
     if !writes.is_empty() {
+        let progress_key_owned = progress_key.map(str::to_string);
         db::transaction(async move |tx| {
             let ver_note = Some("Impor otomatis Skill Matrix IE.".to_string());
-            for w in writes {
+            for (idx, w) in writes.into_iter().enumerate() {
                 let eid = w.employee_id;
                 let cid = w.category_id;
                 let d_str = w.date.format("%Y-%m-%d").to_string();
@@ -1954,6 +2001,20 @@ pub async fn import_skill_matrix_bytes(
                     },
                 )
                 .await?;
+
+                let done = idx + 1;
+                if done % 25 == 0 || done == total_writes {
+                    let pct = (45 + (done * 50) / total_writes.max(1)).min(95) as u8;
+                    crate::scoring::engine::report_job_progress(
+                        progress_key_owned.as_deref(),
+                        pct,
+                        done,
+                        total_writes,
+                        None,
+                        "running",
+                        format!("Menyimpan {done} / {total_writes} entri skill..."),
+                    );
+                }
             }
             Ok(())
         })
@@ -1983,6 +2044,19 @@ pub async fn import_skill_matrix_bytes(
         request,
     )
     .await?;
+
+    crate::scoring::engine::report_job_progress(
+        progress_key,
+        100,
+        total_writes,
+        total_writes,
+        None,
+        "done",
+        format!(
+            "Selesai: {} karyawan cocok, {} entri skill disimpan.",
+            report.employees_matched, report.skills_saved
+        ),
+    );
 
     Ok(report)
 }

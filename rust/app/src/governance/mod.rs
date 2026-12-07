@@ -455,6 +455,165 @@ pub async fn create_period(
     Ok(pid)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub async fn update_period(
+    period_id: i64,
+    name: &str,
+    period_type: &str,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+    actor_id: Option<i64>,
+    request: Option<&Request>,
+) -> laravel::Result<()> {
+    if end_date < start_date {
+        invalid!(end_date => "Tanggal selesai periode tidak boleh lebih awal dari tanggal mulai.");
+    }
+    let clean_type = match period_type.trim() {
+        t @ ("monthly" | "quarterly" | "annual") => t,
+        _ => invalid!(period_type => "Tipe periode harus monthly, quarterly, atau annual."),
+    };
+    let clean_name = name.trim().to_string();
+    if clean_name.is_empty() {
+        invalid!(name => "Nama periode wajib diisi.");
+    }
+
+    let row = db::query!(
+        "SELECT code, name, period_type, status,
+                TO_CHAR(start_date, 'YYYY-MM-DD') AS s_date,
+                TO_CHAR(end_date, 'YYYY-MM-DD') AS e_date
+         FROM assessment_periods WHERE id = {period_id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let status: String = row.try_get("status")?;
+    if status == "locked" {
+        invalid!(period => "Periode berstatus terkunci tidak dapat diubah sebelum dibuka kembali secara resmi.");
+    }
+
+    let old_v = json!({
+        "code": row.try_get::<String>("code")?,
+        "name": row.try_get::<String>("name")?,
+        "period_type": row.try_get::<String>("period_type")?,
+        "start_date": row.try_get::<String>("s_date")?,
+        "end_date": row.try_get::<String>("e_date")?,
+    });
+
+    let start_str = start_date.format("%Y-%m-%d").to_string();
+    let end_str = end_date.format("%Y-%m-%d").to_string();
+
+    db::query!(
+        "UPDATE assessment_periods
+         SET name = {clean_name},
+             period_type = {clean_type},
+             start_date = CAST({start_str} AS date),
+             end_date = CAST({end_str} AS date),
+             updated_at = NOW()
+         WHERE id = {period_id}"
+    )
+    .update()
+    .await?;
+
+    let new_v = json!({
+        "name": clean_name,
+        "period_type": clean_type,
+        "start_date": start_str,
+        "end_date": end_str,
+    });
+    audit::record(
+        actor_id,
+        "scoring_period_updated",
+        AUDITABLE_PERIOD,
+        Some(period_id),
+        Some(&old_v),
+        Some(&new_v),
+        Some("Pembaruan metadata periode penilaian EPMS"),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(())
+}
+
+pub async fn delete_period(period_id: i64, actor_id: Option<i64>, request: Option<&Request>) -> laravel::Result<()> {
+    let row = db::query!(
+        "SELECT code, name, status,
+                TO_CHAR(start_date, 'YYYY-MM-DD') AS s_date,
+                TO_CHAR(end_date, 'YYYY-MM-DD') AS e_date
+         FROM assessment_periods WHERE id = {period_id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let status: String = row.try_get("status")?;
+    if status == "locked" {
+        invalid!(period => "Periode terkunci tidak dapat dihapus.");
+    }
+
+    let snap_cnt: i64 =
+        db::query!("SELECT COUNT(*) FROM assessment_snapshots WHERE assessment_period_id = {period_id}")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+    let res_cnt: i64 = db::query!("SELECT COUNT(*) FROM assessment_results WHERE assessment_period_id = {period_id}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    if snap_cnt > 0 || res_cnt > 0 {
+        invalid!(
+            period => "Periode ini sudah memiliki hasil/snapshot penilaian immutable sehingga tidak dapat dihapus. Gunakan fitur Ubah untuk memperbaiki nama/tanggal, atau Jalankan Mesin Skor untuk menghitung ulang."
+        );
+    }
+
+    let rec_cnt: i64 =
+        db::query!("SELECT COUNT(*) FROM kartap_recommendations WHERE assessment_period_id = {period_id}")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+    let cor_cnt: i64 = db::query!("SELECT COUNT(*) FROM correction_requests WHERE assessment_period_id = {period_id}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    if rec_cnt > 0 || cor_cnt > 0 {
+        invalid!(
+            period => "Periode ini sudah terhubung dengan rekomendasi PKWTT atau koreksi data sehingga tidak dapat dihapus."
+        );
+    }
+
+    let old_v = json!({
+        "code": row.try_get::<String>("code")?,
+        "name": row.try_get::<String>("name")?,
+        "status": status,
+        "start_date": row.try_get::<String>("s_date")?,
+        "end_date": row.try_get::<String>("e_date")?,
+    });
+
+    db::query!("DELETE FROM anomaly_alerts WHERE assessment_period_id = {period_id}")
+        .delete()
+        .await?;
+    db::query!("DELETE FROM assessment_periods WHERE id = {period_id}")
+        .delete()
+        .await?;
+
+    audit::record(
+        actor_id,
+        "scoring_period_deleted",
+        AUDITABLE_PERIOD,
+        Some(period_id),
+        Some(&old_v),
+        None,
+        Some("Penghapusan periode penilaian kosong"),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(())
+}
+
 pub async fn lock_period(
     period_id: i64,
     reason: &str,

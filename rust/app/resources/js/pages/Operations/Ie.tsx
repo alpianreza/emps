@@ -2,6 +2,7 @@ import { Head, router, usePage } from '@inertiajs/react';
 import { Grid3X3, List, PencilLine, Search, Trash2, Upload } from 'lucide-react';
 import { FormEvent, useMemo, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
+import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import ConfirmDeleteModal, { type DeleteTarget } from '../../components/ConfirmDeleteModal';
 import DateInputDdMmYyyy from '../../components/DateInputDdMmYyyy';
 import EmployeePicker from '../../components/EmployeePicker';
@@ -12,6 +13,7 @@ import OpScoreBoard, {
     statusBadgeClass,
 } from '../../components/OpScoreBoard';
 import { formatDateId } from '../../lib/dateFormat';
+import { useImportProgress } from '../../lib/useImportProgress';
 
 function skillGradeLabel(level: number): string {
     switch (level) {
@@ -183,6 +185,8 @@ export default function IePage({
     const [matrixView, setMatrixView] = useState<'grid' | 'list'>('grid');
     const [matrixSearch, setMatrixSearch] = useState('');
     const [matrixLineFilter, setMatrixLineFilter] = useState('');
+    const [matrixListPage, setMatrixListPage] = useState(1);
+    const importProg = useImportProgress();
 
     // Modal 1: Multi-Skill Batch Assessment (Grade A–D, optional photo & notes)
     const [asmModal, setAsmModal] = useState(false);
@@ -428,19 +432,28 @@ export default function IePage({
         e.preventDefault();
         if (!importFile || importing) return;
         setImporting(true);
+        const progressKey = importProg.start(
+            'Mengimpor Skill Matrix IE',
+            `Mengunggah ${importFile.name}...`,
+        );
         const fd = new FormData();
         fd.append('matrix_file', importFile);
         if (importDeptId) fd.append('department_id', importDeptId);
         if (importDate) fd.append('assessment_date', importDate);
+        fd.append('progress_key', progressKey);
 
         router.post('/ie/matrix/import', fd, {
             forceFormData: true,
             preserveScroll: true,
+            onProgress: importProg.onUploadProgress,
             onSuccess: () => {
                 setImportModal(false);
                 setImportFile(null);
             },
-            onFinish: () => setImporting(false),
+            onFinish: () => {
+                setImporting(false);
+                importProg.finish();
+            },
         });
     }
 
@@ -631,17 +644,25 @@ export default function IePage({
                                     <input
                                         type="text"
                                         value={matrixSearch}
-                                        onChange={(e) => setMatrixSearch(e.target.value)}
+                                        onChange={(e) => {
+                                            setMatrixSearch(e.target.value);
+                                            setMatrixListPage(1);
+                                        }}
                                         placeholder="Cari NIK, nama, atau mesin..."
                                         className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs focus:border-[#1E4D8C] focus:outline-none"
                                     />
                                 </div>
                                 <select
                                     value={matrixLineFilter}
-                                    onChange={(e) => setMatrixLineFilter(e.target.value)}
+                                    onChange={(e) => {
+                                        setMatrixLineFilter(e.target.value);
+                                        setMatrixListPage(1);
+                                    }}
                                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                                 >
-                                    <option value="">Semua Line / Departemen</option>
+                                    <option value="">
+                                        Semua Line / Departemen ({matrixLineOptions.length})
+                                    </option>
                                     {matrixLineOptions.map((l) => (
                                         <option key={l.id} value={l.id}>
                                             {l.name}
@@ -649,8 +670,8 @@ export default function IePage({
                                     ))}
                                 </select>
                                 <span className="text-[11px] text-slate-500">
-                                    {pivotData.rows.length} karyawan · {filteredMatrix.length} entri
-                                    skill
+                                    {matrixLineOptions.length} line · {pivotData.rows.length}{' '}
+                                    karyawan · {filteredMatrix.length} entri skill
                                 </span>
                             </div>
                             <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
@@ -833,7 +854,12 @@ export default function IePage({
                                                 </td>
                                             </tr>
                                         ) : (
-                                            filteredMatrix.map((m) => (
+                                            filteredMatrix
+                                                .slice(
+                                                    (matrixListPage - 1) * 100,
+                                                    matrixListPage * 100,
+                                                )
+                                                .map((m) => (
                                                 <tr key={m.id}>
                                                     <td className="px-4 py-2.5">
                                                         {m.employee_name} ({m.employee_code})
@@ -890,6 +916,49 @@ export default function IePage({
                                         )}
                                     </tbody>
                                 </table>
+                                {filteredMatrix.length > 100 && (
+                                    <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50/60 px-4 py-2.5 text-xs text-slate-600">
+                                        <span>
+                                            Menampilkan {(matrixListPage - 1) * 100 + 1}–
+                                            {Math.min(matrixListPage * 100, filteredMatrix.length)}{' '}
+                                            dari {filteredMatrix.length} entri skill
+                                        </span>
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                disabled={matrixListPage <= 1}
+                                                onClick={() =>
+                                                    setMatrixListPage((p) => Math.max(1, p - 1))
+                                                }
+                                                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                                            >
+                                                Sebelumnya
+                                            </button>
+                                            <span className="font-mono text-[11px] px-1">
+                                                Hal {matrixListPage} /{' '}
+                                                {Math.ceil(filteredMatrix.length / 100)}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                disabled={
+                                                    matrixListPage >=
+                                                    Math.ceil(filteredMatrix.length / 100)
+                                                }
+                                                onClick={() =>
+                                                    setMatrixListPage((p) =>
+                                                        Math.min(
+                                                            Math.ceil(filteredMatrix.length / 100),
+                                                            p + 1,
+                                                        ),
+                                                    )
+                                                }
+                                                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                                            >
+                                                Berikutnya
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
                             </div>
                         )}
                     </div>
@@ -1804,6 +1873,16 @@ export default function IePage({
             </Modal>
 
             <ConfirmDeleteModal target={deleteTarget} onClose={() => setDeleteTarget(null)} />
+
+            <CircularProgressOverlay
+                open={importProg.state.open}
+                percent={importProg.state.percent}
+                title={importProg.state.title}
+                subtitle={importProg.state.subtitle}
+                processed={importProg.state.processed}
+                total={importProg.state.total}
+                currentItem={importProg.state.currentItem}
+            />
         </div>
     );
 }

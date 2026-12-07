@@ -3,6 +3,7 @@ import {
     Award,
     Building2,
     Calculator,
+    CalendarRange,
     ChevronRight,
     ClipboardCheck,
     Factory,
@@ -67,6 +68,7 @@ export type ActiveNavId =
     | 'hse'
     | 'five_s'
     | 'scoring'
+    | 'periods'
     | 'historical'
     | 'permanent'
     | 'ranking'
@@ -297,6 +299,16 @@ export default function AppHeader({ active }: AppHeaderProps) {
                     label: 'Mesin Skor Otomatis',
                     icon: Calculator,
                     show: hasPerm('scoring.view'),
+                },
+                {
+                    id: 'periods',
+                    href: '/settings?tab=periods',
+                    label: 'Periode Penilaian',
+                    icon: CalendarRange,
+                    show:
+                        hasPerm('periods.manage') ||
+                        hasPerm('periods.lock') ||
+                        hasPerm('periods.unlock'),
                 },
                 {
                     id: 'historical',

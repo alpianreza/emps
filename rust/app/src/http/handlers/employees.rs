@@ -142,6 +142,7 @@ pub struct MasterlistUploadInput {
     masterlist_file: UploadedFile,
     #[serde(default)]
     include_exited: bool,
+    progress_key: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -664,10 +665,32 @@ pub async fn import_masterlist(
 
     let bytes = form.masterlist_file.bytes().await?;
     let filename = form.masterlist_file.client_name();
+    let pkey = form.progress_key.as_deref();
+
+    crate::scoring::engine::report_job_progress(
+        pkey,
+        30,
+        0,
+        0,
+        Some(filename.to_string()),
+        "running",
+        "Membaca & menyinkronkan sheet Masterlist Excel ke database...",
+    );
 
     let report =
         masterlist_import::import_from_bytes(&bytes, filename, form.include_exited, Some(user.id), Some(&request))
             .await?;
+
+    let total_imp = report.created + report.updated;
+    crate::scoring::engine::report_job_progress(
+        pkey,
+        100,
+        total_imp,
+        total_imp,
+        None,
+        "done",
+        format!("Selesai: {} baru, {} diperbarui.", report.created, report.updated),
+    );
 
     let toast = format!(
         "Impor Masterlist selesai: {} baru, {} diperbarui ({} aktif, {} keluar).",

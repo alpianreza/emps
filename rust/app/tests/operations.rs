@@ -1978,9 +1978,7 @@ async fn php_fractional_parity_across_all_5_modules(_app: Application) -> larave
 }
 
 #[laravel::test]
-async fn line_manpower_hrd_attendance_sync_and_style_edit(
-    _app: Application,
-) -> laravel::Result<()> {
+async fn line_manpower_hrd_attendance_sync_and_style_edit(_app: Application) -> laravel::Result<()> {
     let actor = User::factory().create().await?;
     seed_core_org().await?;
     // Three active operators on Line 1 (department_id = 1)
@@ -2104,19 +2102,16 @@ async fn line_manpower_hrd_attendance_sync_and_style_edit(
     )
     .await?;
 
-    let qc_style: Option<String> =
-        db::query!("SELECT style_code FROM line_qc_inspections WHERE id = {qc_id}")
-            .scalar()
-            .await?;
+    let qc_style: Option<String> = db::query!("SELECT style_code FROM line_qc_inspections WHERE id = {qc_id}")
+        .scalar()
+        .await?;
     assert_eq!(qc_style.as_deref(), Some("STY-REV-02"));
 
     Ok(())
 }
 
 #[laravel::test]
-async fn qc_inline_per_employee_daily_output_sync_and_saved_styles(
-    app: Application,
-) -> laravel::Result<()> {
+async fn qc_inline_per_employee_daily_output_sync_and_saved_styles(app: Application) -> laravel::Result<()> {
     let actor = User::factory().create().await?;
     grant_permissions(&actor, &["qc.view", "qc.manage", "production.manage"]).await?;
     seed_core_org().await?;
@@ -2218,7 +2213,10 @@ async fn qc_inline_per_employee_daily_output_sync_and_saved_styles(
     assert_eq!(ctx_after.completed_count, 1);
     assert_eq!(ctx_after.pending_employees.len(), 1);
     assert_eq!(ctx_after.pending_employees[0].id, 302);
-    assert_eq!(ctx_after.pending_employees[0].attendance_status.as_deref(), Some("present"));
+    assert_eq!(
+        ctx_after.pending_employees[0].attendance_status.as_deref(),
+        Some("present")
+    );
 
     let styles_after_qc = app::operations::list_saved_styles().await?;
     assert!(styles_after_qc.iter().any(|s| s == "STY-AUTO-99"));
@@ -2303,12 +2301,14 @@ async fn prod_qc_zero_emp_lines_omitted_two_way_style_sync_ddmmyyyy_and_yearly_s
         .assert_redirect();
 
     // Production manpower endpoint picks up QC's style on 04/12/2026 with source="qc".
-    app.get(format!("/production/line-manpower?department_id={l04_id}&date=04/12/2026"))
-        .acting_as(&actor)
-        .await
-        .assert_ok()
-        .assert_json_path("line_style_code", "HQ272842")
-        .assert_json_path("line_style_source", "qc");
+    app.get(format!(
+        "/production/line-manpower?department_id={l04_id}&date=04/12/2026"
+    ))
+    .acting_as(&actor)
+    .await
+    .assert_ok()
+    .assert_json_path("line_style_code", "HQ272842")
+    .assert_json_path("line_style_source", "qc");
 
     // Production submits daily output on 04/12/2026 WITHOUT re-entering style -> auto-inherits HQ272842!
     app.post("/production/line-outputs")
@@ -2438,9 +2438,15 @@ async fn prod_qc_zero_emp_lines_omitted_two_way_style_sync_ddmmyyyy_and_yearly_s
     seed_employee(411, "YHS40411", "3204000000000411", "Ajat Sudrajat", l04_id, None).await?;
     seed_employee(412, "YHS40412", "3204000000000412", "Asep Herdi Maulana", l04_id, None).await?;
     seed_employee(413, "YHS40413", "3204000000000413", "Siti Rukmana", l04_id, None).await?;
-    db::query!("UPDATE employees SET position_id = 501 WHERE id = 411").update().await?;
-    db::query!("UPDATE employees SET position_id = 502 WHERE id = 412").update().await?;
-    db::query!("UPDATE employees SET position_id = 503 WHERE id = 413").update().await?;
+    db::query!("UPDATE employees SET position_id = 501 WHERE id = 411")
+        .update()
+        .await?;
+    db::query!("UPDATE employees SET position_id = 502 WHERE id = 412")
+        .update()
+        .await?;
+    db::query!("UPDATE employees SET position_id = 503 WHERE id = 413")
+        .update()
+        .await?;
 
     // Record another line (L05) on Dec 4 to prove L04 profile logs never mix with L05.
     app.post("/production/line-outputs")
@@ -2565,14 +2571,13 @@ async fn ie_skill_category_auto_code_kpi_departments_and_a_to_d_grading(app: App
         .await
         .assert_redirect();
 
-    let generated_codes: Vec<String> = db::query!(
-        "SELECT code FROM skill_categories WHERE name = 'Jahit Single Needle' ORDER BY id ASC"
-    )
-    .select()
-    .await?
-    .into_iter()
-    .map(|r| r.try_get::<String>("code").unwrap())
-    .collect();
+    let generated_codes: Vec<String> =
+        db::query!("SELECT code FROM skill_categories WHERE name = 'Jahit Single Needle' ORDER BY id ASC")
+            .select()
+            .await?
+            .into_iter()
+            .map(|r| r.try_get::<String>("code").unwrap())
+            .collect();
     assert_eq!(generated_codes.len(), 2);
     assert!(generated_codes[0].starts_with("SKL-MCH-"));
     assert_ne!(generated_codes[0], generated_codes[1]);
@@ -2773,6 +2778,78 @@ Skill Matrix Opperator Sewing 2026,,,,,,,,,,,,,,,,,,,,,,,,,\n\
         .await?
         .unwrap_or(0);
     assert_eq!(lq_left, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn ie_skill_matrix_excludes_inactive_categories_and_reports_import_progress(
+    app: Application,
+) -> laravel::Result<()> {
+    let actor = User::factory().create().await?;
+    grant_permissions(&actor, &["ie.view", "ie.manage", "ie.verify"]).await?;
+    seed_core_org().await?;
+    seed_employee(611, "YHS40611", "3204000000000611", "Dewi Matrix", 1, Some(1)).await?;
+
+    let csv = concat!(
+        "NO,NIK,NAMA,TANGGAL,Jarum 1,Obras Lama\n",
+        "1,YHS40611,Dewi Matrix,04-12-2026,A,D\n",
+    );
+    let progress_key = "test-ie-import-prog-01";
+    let rep = ie::import_skill_matrix_bytes_with_progress(
+        csv.as_bytes(),
+        "Test_Matrix.csv",
+        Some(1),
+        NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+        actor.id,
+        None,
+        Some(progress_key),
+    )
+    .await?;
+    assert_eq!(rep.employees_matched, 1);
+    assert_eq!(rep.skills_saved, 2);
+
+    // Job progress endpoint reports 100% done for the import key
+    let prog: serde_json::Value = app
+        .get(format!("/jobs/progress/{progress_key}"))
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(prog["percent"], 100);
+    assert_eq!(prog["status"], "done");
+    assert_eq!(prog["total"], 2);
+    assert_eq!(prog["processed"], 2);
+
+    // Soft-delete "Obras Lama" (sets is_active = false while employee_skills row remains)
+    let obras_id: i64 = db::query!("SELECT id FROM skill_categories WHERE name = 'Obras Lama' LIMIT 1")
+        .scalar()
+        .await?
+        .expect("Obras Lama category");
+    app.post(format!("/ie/skill-categories/{obras_id}/delete"))
+        .acting_as(&actor)
+        .await
+        .assert_redirect();
+
+    // GET /ie?tab=matrix must exclude inactive "Obras Lama" from matrix prop!
+    app.get("/ie?tab=matrix")
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Operations/Ie")
+        .equals("matrix.0.category_name", "Jarum 1")
+        .missing("matrix.1");
+
+    // ie::evaluate() must also exclude inactive "Obras Lama" (Grade D = 25%) so score is pure Grade A = 100.00!
+    let ev = ie::evaluate(
+        611,
+        NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+    )
+    .await?;
+    assert!(ev.is_complete);
+    assert_eq!(ev.total_score.as_deref(), Some("100.00"));
 
     Ok(())
 }

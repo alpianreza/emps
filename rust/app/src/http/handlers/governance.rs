@@ -77,6 +77,19 @@ pub struct CreatePeriodInput {
 
 #[laravel::input]
 #[validate(authenticated)]
+pub struct UpdatePeriodInput {
+    #[validate(required, max_length(140))]
+    name: String,
+    #[validate(required)]
+    period_type: String,
+    #[validate(required)]
+    start_date: String,
+    #[validate(required)]
+    end_date: String,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
 pub struct PeriodReasonInput {
     #[validate(required, min_length(5), max_length(500))]
     reason: String,
@@ -442,6 +455,47 @@ pub async fn create_period(Authenticated(user): Authenticated<User>, request: Re
     .await?;
 
     inertia::flash("toast", "Periode penilaian baru berhasil dibuat.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn update_period(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("periods.manage").await?;
+    let form: UpdatePeriodInput = request.validate().await?;
+
+    let Ok(start_date) = NaiveDate::parse_from_str(form.start_date.trim(), "%Y-%m-%d") else {
+        invalid!(start_date => "Format tanggal mulai harus YYYY-MM-DD.");
+    };
+    let Ok(end_date) = NaiveDate::parse_from_str(form.end_date.trim(), "%Y-%m-%d") else {
+        invalid!(end_date => "Format tanggal selesai harus YYYY-MM-DD.");
+    };
+
+    governance::update_period(
+        id,
+        &form.name,
+        &form.period_type,
+        start_date,
+        end_date,
+        Some(user.id),
+        Some(&request),
+    )
+    .await?;
+
+    inertia::flash("toast", "Data periode penilaian berhasil diperbarui.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_period(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("periods.manage").await?;
+    governance::delete_period(id, Some(user.id), Some(&request)).await?;
+    inertia::flash("toast", "Periode penilaian kosong berhasil dihapus.")?;
     Ok(Redirect::back())
 }
 

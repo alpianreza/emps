@@ -1,8 +1,10 @@
-import { Head, router, usePage } from '@inertiajs/react';
-import { Search, X } from 'lucide-react';
+import { Head, Link, router, usePage } from '@inertiajs/react';
+import { CalendarRange, Pencil, Search, Trash2, X } from 'lucide-react';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
 import CircularProgressOverlay from '../../components/CircularProgressOverlay';
+import Modal from '../../components/Modal';
+import { formatDateId } from '../../lib/dateFormat';
 import { useLiveSearch } from '../../lib/useLiveSearch';
 
 interface PeriodRow {
@@ -13,6 +15,7 @@ interface PeriodRow {
     start_date: string;
     end_date: string;
     status: string;
+    results_count?: number;
 }
 
 interface DeptOption {
@@ -49,6 +52,7 @@ interface ResultRow {
     latest_snapshot_version: number | null;
     latest_snapshot_hash: string | null;
     missing_sources: MissingSourceItem[];
+    source_weights?: Record<string, string>;
 }
 
 interface SnapshotDetailRow {
@@ -68,6 +72,7 @@ interface SnapshotDetailRow {
             source_score?: string | null;
             weighted_contribution?: string | null;
             is_complete?: boolean;
+            not_evaluated?: boolean;
         }
     >;
     formula_versions_json: Record<string, unknown>;
@@ -140,6 +145,14 @@ export default function Engine(props: PageProps) {
     );
     const [showCalcForm, setShowCalcForm] = useState(false);
     const [showNewPeriod, setShowNewPeriod] = useState(false);
+    const [showPeriodsModal, setShowPeriodsModal] = useState(false);
+    const [editingPeriod, setEditingPeriod] = useState<PeriodRow | null>(null);
+    const [editPerForm, setEditPerForm] = useState({
+        name: '',
+        period_type: 'monthly',
+        start_date: '',
+        end_date: '',
+    });
     const [lockMode, setLockMode] = useState<'lock' | 'unlock' | null>(null);
     const [lockReason, setLockReason] = useState('');
     const [submittingPeriod, setSubmittingPeriod] = useState(false);
@@ -438,6 +451,15 @@ export default function Engine(props: PageProps) {
                                 ))}
                             </select>
 
+                            <button
+                                type="button"
+                                onClick={() => setShowPeriodsModal(true)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                                <CalendarRange className="h-3.5 w-3.5 text-[#1E4D8C]" aria-hidden="true" />
+                                Kelola Periode ({props.periods.length})
+                            </button>
+
                             {props.canManagePeriods && (
                                 <button
                                     type="button"
@@ -516,8 +538,15 @@ export default function Engine(props: PageProps) {
                     {showNewPeriod && (
                         <form
                             onSubmit={submitCreatePeriod}
-                            className="bg-white rounded-xl border border-slate-200 p-4 grid grid-cols-1 md:grid-cols-6 gap-3 items-end"
+                            className="bg-white rounded-xl border border-slate-200 p-4 space-y-3"
                         >
+                            <p className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] text-sky-900">
+                                <strong>Tips Hitung Ulang:</strong> Untuk menghitung ulang periode yang sudah ada
+                                (mis. <code className="font-mono">PER-2026-11</code>), Anda{' '}
+                                <strong>tidak perlu</strong> membuat kode periode baru — cukup pilih periodenya
+                                di dropdown lalu klik <strong>Jalankan Mesin Skor</strong>.
+                            </p>
+                            <div className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
                             <div>
                                 <label className="block text-[11px] font-medium text-slate-600 mb-1">Kode Periode</label>
                                 <input
@@ -576,6 +605,7 @@ export default function Engine(props: PageProps) {
                                         {submittingPeriod ? 'Menyimpan...' : 'Simpan'}
                                     </button>
                                 </div>
+                            </div>
                             </div>
                         </form>
                     )}
@@ -792,18 +822,37 @@ export default function Engine(props: PageProps) {
                             </div>
 
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                                {orderedWeightEntries.map(([key, info]) => (
-                                    <div key={key} className="rounded-lg border border-slate-200 p-3 text-xs">
-                                        <div className="flex items-center justify-between font-semibold text-slate-900">
-                                            <span>{info.label ?? key}</span>
-                                            <span className="font-mono">{info.weight_pct ?? '0'}%</span>
+                                {orderedWeightEntries.map(([key, info]) => {
+                                    const isZeroWeight =
+                                        info.not_evaluated || Number.parseFloat(info.weight_pct ?? '0') === 0;
+                                    return (
+                                        <div
+                                            key={key}
+                                            className={`rounded-lg border p-3 text-xs ${
+                                                isZeroWeight
+                                                    ? 'border-slate-200 bg-slate-50/70 text-slate-400'
+                                                    : 'border-slate-200 bg-white'
+                                            }`}
+                                        >
+                                            <div className="flex items-center justify-between font-semibold text-slate-900">
+                                                <span className={isZeroWeight ? 'text-slate-500' : ''}>
+                                                    {info.label ?? key}
+                                                </span>
+                                                <span className="font-mono">{info.weight_pct ?? '0'}%</span>
+                                            </div>
+                                            {isZeroWeight ? (
+                                                <p className="mt-1 text-[11px] font-medium text-slate-400">
+                                                    Tidak Dinilai (Bobot 0% — tidak mempengaruhi skor akhir)
+                                                </p>
+                                            ) : (
+                                                <p className="mt-1 text-slate-600 font-mono">
+                                                    Skor: {info.source_score ?? 'PENDING'} · Kontribusi:{' '}
+                                                    {info.weighted_contribution ?? '—'}
+                                                </p>
+                                            )}
                                         </div>
-                                        <p className="mt-1 text-slate-600 font-mono">
-                                            Skor: {info.source_score ?? 'PENDING'} · Kontribusi:{' '}
-                                            {info.weighted_contribution ?? '—'}
-                                        </p>
-                                    </div>
-                                ))}
+                                    );
+                                })}
                             </div>
                         </div>
                     )}
@@ -833,7 +882,25 @@ export default function Engine(props: PageProps) {
                                         </td>
                                     </tr>
                                 )}
-                                {props.rows.map((r) => (
+                                {props.rows.map((r) => {
+                                    const renderScoreCell = (
+                                        key: string,
+                                        scoreVal: string | null,
+                                    ) => {
+                                        const w = r.source_weights?.[key];
+                                        if (w !== undefined && Number.parseFloat(w) === 0) {
+                                            return (
+                                                <span
+                                                    title="Tidak dinilai (bobot 0%)"
+                                                    className="inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-400"
+                                                >
+                                                    0%
+                                                </span>
+                                            );
+                                        }
+                                        return scoreVal ?? '—';
+                                    };
+                                    return (
                                     <tr key={r.id} className="hover:bg-slate-50">
                                         <td className="px-3 py-2.5">
                                             <p className="font-semibold text-slate-900">{r.full_name}</p>
@@ -845,12 +912,24 @@ export default function Engine(props: PageProps) {
                                                 {r.position_name} · {r.profile_code}
                                             </p>
                                         </td>
-                                        <td className="px-2 py-2.5 text-right font-mono">{r.hrd_score ?? '—'}</td>
-                                        <td className="px-2 py-2.5 text-right font-mono">{r.production_score ?? '—'}</td>
-                                        <td className="px-2 py-2.5 text-right font-mono">{r.qc_score ?? '—'}</td>
-                                        <td className="px-2 py-2.5 text-right font-mono">{r.ie_score ?? '—'}</td>
-                                        <td className="px-2 py-2.5 text-right font-mono">{r.hse_score ?? '—'}</td>
-                                        <td className="px-2 py-2.5 text-right font-mono">{r.five_s_score ?? '—'}</td>
+                                        <td className="px-2 py-2.5 text-right font-mono">
+                                            {renderScoreCell('hrd', r.hrd_score)}
+                                        </td>
+                                        <td className="px-2 py-2.5 text-right font-mono">
+                                            {renderScoreCell('production', r.production_score)}
+                                        </td>
+                                        <td className="px-2 py-2.5 text-right font-mono">
+                                            {renderScoreCell('qc', r.qc_score)}
+                                        </td>
+                                        <td className="px-2 py-2.5 text-right font-mono">
+                                            {renderScoreCell('ie', r.ie_score)}
+                                        </td>
+                                        <td className="px-2 py-2.5 text-right font-mono">
+                                            {renderScoreCell('hse', r.hse_score)}
+                                        </td>
+                                        <td className="px-2 py-2.5 text-right font-mono">
+                                            {renderScoreCell('five_s', r.five_s_score)}
+                                        </td>
                                         <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900">
                                             {r.final_score ?? 'PENDING'}
                                         </td>
@@ -899,7 +978,8 @@ export default function Engine(props: PageProps) {
                                             )}
                                         </td>
                                     </tr>
-                                ))}
+                                    );
+                                })}
                             </tbody>
                         </table>
                     </div>
@@ -931,6 +1011,243 @@ export default function Engine(props: PageProps) {
                     )}
                 </main>
             </div>
+
+            {/* Kumpulan & Manajemen Periode Modal */}
+            <Modal
+                open={showPeriodsModal}
+                onClose={() => {
+                    setShowPeriodsModal(false);
+                    setEditingPeriod(null);
+                }}
+                size="xl"
+                title={`Kumpulan Periode Penilaian (${props.periods.length})`}
+                subtitle="Kelola seluruh periode, ubah nama/tanggal periode terbuka, atau pilih periode untuk menghitung ulang skor."
+                footer={
+                    <div className="flex items-center justify-between w-full">
+                        <Link
+                            href="/settings?tab=periods"
+                            className="text-xs font-medium text-[#1E4D8C] hover:underline"
+                        >
+                            Buka Halaman Pengaturan Periode →
+                        </Link>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setShowPeriodsModal(false);
+                                setEditingPeriod(null);
+                            }}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                            Tutup
+                        </button>
+                    </div>
+                }
+            >
+                <div className="space-y-4">
+                    <div className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900">
+                        <strong>Cara Hitung Ulang Periode yang Sama:</strong> Klik <strong>Pilih</strong>{' '}
+                        pada periode yang diinginkan, lalu jalankan tombol{' '}
+                        <strong>Jalankan Mesin Skor</strong>. Sistem otomatis menghitung ulang dan menyimpan
+                        versi snapshot baru (<code className="font-mono">v2, v3, ...</code>) tanpa perlu
+                        membuat kode periode duplikat.
+                    </div>
+
+                    {editingPeriod && (
+                        <form
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                router.post(`/periods/${editingPeriod.id}/update`, editPerForm, {
+                                    preserveScroll: true,
+                                    onSuccess: () => setEditingPeriod(null),
+                                });
+                            }}
+                            className="rounded-lg border border-[#C7DCF5] bg-[#EEF4FC]/60 p-4 space-y-3 text-xs"
+                        >
+                            <p className="font-semibold text-[#1E4D8C]">
+                                Ubah Periode {editingPeriod.code}
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                                <div className="sm:col-span-2">
+                                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                                        Nama Periode *
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={editPerForm.name}
+                                        onChange={(e) =>
+                                            setEditPerForm((p) => ({ ...p, name: e.target.value }))
+                                        }
+                                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                                        Mulai *
+                                    </label>
+                                    <input
+                                        type="date"
+                                        required
+                                        value={editPerForm.start_date}
+                                        onChange={(e) =>
+                                            setEditPerForm((p) => ({
+                                                ...p,
+                                                start_date: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                                        Selesai *
+                                    </label>
+                                    <input
+                                        type="date"
+                                        required
+                                        value={editPerForm.end_date}
+                                        onChange={(e) =>
+                                            setEditPerForm((p) => ({
+                                                ...p,
+                                                end_date: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                                    />
+                                </div>
+                            </div>
+                            <div className="flex items-center justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setEditingPeriod(null)}
+                                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    className="rounded-lg bg-[#1E4D8C] px-3.5 py-1.5 font-semibold text-white hover:bg-[#173D70] cursor-pointer"
+                                >
+                                    Simpan Perubahan
+                                </button>
+                            </div>
+                        </form>
+                    )}
+
+                    <div className="overflow-x-auto rounded-lg border border-slate-200">
+                        <table className="w-full text-left text-xs">
+                            <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                <tr>
+                                    <th className="px-3 py-2">Kode &amp; Nama</th>
+                                    <th className="px-3 py-2">Rentang Tanggal</th>
+                                    <th className="px-3 py-2 text-center">Hasil</th>
+                                    <th className="px-3 py-2">Status</th>
+                                    <th className="px-3 py-2 text-right">Aksi</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                                {props.periods.map((p) => {
+                                    const isSelected = p.id === props.selectedPeriodId;
+                                    const resCount = p.results_count ?? 0;
+                                    return (
+                                        <tr
+                                            key={p.id}
+                                            className={isSelected ? 'bg-[#EEF4FC]/60' : 'hover:bg-slate-50'}
+                                        >
+                                            <td className="px-3 py-2.5">
+                                                <p className="font-mono font-bold text-[#1E4D8C]">
+                                                    {p.code}
+                                                    {isSelected && (
+                                                        <span className="ml-1.5 rounded bg-[#1E4D8C] px-1.5 py-0.5 font-sans text-[10px] font-medium text-white">
+                                                            Aktif
+                                                        </span>
+                                                    )}
+                                                </p>
+                                                <p className="font-medium text-slate-800">{p.name}</p>
+                                            </td>
+                                            <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                                {formatDateId(p.start_date)} s/d {formatDateId(p.end_date)}
+                                            </td>
+                                            <td className="px-3 py-2.5 text-center font-mono font-semibold tabular-nums text-slate-700">
+                                                {resCount}
+                                            </td>
+                                            <td className="px-3 py-2.5 whitespace-nowrap">
+                                                <span
+                                                    className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                                        p.status === 'locked'
+                                                            ? 'bg-red-50 text-red-700'
+                                                            : 'bg-emerald-50 text-emerald-700'
+                                                    }`}
+                                                >
+                                                    {p.status.toUpperCase()}
+                                                </span>
+                                            </td>
+                                            <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-1.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setShowPeriodsModal(false);
+                                                        reload({
+                                                            period_id: p.id,
+                                                            page: 1,
+                                                            detail: undefined,
+                                                        });
+                                                    }}
+                                                    className="rounded border border-[#1E4D8C]/30 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1E4D8C] hover:bg-[#EEF4FC] cursor-pointer"
+                                                >
+                                                    Pilih
+                                                </button>
+                                                {props.canManagePeriods && p.status !== 'locked' && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setEditingPeriod(p);
+                                                            setEditPerForm({
+                                                                name: p.name,
+                                                                period_type: p.period_type,
+                                                                start_date: p.start_date,
+                                                                end_date: p.end_date,
+                                                            });
+                                                        }}
+                                                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                                    >
+                                                        <Pencil className="h-3 w-3" />
+                                                        Ubah
+                                                    </button>
+                                                )}
+                                                {props.canManagePeriods &&
+                                                    p.status !== 'locked' &&
+                                                    resCount === 0 && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (
+                                                                    !window.confirm(
+                                                                        `Hapus periode kosong ${p.code} (${p.name})?`,
+                                                                    )
+                                                                )
+                                                                    return;
+                                                                router.post(
+                                                                    `/periods/${p.id}/delete`,
+                                                                    {},
+                                                                    { preserveScroll: true },
+                                                                );
+                                                            }}
+                                                            className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                                                        >
+                                                            <Trash2 className="h-3 w-3" />
+                                                            Hapus
+                                                        </button>
+                                                    )}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </Modal>
         </>
     );
 }

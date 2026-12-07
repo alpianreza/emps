@@ -30,6 +30,7 @@ pub fn routes(route: &mut Router) {
         // Wave 5: Composite Scoring Engine, Snapshots, Historical, PKWTT, Ranking & Exports
         route.get("/scoring", scoring::scoring_index);
         route.get("/scoring/progress/{key}", scoring::calculation_progress);
+        route.get("/jobs/progress/{key}", scoring::job_progress);
         route.post("/scoring/periods", scoring::create_period_action);
         route
             .post("/scoring/calculate", scoring::calculate_period_action)
@@ -184,6 +185,8 @@ pub fn routes(route: &mut Router) {
 
         route.get("/periods", governance::periods_index);
         route.post("/periods", governance::create_period);
+        route.post("/periods/{id}/update", governance::update_period);
+        route.post("/periods/{id}/delete", governance::delete_period);
         route.post("/periods/{id}/lock", governance::lock_period);
         route.post("/periods/{id}/unlock", governance::unlock_period);
 

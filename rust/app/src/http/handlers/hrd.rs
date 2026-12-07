@@ -39,6 +39,7 @@ pub struct HrdIndexQuery {
 pub struct FingerprintImportInput {
     #[validate(required, extensions("csv", "txt"), max_kilobytes(20480))]
     csv_file: UploadedFile,
+    progress_key: Option<String>,
 }
 
 #[laravel::input]
@@ -47,6 +48,7 @@ pub struct AbsenceExcelInput {
     #[validate(required, extensions("xlsx", "xls"), max_kilobytes(15360))]
     absence_excel_file: UploadedFile,
     filter_month: Option<String>,
+    progress_key: Option<String>,
 }
 
 #[laravel::input]
@@ -1103,6 +1105,7 @@ pub async fn import_fingerprint(
 
     let bytes = form.csv_file.bytes().await?;
     let filename = form.csv_file.client_name();
+    let pkey = form.progress_key.as_deref();
 
     if !fingerprint_import::is_raw_machine_csv(&bytes) {
         invalid!(
@@ -1110,7 +1113,30 @@ pub async fn import_fingerprint(
         );
     }
 
+    crate::scoring::engine::report_job_progress(
+        pkey,
+        30,
+        0,
+        0,
+        Some(filename.to_string()),
+        "running",
+        "Memproses log mesin fingerprint & jadwal kerja karyawan...",
+    );
+
     let report = fingerprint_import::import_from_bytes(&bytes, filename, Some(user.id), Some(&request)).await?;
+
+    crate::scoring::engine::report_job_progress(
+        pkey,
+        100,
+        report.imported,
+        report.imported,
+        None,
+        "done",
+        format!(
+            "Selesai: {} karyawan cocok, {} catatan absensi tersimpan.",
+            report.matched_employees, report.imported
+        ),
+    );
 
     let toast = format!(
         "Impor mesin fingerprint selesai: {} karyawan cocok, {} catatan absensi harian tersimpan.",
@@ -1132,8 +1158,32 @@ pub async fn preview_absence_excel(
     let bytes = form.absence_excel_file.bytes().await?;
     let filename = form.absence_excel_file.client_name();
     let filter_month = sanitize_filter_month(form.filter_month.as_deref());
+    let pkey = form.progress_key.as_deref();
+
+    crate::scoring::engine::report_job_progress(
+        pkey,
+        35,
+        0,
+        0,
+        Some(filename.to_string()),
+        "running",
+        "Memindai seluruh sheet tanggal & menganalisis pratinjau absensi...",
+    );
 
     let report = absence_excel_import::preview_from_bytes(&bytes, filename, filter_month.as_deref()).await?;
+
+    crate::scoring::engine::report_job_progress(
+        pkey,
+        100,
+        report.matched_rows,
+        report.matched_rows,
+        None,
+        "done",
+        format!(
+            "Pratinjau selesai: {} baris cocok dari {} sheet tanggal.",
+            report.matched_rows, report.total_date_sheets_found
+        ),
+    );
 
     inertia::flash("absencePreview", &report)?;
 
@@ -1150,6 +1200,17 @@ pub async fn import_absence_excel(
     let bytes = form.absence_excel_file.bytes().await?;
     let filename = form.absence_excel_file.client_name();
     let filter_month = sanitize_filter_month(form.filter_month.as_deref());
+    let pkey = form.progress_key.as_deref();
+
+    crate::scoring::engine::report_job_progress(
+        pkey,
+        35,
+        0,
+        0,
+        Some(filename.to_string()),
+        "running",
+        "Menyimpan rekonsiliasi cuti, sakit, & absensi harian ke database...",
+    );
 
     let report = absence_excel_import::import_from_bytes(
         &bytes,
@@ -1159,6 +1220,19 @@ pub async fn import_absence_excel(
         Some(&request),
     )
     .await?;
+
+    crate::scoring::engine::report_job_progress(
+        pkey,
+        100,
+        report.records_to_write,
+        report.records_to_write,
+        None,
+        "done",
+        format!(
+            "Selesai: {} catatan rekonsiliasi absensi tersimpan.",
+            report.records_to_write
+        ),
+    );
 
     let mut toast = format!(
         "Rekonsiliasi rekap absensi selesai: {} catatan tersimpan ({} dikoreksi dari Mangkir ke Sakit/Cuti",

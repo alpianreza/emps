@@ -2,8 +2,10 @@ import { Head, Link, router, usePage } from '@inertiajs/react';
 import { Search, X } from 'lucide-react';
 import { useState } from 'react';
 import AppHeader from '../../components/AppHeader';
+import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import EmployeePicker from '../../components/EmployeePicker';
 import Modal from '../../components/Modal';
+import { useImportProgress } from '../../lib/useImportProgress';
 import { useLiveSearch } from '../../lib/useLiveSearch';
 
 interface SimpleOption {
@@ -204,6 +206,7 @@ export default function EmployeesIndex({
     // Masterlist upload
     const [mlFile, setMlFile] = useState<File | null>(null);
     const [mlIncludeExited, setMlIncludeExited] = useState(true);
+    const importProg = useImportProgress();
 
     function visitEmployees(
         overrides: Record<string, string | number | null | undefined>,
@@ -387,19 +390,28 @@ export default function EmployeesIndex({
 
     function submitMasterlist(e: React.FormEvent) {
         e.preventDefault();
-        if (!mlFile) return;
+        if (!mlFile || busy) return;
         setBusy(true);
+        const progressKey = importProg.start(
+            'Mengimpor Masterlist Karyawan',
+            `Mengunggah ${mlFile.name}...`,
+        );
         router.post(
             '/employees/import-masterlist',
             {
                 masterlist_file: mlFile,
                 include_exited: mlIncludeExited,
+                progress_key: progressKey,
             },
             {
                 forceFormData: true,
                 preserveState: true,
                 preserveScroll: true,
-                onFinish: () => setBusy(false),
+                onProgress: importProg.onUploadProgress,
+                onFinish: () => {
+                    setBusy(false);
+                    importProg.finish();
+                },
                 onSuccess: () => setMlFile(null),
             },
         );
@@ -1474,6 +1486,16 @@ export default function EmployeesIndex({
                     </div>
                 </form>
             </Modal>
+
+            <CircularProgressOverlay
+                open={importProg.state.open}
+                percent={importProg.state.percent}
+                title={importProg.state.title}
+                subtitle={importProg.state.subtitle}
+                processed={importProg.state.processed}
+                total={importProg.state.total}
+                currentItem={importProg.state.currentItem}
+            />
         </>
     );
 }

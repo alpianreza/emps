@@ -88,6 +88,32 @@ pub fn get_scoring_progress(key: &str) -> Option<ScoringProgressSnapshot> {
     guard.get(key).cloned()
 }
 
+pub fn report_job_progress(
+    progress_key: Option<&str>,
+    percent: u8,
+    processed: usize,
+    total: usize,
+    current_item: Option<String>,
+    status: &str,
+    message: impl Into<String>,
+) {
+    let Some(pkey) = progress_key.map(str::trim).filter(|k| !k.is_empty()) else {
+        return;
+    };
+    update_scoring_progress(ScoringProgressSnapshot {
+        progress_key: pkey.to_string(),
+        total,
+        processed,
+        complete: 0,
+        pending: 0,
+        percent: percent.min(100),
+        current_employee: current_item,
+        status: status.to_string(),
+        message: message.into(),
+        updated_at_epoch: chrono::Utc::now().timestamp(),
+    });
+}
+
 /// Validate period status synchronously and spawn batch scoring in a detached Tokio task so the
 /// HTTP request returns immediately (never hits the 30-second HTTP timeout -> never 503).
 /// Returns `(progress_key, already_running)`.
@@ -769,12 +795,54 @@ async fn calculate_employee_with_period(
             .ok_or_else(|| laravel::abort(404))?
     };
 
+    let not_evaluated_op = || ModuleEvaluation {
+        is_complete: true,
+        status: "TIDAK DINILAI (0%)",
+        total_score: None,
+        missing_reasons: Vec::new(),
+        indicators: Vec::new(),
+        metrics: json!({ "not_evaluated": true }),
+        profile_code: profile.as_ref().map(|p| p.code.clone()),
+        profile_version: None,
+        executed_formulas: BTreeMap::new(),
+    };
+
     let (prod_ev, qc_ev, ie_ev, hse_ev, five_s_ev) = tokio::try_join!(
-        production::evaluate(employee_id, period.start_date, period.end_date),
-        qc::evaluate(employee_id, period.start_date, period.end_date),
-        ie::evaluate(employee_id, period.start_date, period.end_date),
-        hse::evaluate(employee_id, period.start_date, period.end_date),
-        five_s::evaluate(employee_id, period.start_date, period.end_date),
+        async {
+            if weights_map["production"].weight_e2 > 0 {
+                production::evaluate(employee_id, period.start_date, period.end_date).await
+            } else {
+                Ok(not_evaluated_op())
+            }
+        },
+        async {
+            if weights_map["qc"].weight_e2 > 0 {
+                qc::evaluate(employee_id, period.start_date, period.end_date).await
+            } else {
+                Ok(not_evaluated_op())
+            }
+        },
+        async {
+            if weights_map["ie"].weight_e2 > 0 {
+                ie::evaluate(employee_id, period.start_date, period.end_date).await
+            } else {
+                Ok(not_evaluated_op())
+            }
+        },
+        async {
+            if weights_map["hse"].weight_e2 > 0 {
+                hse::evaluate(employee_id, period.start_date, period.end_date).await
+            } else {
+                Ok(not_evaluated_op())
+            }
+        },
+        async {
+            if weights_map["five_s"].weight_e2 > 0 {
+                five_s::evaluate(employee_id, period.start_date, period.end_date).await
+            } else {
+                Ok(not_evaluated_op())
+            }
+        },
     )?;
 
     let mut evals: HashMap<&'static str, NormalizedModuleEval> = HashMap::new();
@@ -896,9 +964,10 @@ async fn calculate_employee_with_period(
                 "weight_pct": w.weight_pct,
                 "is_required": w.is_required,
                 "version": w.version,
-                "source_score": ev.total_score_4dp,
+                "source_score": if has_positive_weight { ev.total_score_4dp.clone() } else { None },
                 "weighted_contribution": contribution_str,
-                "is_complete": ev.is_complete,
+                "is_complete": if has_positive_weight { ev.is_complete } else { true },
+                "not_evaluated": !has_positive_weight,
             }),
         );
         source_metrics.insert(key.to_string(), ev.metrics.clone());

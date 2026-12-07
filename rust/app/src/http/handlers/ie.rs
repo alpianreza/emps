@@ -40,6 +40,7 @@ pub struct ImportSkillMatrixInput {
     matrix_file: UploadedFile,
     department_id: Option<i64>,
     assessment_date: Option<String>,
+    progress_key: Option<String>,
 }
 
 #[laravel::input]
@@ -438,8 +439,10 @@ pub async fn index(
          INNER JOIN employees e ON e.id = es.employee_id
          LEFT JOIN departments d ON d.id = e.department_id
          INNER JOIN skill_categories sc ON sc.id = es.skill_category_id
-         ORDER BY d.name ASC, e.full_name ASC, sc.name ASC
-         LIMIT 3000"
+         WHERE sc.is_active = true
+           AND e.deleted_at IS NULL
+           AND e.employment_status IN ('active', 'probation')
+         ORDER BY d.name ASC, e.full_name ASC, sc.name ASC"
     )
     .select()
     .await?;
@@ -802,10 +805,7 @@ pub async fn store_assessments_batch(
     Ok(Redirect::back())
 }
 
-pub async fn import_matrix(
-    Authenticated(user): Authenticated<User>,
-    request: Request,
-) -> laravel::Result<Redirect> {
+pub async fn import_matrix(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Redirect> {
     user.require_permission("ie.manage").await?;
     let form: ImportSkillMatrixInput = request.validate().await?;
     let fallback_date = match form.assessment_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -815,13 +815,14 @@ pub async fn import_matrix(
     let bytes = form.matrix_file.bytes().await?;
     let orig_name = form.matrix_file.client_name().to_string();
 
-    let report = ie::import_skill_matrix_bytes(
+    let report = ie::import_skill_matrix_bytes_with_progress(
         &bytes,
         &orig_name,
         form.department_id,
         fallback_date,
         user.id,
         Some(&request),
+        form.progress_key.as_deref(),
     )
     .await?;
 
@@ -854,7 +855,10 @@ pub async fn delete_assessment(
 ) -> laravel::Result<Redirect> {
     user.require_permission("ie.manage").await?;
     ie::delete_skill_assessment(id, user.id, Some(&request)).await?;
-    inertia::flash("toast", "Riwayat asesmen skill berhasil dihapus & matriks disinkronkan.")?;
+    inertia::flash(
+        "toast",
+        "Riwayat asesmen skill berhasil dihapus & matriks disinkronkan.",
+    )?;
     Ok(Redirect::back())
 }
 

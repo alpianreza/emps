@@ -110,6 +110,13 @@ export default function GovernanceSettings({
         null,
     );
     const [lockReason, setLockReason] = useState('');
+    const [editingPeriod, setEditingPeriod] = useState<PeriodRow | null>(null);
+    const [editPeriodForm, setEditPeriodForm] = useState({
+        name: '',
+        period_type: 'monthly',
+        start_date: '',
+        end_date: '',
+    });
 
     const histSum =
         Number(form.historical_weight_latest_12m) +
@@ -146,6 +153,30 @@ export default function GovernanceSettings({
         });
     }
 
+    function openEditPeriod(p: PeriodRow) {
+        setEditingPeriod(p);
+        setEditPeriodForm({
+            name: p.name,
+            period_type: p.period_type,
+            start_date: p.start_date,
+            end_date: p.end_date,
+        });
+    }
+
+    function handleUpdatePeriod(e: FormEvent) {
+        e.preventDefault();
+        if (!editingPeriod) return;
+        router.post(`/periods/${editingPeriod.id}/update`, editPeriodForm, {
+            preserveScroll: true,
+            onSuccess: () => setEditingPeriod(null),
+        });
+    }
+
+    function handleDeletePeriod(p: PeriodRow) {
+        if (!window.confirm(`Hapus periode kosong ${p.code} (${p.name})?`)) return;
+        router.post(`/periods/${p.id}/delete`, {}, { preserveScroll: true });
+    }
+
     function handleLockSubmit(e: FormEvent) {
         e.preventDefault();
         if (!lockAction) return;
@@ -165,7 +196,7 @@ export default function GovernanceSettings({
     return (
         <div className="min-h-screen bg-slate-50 text-slate-900">
             <Head title="Pengaturan Sistem, RBAC & Periode — EPMS" />
-            <AppHeader active="settings" />
+            <AppHeader active={activeTab === 'periods' ? 'periods' : 'settings'} />
 
             <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-4">
@@ -660,7 +691,27 @@ export default function GovernanceSettings({
                                                     ? p.lock_reason ?? '-'
                                                     : p.reopen_reason ?? '-'}
                                             </td>
-                                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                            <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-1.5">
+                                                {p.status !== 'locked' && capabilities.canPeriodsManage && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openEditPeriod(p)}
+                                                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                                    >
+                                                        Ubah
+                                                    </button>
+                                                )}
+                                                {p.status !== 'locked' &&
+                                                    p.results_count === 0 &&
+                                                    capabilities.canPeriodsManage && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleDeletePeriod(p)}
+                                                            className="rounded border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                                                        >
+                                                            Hapus
+                                                        </button>
+                                                    )}
                                                 {p.status !== 'locked' && capabilities.canPeriodsLock && (
                                                     <button
                                                         type="button"
@@ -800,6 +851,96 @@ export default function GovernanceSettings({
                                 className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
                             >
                                 Konfirmasi
+                            </button>
+                        </div>
+                    </form>
+                )}
+            </Modal>
+
+            {/* Edit Period Modal */}
+            <Modal
+                open={editingPeriod !== null}
+                onClose={() => setEditingPeriod(null)}
+                size="md"
+                title={editingPeriod ? `Ubah Periode ${editingPeriod.code}` : ''}
+                subtitle="Hanya periode berstatus terbuka (open/reopened) yang dapat diubah."
+            >
+                {editingPeriod && (
+                    <form onSubmit={handleUpdatePeriod} className="space-y-4">
+                        <div>
+                            <label className="block font-medium mb-1">Nama Periode *</label>
+                            <input
+                                type="text"
+                                required
+                                value={editPeriodForm.name}
+                                onChange={(e) =>
+                                    setEditPeriodForm({ ...editPeriodForm, name: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                            />
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div>
+                                <label className="block font-medium mb-1">Tipe</label>
+                                <select
+                                    value={editPeriodForm.period_type}
+                                    onChange={(e) =>
+                                        setEditPeriodForm({
+                                            ...editPeriodForm,
+                                            period_type: e.target.value,
+                                        })
+                                    }
+                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                                >
+                                    <option value="monthly">Bulanan</option>
+                                    <option value="quarterly">Kuartalan</option>
+                                    <option value="annual">Tahunan</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block font-medium mb-1">Tanggal Mulai *</label>
+                                <input
+                                    type="date"
+                                    required
+                                    value={editPeriodForm.start_date}
+                                    onChange={(e) =>
+                                        setEditPeriodForm({
+                                            ...editPeriodForm,
+                                            start_date: e.target.value,
+                                        })
+                                    }
+                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                                />
+                            </div>
+                            <div>
+                                <label className="block font-medium mb-1">Tanggal Selesai *</label>
+                                <input
+                                    type="date"
+                                    required
+                                    value={editPeriodForm.end_date}
+                                    onChange={(e) =>
+                                        setEditPeriodForm({
+                                            ...editPeriodForm,
+                                            end_date: e.target.value,
+                                        })
+                                    }
+                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                                />
+                            </div>
+                        </div>
+                        <div className="epms-modal-footer">
+                            <button
+                                type="button"
+                                onClick={() => setEditingPeriod(null)}
+                                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                                Batal
+                            </button>
+                            <button
+                                type="submit"
+                                className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
+                            >
+                                Simpan Perubahan
                             </button>
                         </div>
                     </form>

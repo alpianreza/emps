@@ -2,10 +2,12 @@ import { Head, router, usePage } from '@inertiajs/react';
 import { Search, Trash2, X } from 'lucide-react';
 import { FormEvent, useEffect, useState } from 'react';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
+import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import ConfirmDeleteModal, { type DeleteTarget } from '../../components/ConfirmDeleteModal';
 import EmployeePicker from '../../components/EmployeePicker';
 import Modal from '../../components/Modal';
 import { formatDateId } from '../../lib/dateFormat';
+import { useImportProgress } from '../../lib/useImportProgress';
 import { useLiveSearch } from '../../lib/useLiveSearch';
 
 interface DepartmentOption {
@@ -428,6 +430,7 @@ export default function HrdIndex({
     const [excelFile, setExcelFile] = useState<File | null>(null);
     const [excelFilterMonth, setExcelFilterMonth] = useState(true);
     const [excelBusy, setExcelBusy] = useState(false);
+    const importProg = useImportProgress();
 
     // Modal 1: Generate Monthly Schedules
     const [showScheduleModal, setShowScheduleModal] = useState(false);
@@ -704,16 +707,24 @@ export default function HrdIndex({
 
     function submitFingerprint(e: React.FormEvent) {
         e.preventDefault();
-        if (!fpFile) return;
+        if (!fpFile || fpBusy) return;
         setFpBusy(true);
+        const progressKey = importProg.start(
+            'Mengimpor Log Fingerprint (.csv)',
+            `Mengunggah ${fpFile.name}...`,
+        );
         router.post(
             '/hrd/import-fingerprint',
-            { csv_file: fpFile },
+            { csv_file: fpFile, progress_key: progressKey },
             {
                 forceFormData: true,
                 preserveState: true,
                 preserveScroll: true,
-                onFinish: () => setFpBusy(false),
+                onProgress: importProg.onUploadProgress,
+                onFinish: () => {
+                    setFpBusy(false);
+                    importProg.finish();
+                },
                 onSuccess: () => setFpFile(null),
             },
         );
@@ -721,37 +732,55 @@ export default function HrdIndex({
 
     function submitAbsencePreview(e: React.FormEvent) {
         e.preventDefault();
-        if (!excelFile) return;
+        if (!excelFile || excelBusy) return;
         setExcelBusy(true);
+        const progressKey = importProg.start(
+            'Memindai Pratinjau Rekap Absensi',
+            `Membaca ${excelFile.name}...`,
+        );
         router.post(
             '/hrd/import-absence-excel/preview',
             {
                 absence_excel_file: excelFile,
                 filter_month: excelFilterMonth ? filters.month : '',
+                progress_key: progressKey,
             },
             {
                 forceFormData: true,
                 preserveState: true,
                 preserveScroll: true,
-                onFinish: () => setExcelBusy(false),
+                onProgress: importProg.onUploadProgress,
+                onFinish: () => {
+                    setExcelBusy(false);
+                    importProg.finish();
+                },
             },
         );
     }
 
     function submitAbsenceImport() {
-        if (!excelFile) return;
+        if (!excelFile || excelBusy) return;
         setExcelBusy(true);
+        const progressKey = importProg.start(
+            'Mengimpor Rekonsiliasi Absensi Excel',
+            `Menyimpan data dari ${excelFile.name}...`,
+        );
         router.post(
             '/hrd/import-absence-excel',
             {
                 absence_excel_file: excelFile,
                 filter_month: excelFilterMonth ? filters.month : '',
+                progress_key: progressKey,
             },
             {
                 forceFormData: true,
                 preserveState: true,
                 preserveScroll: true,
-                onFinish: () => setExcelBusy(false),
+                onProgress: importProg.onUploadProgress,
+                onFinish: () => {
+                    setExcelBusy(false);
+                    importProg.finish();
+                },
                 onSuccess: () => setExcelFile(null),
             },
         );
@@ -3177,6 +3206,16 @@ export default function HrdIndex({
             </Modal>
 
             <ConfirmDeleteModal target={deleteTarget} onClose={() => setDeleteTarget(null)} />
+
+            <CircularProgressOverlay
+                open={importProg.state.open}
+                percent={importProg.state.percent}
+                title={importProg.state.title}
+                subtitle={importProg.state.subtitle}
+                processed={importProg.state.processed}
+                total={importProg.state.total}
+                currentItem={importProg.state.currentItem}
+            />
         </>
     );
 }

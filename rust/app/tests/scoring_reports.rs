@@ -1800,7 +1800,7 @@ async fn zero_weight_hse_and_five_s_completes_scoring_and_async_batch_executes_w
     .await?;
 
     let admin = User::factory().create().await?;
-    grant_permissions(&admin, &["scoring.view", "scoring.run"]).await?;
+    grant_permissions(&admin, &["scoring.view", "scoring.run", "periods.manage"]).await?;
 
     let eff = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
     let prof_id = save_profile(
@@ -1990,9 +1990,13 @@ async fn zero_weight_hse_and_five_s_completes_scoring_and_async_batch_executes_w
     assert_eq!(done["complete"], 1);
     assert_eq!(done["pending"], 0);
 
-    // Verify stored result is COMPLETE with non-null final_score despite missing HSE & 5R!
+    // Verify stored result is COMPLETE with non-null final_score, while 0%-weight HSE & 5R are NOT evaluated (NULL)!
     let row = db::query!(
-        "SELECT completeness_status, CAST(final_score AS text) AS fs
+        "SELECT completeness_status,
+                CAST(final_score AS text) AS fs,
+                CAST(hse_score AS text) AS hs,
+                CAST(five_s_score AS text) AS f5s,
+                applied_weights_json
          FROM assessment_results
          WHERE employee_id = 5201 AND assessment_period_id = {period_id}
          LIMIT 1"
@@ -2002,6 +2006,81 @@ async fn zero_weight_hse_and_five_s_completes_scoring_and_async_batch_executes_w
     .expect("result row");
     assert_eq!(row.try_get::<String>("completeness_status")?, "complete");
     assert!(row.try_get::<Option<String>>("fs")?.is_some());
+    assert_eq!(
+        row.try_get::<Option<String>>("hs")?,
+        None,
+        "0%-weight HSE must not be scored"
+    );
+    assert_eq!(
+        row.try_get::<Option<String>>("f5s")?,
+        None,
+        "0%-weight 5R must not be scored"
+    );
+    let weights_v: Value = row.try_get("applied_weights_json")?;
+    assert_eq!(weights_v["hse"]["not_evaluated"], true);
+    assert_eq!(weights_v["five_s"]["not_evaluated"], true);
+
+    // GET /scoring exposes source_weights & period results_count so UI renders 0% badge cleanly
+    app.get(format!("/scoring?period_id={period_id}"))
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Scoring/Engine")
+        .equals("periods.0.results_count", 1)
+        .equals("rows.0.source_weights.hse", "0.00")
+        .equals("rows.0.source_weights.five_s", "0.00")
+        .missing("rows.1");
+
+    // Period management: update open period succeeds; deleting non-empty period is rejected; deleting empty period succeeds
+    app.post(format!("/periods/{period_id}/update"))
+        .json(json!({
+            "name": "November 2026 (Revisi)",
+            "period_type": "monthly",
+            "start_date": "2026-11-01",
+            "end_date": "2026-11-30",
+        }))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+    let updated_name: String = db::query!("SELECT name FROM assessment_periods WHERE id = {period_id}")
+        .scalar()
+        .await?
+        .expect("updated period name");
+    assert_eq!(updated_name, "November 2026 (Revisi)");
+
+    // Non-empty period (has snapshots & results) cannot be deleted
+    app.post(format!("/periods/{period_id}/delete"))
+        .json(json!({}))
+        .acting_as(&admin)
+        .await
+        .assert_status(422);
+    let still_exists: i64 = db::query!("SELECT COUNT(*) FROM assessment_periods WHERE id = {period_id}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    assert_eq!(still_exists, 1, "period with results/snapshots must remain protected");
+
+    // Empty open period CAN be deleted cleanly
+    let empty_pid = create_period(
+        "PER-2027-01",
+        "Januari 2027 Kosong",
+        "monthly",
+        NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2027, 1, 31).unwrap(),
+        Some(admin.id),
+        None,
+    )
+    .await?;
+    app.post(format!("/periods/{empty_pid}/delete"))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+    let empty_left: i64 = db::query!("SELECT COUNT(*) FROM assessment_periods WHERE id = {empty_pid}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    assert_eq!(empty_left, 0, "empty open period must be deleted");
 
     Ok(())
 }
