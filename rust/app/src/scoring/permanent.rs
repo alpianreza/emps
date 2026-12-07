@@ -210,10 +210,11 @@ pub async fn evaluate_employee_for_period(
         None => (false, None),
     };
 
-    let mut hist = historical::get_employee_historical_summary(employee_id).await?;
-    if is_data_complete && !hist.has_history {
-        hist = historical::sync_employee_history(employee_id, actor_id, false, None).await?;
-    }
+    let hist = if is_data_complete {
+        historical::sync_employee_history(employee_id, actor_id, false, None).await?
+    } else {
+        historical::get_employee_historical_summary(employee_id).await?
+    };
 
     let cum_2dp_opt = if is_data_complete && hist.has_history {
         hist.cumulative_score.clone()

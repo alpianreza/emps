@@ -21,9 +21,7 @@ use crate::hrd::{
 use crate::http::handlers::op_common;
 use crate::models::User;
 use crate::operations::{ModuleEvaluation, five_s, hse, ie, production, qc};
-use crate::scoring::{
-    ManagementDecision, ScoreCategory, SystemRecommendation, historical, tenure_description,
-};
+use crate::scoring::{ManagementDecision, ScoreCategory, SystemRecommendation, historical, tenure_description};
 use crate::storage_compat;
 
 const PER_PAGE: i64 = 15;
@@ -375,13 +373,37 @@ pub async fn index(
 
     let last_page = ((filtered_total + PER_PAGE - 1) / PER_PAGE).max(1);
 
-    // Dropdown master data
-    let dept_rows = db::query!("SELECT id, code, name FROM departments WHERE is_active = true ORDER BY name ASC")
-        .select()
-        .await?;
+    // Dropdown master data (filter dropdown shows only departments with active/probation employees)
+    let dept_rows = db::query!(
+        "SELECT d.id, d.code, d.name
+         FROM departments d
+         WHERE d.is_active = true
+           AND EXISTS (
+               SELECT 1 FROM employees e
+               WHERE e.department_id = d.id
+                 AND e.deleted_at IS NULL
+                 AND e.employment_status IN ('active', 'probation')
+           )
+         ORDER BY d.name ASC"
+    )
+    .select()
+    .await?;
     let mut departments = Vec::with_capacity(dept_rows.len());
     for row in dept_rows {
         departments.push(SimpleOption {
+            id: row.try_get("id")?,
+            code: row.try_get("code")?,
+            name: row.try_get("name")?,
+            department_id: None,
+        });
+    }
+
+    let all_dept_rows = db::query!("SELECT id, code, name FROM departments WHERE is_active = true ORDER BY name ASC")
+        .select()
+        .await?;
+    let mut all_departments = Vec::with_capacity(all_dept_rows.len());
+    for row in all_dept_rows {
+        all_departments.push(SimpleOption {
             id: row.try_get("id")?,
             code: row.try_get("code")?,
             name: row.try_get("name")?,
@@ -452,6 +474,7 @@ pub async fn index(
                 total => filtered_total,
             },
             departments => departments,
+            allDepartments => all_departments,
             sections => sections,
             positions => positions,
             locations => locations,
@@ -752,9 +775,20 @@ pub async fn history(
         });
     }
 
-    let dept_rows = db::query!("SELECT id, code, name FROM departments WHERE is_active = true ORDER BY name ASC")
-        .select()
-        .await?;
+    let dept_rows = db::query!(
+        "SELECT d.id, d.code, d.name
+         FROM departments d
+         WHERE d.is_active = true
+           AND EXISTS (
+               SELECT 1 FROM employees e
+               WHERE e.department_id = d.id
+                 AND e.deleted_at IS NULL
+                 AND e.employment_status IN ('active', 'probation')
+           )
+         ORDER BY d.name ASC"
+    )
+    .select()
+    .await?;
     let mut departments = Vec::with_capacity(dept_rows.len());
     for row in dept_rows {
         departments.push(SimpleOption {
@@ -1190,8 +1224,7 @@ async fn render_profile_page(
         .as_deref()
         .map(str::trim)
         .filter(|s| s.len() == 7 && NaiveDate::parse_from_str(&format!("{s}-01"), "%Y-%m-%d").is_ok());
-    let selected_period_obj = selected_period_id
-        .and_then(|pid| periods.iter().find(|p| p["id"].as_i64() == Some(pid)));
+    let selected_period_obj = selected_period_id.and_then(|pid| periods.iter().find(|p| p["id"].as_i64() == Some(pid)));
 
     let (eval_mode, eval_month, eval_start, eval_end, eval_label) = if let Some(m_raw) = explicit_month {
         let (ym, s, e, lbl) = op_common::resolve_month(Some(m_raw));

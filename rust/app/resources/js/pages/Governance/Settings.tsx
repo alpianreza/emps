@@ -1,7 +1,9 @@
 import { Head, router, usePage } from '@inertiajs/react';
+import { Search, X } from 'lucide-react';
 import { FormEvent, useState } from 'react';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
 import Modal from '../../components/Modal';
+import { useLiveSearch } from '../../lib/useLiveSearch';
 
 interface SystemSettingsValues {
     company_name: string;
@@ -79,6 +81,15 @@ export default function GovernanceSettings({
         settings_reason: '',
     });
     const [searchUser, setSearchUser] = useState(userSearch);
+
+    useLiveSearch(searchUser, userSearch, (next) => {
+        if (activeTab !== 'users') return;
+        router.get(
+            '/settings',
+            { tab: 'users', ...(next.trim() ? { user_search: next.trim() } : {}) },
+            { preserveState: true, preserveScroll: true, replace: true },
+        );
+    });
 
     const [editingUser, setEditingUser] = useState<UserAccessRow | null>(null);
     const [userForm, setUserForm] = useState({
@@ -436,31 +447,40 @@ export default function GovernanceSettings({
                             <h2 className="text-sm font-bold text-slate-900">
                                 Manajemen Akun & Role RBAC ({users.length} ditampilkan)
                             </h2>
-                            <form
-                                onSubmit={(e) => {
-                                    e.preventDefault();
-                                    router.get(
-                                        '/settings',
-                                        { tab: 'users', user_search: searchUser },
-                                        { preserveState: true, preserveScroll: true },
-                                    );
-                                }}
-                                className="flex gap-2"
-                            >
+                            <div className="relative flex items-center">
+                                <Search
+                                    className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400"
+                                    aria-hidden="true"
+                                />
                                 <input
                                     type="text"
                                     value={searchUser}
                                     onChange={(e) => setSearchUser(e.target.value)}
                                     placeholder="Cari nama, email, username..."
-                                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                                    className="rounded-lg border border-slate-300 bg-white pl-8 pr-7 py-1.5 text-xs w-60 focus:border-[#1E4D8C] focus:outline-none focus:ring-1 focus:ring-[#1E4D8C]"
                                 />
-                                <button
-                                    type="submit"
-                                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white cursor-pointer"
-                                >
-                                    Cari
-                                </button>
-                            </form>
+                                {searchUser && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setSearchUser('');
+                                            router.get(
+                                                '/settings',
+                                                { tab: 'users' },
+                                                {
+                                                    preserveState: true,
+                                                    preserveScroll: true,
+                                                    replace: true,
+                                                },
+                                            );
+                                        }}
+                                        aria-label="Hapus pencarian"
+                                        className="absolute right-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                    >
+                                        <X className="h-3.5 w-3.5" />
+                                    </button>
+                                )}
+                            </div>
                         </div>
 
                         <div className="overflow-x-auto">

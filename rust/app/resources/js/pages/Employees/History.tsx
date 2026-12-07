@@ -1,6 +1,8 @@
 import { Head, router } from '@inertiajs/react';
+import { Search, X } from 'lucide-react';
 import { useState } from 'react';
 import AppHeader from '../../components/AppHeader';
+import { useLiveSearch } from '../../lib/useLiveSearch';
 
 interface SimpleOption {
     id: number;
@@ -59,7 +61,10 @@ const MOVEMENT_TYPES = [
 export default function EmploymentHistory({ filters, movements, departments }: PageProps) {
     const [searchInput, setSearchInput] = useState(filters.search);
 
-    function visitHistory(overrides: Record<string, string | number | null | undefined>) {
+    function visitHistory(
+        overrides: Record<string, string | number | null | undefined>,
+        options?: { replace?: boolean },
+    ) {
         const params: Record<string, string | number> = {};
         const q = overrides.search !== undefined ? overrides.search : searchInput;
         const d =
@@ -73,8 +78,16 @@ export default function EmploymentHistory({ filters, movements, departments }: P
         if (mt) params.movement_type = mt;
         if (Number(pg) > 1) params.page = Number(pg);
 
-        router.get('/employment-history', params, { preserveState: true, preserveScroll: true });
+        router.get('/employment-history', params, {
+            preserveState: true,
+            preserveScroll: true,
+            replace: options?.replace ?? false,
+        });
     }
+
+    useLiveSearch(searchInput, filters.search, (next) => {
+        visitHistory({ search: next, page: 1 }, { replace: true });
+    });
 
     return (
         <>
@@ -132,27 +145,32 @@ export default function EmploymentHistory({ filters, movements, departments }: P
                                 ))}
                             </select>
 
-                            <form
-                                onSubmit={(e) => {
-                                    e.preventDefault();
-                                    visitHistory({ search: searchInput, page: 1 });
-                                }}
-                                className="flex items-center gap-1 ml-auto"
-                            >
+                            <div className="relative flex items-center ml-auto">
+                                <Search
+                                    className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400"
+                                    aria-hidden="true"
+                                />
                                 <input
                                     type="text"
                                     value={searchInput}
                                     onChange={(e) => setSearchInput(e.target.value)}
                                     placeholder="Cari Nama / NIK / No. SK..."
-                                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs w-52"
+                                    className="rounded-lg border border-slate-300 bg-white pl-8 pr-7 py-1.5 text-xs w-56 focus:border-[#1E4D8C] focus:outline-none focus:ring-1 focus:ring-[#1E4D8C]"
                                 />
-                                <button
-                                    type="submit"
-                                    className="rounded-lg border border-slate-300 bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer"
-                                >
-                                    Cari
-                                </button>
-                            </form>
+                                {searchInput && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setSearchInput('');
+                                            visitHistory({ search: '', page: 1 }, { replace: true });
+                                        }}
+                                        aria-label="Hapus pencarian"
+                                        className="absolute right-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                    >
+                                        <X className="h-3.5 w-3.5" />
+                                    </button>
+                                )}
+                            </div>
                         </div>
 
                         <div className="overflow-x-auto">

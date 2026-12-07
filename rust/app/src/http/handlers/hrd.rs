@@ -194,6 +194,14 @@ struct ScoreRow {
 }
 
 #[derive(Serialize)]
+struct EmployeeDetailLogs {
+    attendance: Vec<AttendanceLogRow>,
+    leaves: Vec<LeaveRow>,
+    disciplinary: Vec<DisciplinaryRow>,
+    training: Vec<TrainingRow>,
+}
+
+#[derive(Serialize)]
 struct AttendanceLogRow {
     id: i64,
     employee_id: i64,
@@ -318,10 +326,21 @@ pub async fn index(
     let page = query.page.max(1);
     let offset = (page - 1) * PER_PAGE;
 
-    // Active departments for filter dropdown
-    let dept_rows = db::query!("SELECT id, code, name FROM departments WHERE is_active = true ORDER BY name ASC")
-        .select()
-        .await?;
+    // Active departments with active/probation employees for filter dropdown
+    let dept_rows = db::query!(
+        "SELECT d.id, d.code, d.name
+         FROM departments d
+         WHERE d.is_active = true
+           AND EXISTS (
+               SELECT 1 FROM employees e
+               WHERE e.department_id = d.id
+                 AND e.deleted_at IS NULL
+                 AND e.employment_status IN ('active', 'probation')
+           )
+         ORDER BY d.name ASC"
+    )
+    .select()
+    .await?;
     let mut departments = Vec::with_capacity(dept_rows.len());
     for row in dept_rows {
         departments.push(DepartmentOption {
@@ -379,7 +398,7 @@ pub async fn index(
     let active_sp_count: i64 = db::query!(
         "SELECT COUNT(*)
          FROM disciplinary_records
-         WHERE status <> 'revoked'
+         WHERE status IN ('active', 'expired')
            AND issued_date <= CAST({end_str} AS date)"
     )
     .scalar()
@@ -656,7 +675,7 @@ pub async fn index(
                     "SELECT employee_id, letter_type, COUNT(*) AS cnt
                      FROM disciplinary_records
                      WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
-                       AND status <> 'revoked'
+                       AND status IN ('active', 'expired')
                      GROUP BY employee_id, letter_type
                      ORDER BY employee_id, letter_type"
                 )
@@ -812,8 +831,9 @@ pub async fn index(
         _ => {}
     }
 
-    // Optional 7-indicator breakdown drawer for selected employee
+    // Optional 7-indicator breakdown + personal HRD logs modal for selected employee
     let mut detail_row: Option<ScoreRow> = None;
+    let mut detail_logs: Option<EmployeeDetailLogs> = None;
     if let Some(detail_emp_id) = query.detail {
         let emp_opt = db::query!(
             "SELECT e.id, e.employee_code, e.full_name, e.employment_status,
@@ -833,17 +853,207 @@ pub async fn index(
         if let Some(row) = emp_opt
             && let Some(ev) = scoring::evaluate_employee(detail_emp_id, period_start, period_end).await?
         {
+            let emp_code: String = row.try_get("employee_code")?;
+            let emp_name: String = row.try_get("full_name")?;
+            let emp_dept: String = row.try_get("department_name")?;
+            let emp_sec: Option<String> = row.try_get("section_name")?;
+
+            // 1) Log Absensi milik karyawan pada bulan terpilih
+            let d_att_rows = db::query!(
+                "SELECT id, TO_CHAR(attendance_date, 'YYYY-MM-DD') AS att_date,
+                        TO_CHAR(clock_in, 'HH24:MI') AS cin,
+                        TO_CHAR(clock_out, 'HH24:MI') AS cout,
+                        late_minutes, early_leave_minutes, actual_work_minutes,
+                        status, source, is_locked, notes
+                 FROM attendance_records
+                 WHERE employee_id = {detail_emp_id}
+                   AND attendance_date >= CAST({start_str} AS date)
+                   AND attendance_date <= CAST({end_str} AS date)
+                 ORDER BY attendance_date DESC"
+            )
+            .select()
+            .await?;
+            let mut emp_att = Vec::with_capacity(d_att_rows.len());
+            for ar in d_att_rows {
+                let st: String = ar.try_get("status")?;
+                let st_label = AttendanceStatus::from_db(&st)
+                    .map(|s| s.label().to_string())
+                    .unwrap_or_else(|| st.clone());
+                emp_att.push(AttendanceLogRow {
+                    id: ar.try_get("id")?,
+                    employee_id: detail_emp_id,
+                    employee_code: emp_code.clone(),
+                    full_name: emp_name.clone(),
+                    department_name: emp_dept.clone(),
+                    section_name: emp_sec.clone(),
+                    attendance_date: ar.try_get("att_date")?,
+                    clock_in: ar.try_get("cin")?,
+                    clock_out: ar.try_get("cout")?,
+                    late_minutes: ar.try_get("late_minutes")?,
+                    early_leave_minutes: ar.try_get("early_leave_minutes")?,
+                    actual_work_minutes: ar.try_get("actual_work_minutes")?,
+                    status: st,
+                    status_label: st_label,
+                    source: ar.try_get("source")?,
+                    is_locked: ar.try_get("is_locked")?,
+                    notes: ar.try_get("notes")?,
+                });
+            }
+
+            // 2) Cuti & Sakit Resmi milik karyawan
+            let d_leave_rows = db::query!(
+                "SELECT lr.id, lr.leave_type,
+                        TO_CHAR(lr.start_date, 'YYYY-MM-DD') AS s_date,
+                        TO_CHAR(lr.end_date, 'YYYY-MM-DD') AS e_date,
+                        lr.total_days, lr.approval_status, lr.reason,
+                        u.name AS approved_by_name,
+                        (lr.document_path IS NOT NULL) AS has_doc
+                 FROM leave_records lr
+                 LEFT JOIN users u ON u.id = lr.approved_by
+                 WHERE lr.employee_id = {detail_emp_id}
+                 ORDER BY lr.start_date DESC, lr.id DESC
+                 LIMIT 50"
+            )
+            .select()
+            .await?;
+            let mut emp_leaves = Vec::with_capacity(d_leave_rows.len());
+            for lr in d_leave_rows {
+                let lt: String = lr.try_get("leave_type")?;
+                let lt_label = LeaveType::from_db(&lt)
+                    .map(|t| t.label().to_string())
+                    .unwrap_or_else(|| lt.clone());
+                emp_leaves.push(LeaveRow {
+                    id: lr.try_get("id")?,
+                    employee_id: detail_emp_id,
+                    employee_code: emp_code.clone(),
+                    full_name: emp_name.clone(),
+                    department_name: emp_dept.clone(),
+                    leave_type: lt,
+                    leave_type_label: lt_label,
+                    start_date: lr.try_get("s_date")?,
+                    end_date: lr.try_get("e_date")?,
+                    total_days: lr.try_get("total_days")?,
+                    approval_status: lr.try_get("approval_status")?,
+                    reason: lr.try_get("reason")?,
+                    approved_by_name: lr.try_get("approved_by_name")?,
+                    has_document: lr.try_get("has_doc")?,
+                });
+            }
+
+            // 3) Disiplin (SP) milik karyawan (riwayat masa kerja)
+            let d_disc_rows = db::query!(
+                "SELECT dr.id, dr.letter_type, dr.letter_number,
+                        TO_CHAR(dr.issued_date, 'YYYY-MM-DD') AS i_date,
+                        TO_CHAR(dr.valid_until, 'YYYY-MM-DD') AS v_date,
+                        dr.violation_category, dr.description, dr.status,
+                        u.name AS issued_by_name,
+                        (dr.document_path IS NOT NULL) AS has_doc
+                 FROM disciplinary_records dr
+                 LEFT JOIN users u ON u.id = dr.issued_by
+                 WHERE dr.employee_id = {detail_emp_id}
+                 ORDER BY dr.issued_date DESC, dr.id DESC"
+            )
+            .select()
+            .await?;
+            let mut emp_disc = Vec::with_capacity(d_disc_rows.len());
+            for dr in d_disc_rows {
+                let lt: String = dr.try_get("letter_type")?;
+                let lt_label = DisciplinaryLetterType::from_db(&lt)
+                    .map(|t| t.label().to_string())
+                    .unwrap_or_else(|| lt.clone());
+                emp_disc.push(DisciplinaryRow {
+                    id: dr.try_get("id")?,
+                    employee_id: detail_emp_id,
+                    employee_code: emp_code.clone(),
+                    full_name: emp_name.clone(),
+                    department_name: emp_dept.clone(),
+                    letter_type: lt,
+                    letter_type_label: lt_label,
+                    letter_number: dr.try_get("letter_number")?,
+                    issued_date: dr.try_get("i_date")?,
+                    valid_until: dr.try_get("v_date")?,
+                    violation_category: dr.try_get("violation_category")?,
+                    description: dr.try_get("description")?,
+                    status: dr.try_get("status")?,
+                    issued_by_name: dr.try_get("issued_by_name")?,
+                    has_document: dr.try_get("has_doc")?,
+                    emp_sp_summary: String::new(),
+                });
+            }
+
+            // 4) Pelatihan & Sertifikasi milik karyawan (berlaku selamanya)
+            let d_trn_rows = db::query!(
+                "SELECT tr.id, tr.training_code, tr.training_name, tr.category,
+                        tc.name AS custom_cat_name, tr.training_tier,
+                        TO_CHAR(tr.scheduled_date, 'YYYY-MM-DD') AS sched_date,
+                        TO_CHAR(tr.completed_date, 'YYYY-MM-DD') AS comp_date,
+                        tr.is_mandatory, tr.completion_status,
+                        CAST(tr.score AS text) AS score_text, tr.notes
+                 FROM training_records tr
+                 LEFT JOIN training_categories tc ON tc.code = tr.category
+                 WHERE tr.employee_id = {detail_emp_id}
+                 ORDER BY tr.scheduled_date DESC, tr.id DESC"
+            )
+            .select()
+            .await?;
+            let mut emp_trn = Vec::with_capacity(d_trn_rows.len());
+            for tr in d_trn_rows {
+                let category: String = tr.try_get("category")?;
+                let custom_cat: Option<String> = tr.try_get("custom_cat_name")?;
+                let category_label = custom_cat.unwrap_or_else(|| TrainingCategory::format_label(&category));
+                let is_mandatory: bool = tr.try_get("is_mandatory")?;
+                let tier_raw: Option<String> = tr.try_get("training_tier")?;
+                let tier_enum = tier_raw
+                    .as_deref()
+                    .and_then(TrainingTier::from_db)
+                    .unwrap_or(if is_mandatory {
+                        TrainingTier::Mandatory
+                    } else {
+                        TrainingTier::Routine
+                    });
+                let completion_status: String = tr.try_get("completion_status")?;
+                let completion_status_label = TrainingCompletionStatus::from_db(&completion_status)
+                    .map(|s| s.label().to_string())
+                    .unwrap_or_else(|| completion_status.clone());
+                emp_trn.push(TrainingRow {
+                    id: tr.try_get("id")?,
+                    employee_id: detail_emp_id,
+                    employee_code: emp_code.clone(),
+                    full_name: emp_name.clone(),
+                    department_name: emp_dept.clone(),
+                    training_code: tr.try_get("training_code")?,
+                    training_name: tr.try_get("training_name")?,
+                    category,
+                    category_label,
+                    training_tier: tier_enum.as_str().to_string(),
+                    training_tier_label: tier_enum.short_label().to_string(),
+                    scheduled_date: tr.try_get("sched_date")?,
+                    completed_date: tr.try_get("comp_date")?,
+                    is_mandatory,
+                    completion_status,
+                    completion_status_label,
+                    score: tr.try_get("score_text")?,
+                    notes: tr.try_get("notes")?,
+                });
+            }
+
             detail_row = Some(ScoreRow {
                 employee: EmployeeSummary {
                     id: row.try_get("id")?,
-                    employee_code: row.try_get("employee_code")?,
-                    full_name: row.try_get("full_name")?,
-                    department_name: row.try_get("department_name")?,
-                    section_name: row.try_get("section_name")?,
+                    employee_code: emp_code,
+                    full_name: emp_name,
+                    department_name: emp_dept,
+                    section_name: emp_sec,
                     position_name: row.try_get("position_name")?,
                     employment_status: row.try_get("employment_status")?,
                 },
                 evaluation: ev,
+            });
+            detail_logs = Some(EmployeeDetailLogs {
+                attendance: emp_att,
+                leaves: emp_leaves,
+                disciplinary: emp_disc,
+                training: emp_trn,
             });
         }
     }
@@ -879,6 +1089,7 @@ pub async fn index(
             disciplinary => disciplinary_page,
             training => training_page,
             detail => detail_row,
+            detailLogs => detail_logs,
         },
     ))
 }
@@ -1110,7 +1321,9 @@ pub async fn generate_schedules(
     for row in emp_rows {
         let id: i64 = row.try_get("id")?;
         let jd: Option<String> = row.try_get("jd")?;
-        let join_date = jd.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+        let join_date = jd
+            .as_deref()
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
         employees.push((id, join_date));
     }
 
@@ -1202,10 +1415,7 @@ pub async fn generate_schedules(
     Ok(Redirect::back())
 }
 
-pub async fn store_attendance(
-    Authenticated(user): Authenticated<User>,
-    request: Request,
-) -> laravel::Result<Redirect> {
+pub async fn store_attendance(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Redirect> {
     user.require_permission("hrd.manage").await?;
     let form: StoreAttendanceInput = request.validate().await?;
     let att_date = parse_date_field(&form.attendance_date, "attendance_date")?;
@@ -1274,10 +1484,7 @@ pub async fn store_attendance(
     Ok(Redirect::back())
 }
 
-pub async fn store_leave(
-    Authenticated(user): Authenticated<User>,
-    request: Request,
-) -> laravel::Result<Redirect> {
+pub async fn store_leave(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Redirect> {
     user.require_permission("hrd.manage").await?;
     let form: StoreLeaveInput = request.validate().await?;
     let start_date = parse_date_field(&form.start_date, "start_date")?;
@@ -1495,11 +1702,10 @@ pub async fn store_disciplinary(
     };
 
     let emp_id = form.employee_id;
-    let emp_exists: i64 =
-        db::query!("SELECT COUNT(*) FROM employees WHERE id = {emp_id} AND deleted_at IS NULL")
-            .scalar()
-            .await?
-            .unwrap_or(0);
+    let emp_exists: i64 = db::query!("SELECT COUNT(*) FROM employees WHERE id = {emp_id} AND deleted_at IS NULL")
+        .scalar()
+        .await?
+        .unwrap_or(0);
     if emp_exists == 0 {
         invalid!(employee_id => "Karyawan tidak ditemukan.");
     }
@@ -1623,19 +1829,12 @@ pub async fn revoke_disciplinary(
     Ok(Redirect::back())
 }
 
-pub async fn store_training(
-    Authenticated(user): Authenticated<User>,
-    request: Request,
-) -> laravel::Result<Redirect> {
+pub async fn store_training(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Redirect> {
     user.require_permission("hrd.manage").await?;
     let form: StoreTrainingInput = request.validate().await?;
 
-    let (cat_str, _cat_label) = resolve_or_save_training_category(
-        &form.category,
-        form.custom_category.as_deref(),
-        user.id,
-    )
-    .await?;
+    let (cat_str, _cat_label) =
+        resolve_or_save_training_category(&form.category, form.custom_category.as_deref(), user.id).await?;
     let Some(tier) = TrainingTier::from_db(&form.training_tier) else {
         invalid!(training_tier => "Tingkat pelatihan harus certification, mandatory, atau routine.");
     };
@@ -1798,10 +1997,12 @@ async fn upsert_single_attendance(
     let mut early_leave_minutes: i16 = 0;
     let mut actual_work_minutes: i16 = 0;
 
-    let final_status = if let Some(st @ (AttendanceStatus::ExcusedLeave
-    | AttendanceStatus::SickVerified
-    | AttendanceStatus::UnexcusedAbsent
-    | AttendanceStatus::Holiday)) = explicit_status
+    let final_status = if let Some(
+        st @ (AttendanceStatus::ExcusedLeave
+        | AttendanceStatus::SickVerified
+        | AttendanceStatus::UnexcusedAbsent
+        | AttendanceStatus::Holiday),
+    ) = explicit_status
     {
         clock_in_t = None;
         clock_out_t = None;
@@ -1843,12 +2044,7 @@ async fn upsert_single_attendance(
         }
         if let (Some(cin), Some(cout)) = (clock_in_t, clock_out_t) {
             let gross = (cout - cin).num_minutes().max(0);
-            actual_work_minutes = (if gross > 240 {
-                (gross - break_min).max(0)
-            } else {
-                gross
-            })
-            .min(1440) as i16;
+            actual_work_minutes = (if gross > 240 { (gross - break_min).max(0) } else { gross }).min(1440) as i16;
         } else {
             actual_work_minutes = (sched_net_mins - late_minutes - early_leave_minutes).max(0);
         }

@@ -25,6 +25,38 @@ const RECALC_BATCH_SIZE: usize = 25;
 static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
 static IN_FLIGHT_RECALC_KEYS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static IN_FLIGHT_RECALC_PROFILES: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+static SCORING_PROGRESS: OnceLock<Mutex<HashMap<String, ScoringProgressSnapshot>>> = OnceLock::new();
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ScoringProgressSnapshot {
+    pub progress_key: String,
+    pub total: usize,
+    pub processed: usize,
+    pub complete: usize,
+    pub pending: usize,
+    pub percent: u8,
+    pub current_employee: Option<String>,
+    pub status: String,
+    pub message: String,
+    #[serde(skip_serializing)]
+    updated_at_epoch: i64,
+}
+
+fn progress_store() -> &'static Mutex<HashMap<String, ScoringProgressSnapshot>> {
+    SCORING_PROGRESS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn update_scoring_progress(snap: ScoringProgressSnapshot) {
+    let now = chrono::Utc::now().timestamp();
+    let mut guard = progress_store().lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, v| now - v.updated_at_epoch <= 300);
+    guard.insert(snap.progress_key.clone(), snap);
+}
+
+pub fn get_scoring_progress(key: &str) -> Option<ScoringProgressSnapshot> {
+    let guard = progress_store().lock().unwrap_or_else(|e| e.into_inner());
+    guard.get(key).cloned()
+}
 
 fn in_flight_keys() -> &'static Mutex<HashSet<String>> {
     IN_FLIGHT_RECALC_KEYS.get_or_init(|| Mutex::new(HashSet::new()))
@@ -242,6 +274,16 @@ pub async fn calculate_period(
     reason: &str,
     request: Option<&Request>,
 ) -> laravel::Result<PeriodCalculationSummary> {
+    calculate_period_with_progress(period_id, actor_id, reason, request, None).await
+}
+
+pub async fn calculate_period_with_progress(
+    period_id: i64,
+    actor_id: Option<i64>,
+    reason: &str,
+    request: Option<&Request>,
+    progress_key: Option<&str>,
+) -> laravel::Result<PeriodCalculationSummary> {
     let period = load_period(period_id).await?;
     if !matches!(period.status.as_str(), "open" | "reopened") {
         invalid!(
@@ -262,7 +304,7 @@ pub async fn calculate_period(
 
     let end_str = period.end_date.format("%Y-%m-%d").to_string();
     let emp_rows = db::query!(
-        "SELECT id FROM employees
+        "SELECT id, employee_code, full_name FROM employees
          WHERE deleted_at IS NULL
            AND employment_status IN ('active', 'probation')
            AND join_date <= CAST({end_str} AS date)
@@ -271,12 +313,34 @@ pub async fn calculate_period(
     .select()
     .await?;
 
+    let total_emps = emp_rows.len();
+    if let Some(pkey) = progress_key.filter(|k| !k.trim().is_empty()) {
+        update_scoring_progress(ScoringProgressSnapshot {
+            progress_key: pkey.to_string(),
+            total: total_emps,
+            processed: 0,
+            complete: 0,
+            pending: 0,
+            percent: 0,
+            current_employee: None,
+            status: "running".to_string(),
+            message: format!(
+                "Memulai kalkulasi {total_emps} karyawan aktif periode {}...",
+                period.code
+            ),
+            updated_at_epoch: chrono::Utc::now().timestamp(),
+        });
+    }
+
     let mut complete_count = 0usize;
     let mut pending_count = 0usize;
 
-    for er in &emp_rows {
+    for (idx, er) in emp_rows.iter().enumerate() {
         let eid: i64 = er.try_get("id")?;
-        let res = calculate_employee_with_period(
+        let ecode: String = er.try_get("employee_code")?;
+        let ename: String = er.try_get("full_name")?;
+
+        let step = calculate_employee_with_period(
             eid,
             &period,
             &run_id,
@@ -285,11 +349,54 @@ pub async fn calculate_period(
             "Kalkulasi otomatis batch periode EPMS",
             None,
         )
-        .await?;
+        .await;
+
+        let res = match step {
+            Ok(r) => r,
+            Err(err) => {
+                if let Some(pkey) = progress_key.filter(|k| !k.trim().is_empty()) {
+                    let processed = idx;
+                    let pct = (processed * 100).checked_div(total_emps).map_or(0, |p| p.min(99) as u8);
+                    update_scoring_progress(ScoringProgressSnapshot {
+                        progress_key: pkey.to_string(),
+                        total: total_emps,
+                        processed,
+                        complete: complete_count,
+                        pending: pending_count,
+                        percent: pct,
+                        current_employee: Some(format!("{ename} ({ecode})")),
+                        status: "error".to_string(),
+                        message: format!("Kalkulasi terhenti pada {ename} ({ecode})."),
+                        updated_at_epoch: chrono::Utc::now().timestamp(),
+                    });
+                }
+                return Err(err);
+            }
+        };
+
         if res.completeness_status == "complete" {
             complete_count += 1;
         } else {
             pending_count += 1;
+        }
+
+        if let Some(pkey) = progress_key.filter(|k| !k.trim().is_empty()) {
+            let processed = idx + 1;
+            let pct = (processed * 100)
+                .checked_div(total_emps)
+                .map_or(99, |p| p.min(99) as u8);
+            update_scoring_progress(ScoringProgressSnapshot {
+                progress_key: pkey.to_string(),
+                total: total_emps,
+                processed,
+                complete: complete_count,
+                pending: pending_count,
+                percent: pct,
+                current_employee: Some(format!("{ename} ({ecode})")),
+                status: "running".to_string(),
+                message: format!("Memproses {processed} / {total_emps} karyawan..."),
+                updated_at_epoch: chrono::Utc::now().timestamp(),
+            });
         }
     }
 
@@ -315,6 +422,21 @@ pub async fn calculate_period(
         request,
     )
     .await?;
+
+    if let Some(pkey) = progress_key.filter(|k| !k.trim().is_empty()) {
+        update_scoring_progress(ScoringProgressSnapshot {
+            progress_key: pkey.to_string(),
+            total: total_emps,
+            processed: total_emps,
+            complete: complete_count,
+            pending: pending_count,
+            percent: 100,
+            current_employee: None,
+            status: "done".to_string(),
+            message: format!("Selesai! {complete_count} lengkap, {pending_count} pending."),
+            updated_at_epoch: chrono::Utc::now().timestamp(),
+        });
+    }
 
     Ok(PeriodCalculationSummary {
         run_id,

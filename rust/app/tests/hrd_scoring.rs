@@ -1242,3 +1242,107 @@ async fn grace_period_special_shifts_alpha_cap_rounding_nulls_and_php_rust_parit
 
     Ok(())
 }
+
+#[laravel::test]
+async fn hrd_detail_modal_returns_employee_personal_logs_and_hides_empty_departments(
+    app: Application,
+) -> laravel::Result<()> {
+    let hr_mgr = User::factory().create().await?;
+    let model_type = SPATIE_USER_MODEL_TYPE;
+    db::query!(
+        "INSERT INTO permissions (id, name, guard_name) VALUES (1, 'hrd.view', 'web'), (2, 'hrd.manage', 'web')"
+    )
+    .insert()
+    .await?;
+    let mgr_id = hr_mgr.id;
+    db::query!(
+        "INSERT INTO model_has_permissions (permission_id, model_type, model_id)
+         VALUES (1, {model_type}, {mgr_id}), (2, {model_type}, {mgr_id})"
+    )
+    .insert()
+    .await?;
+
+    // Dept 1 has active employees; Dept 2 has 0 active employees and MUST be omitted from filter dropdown.
+    db::query!(
+        "INSERT INTO departments (id, code, name, is_active) VALUES
+            (1, 'SEW', 'Sewing', true),
+            (2, 'EMPTY', 'Departemen Kosong', true)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO positions (id, department_id, code, name, level, job_family, is_active)
+         VALUES (1, 1, 'OP-SEW', 'Operator Sewing', 1, 'production_sewing', true)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO employees (id, employee_code, nik, full_name, join_date, department_id, position_id, employment_status) VALUES
+            (95, 'YHS95095', '3200000000000095', 'Rani Detail HRD', '2024-01-01', 1, 1, 'active'),
+            (96, 'YHS96096', '3200000000000096', 'Budi Karyawan Lain', '2024-01-01', 1, 1, 'active')"
+    )
+    .insert()
+    .await?;
+
+    // Seed personal attendance, leave, SP, and training for Emp 95 (plus a record for Emp 96 that MUST NOT leak into Emp 95 detailLogs).
+    for eid in [95_i64, 96_i64] {
+        db::query!(
+            "INSERT INTO attendance_schedules (employee_id, work_date, scheduled_minutes, break_minutes, is_working_day)
+             VALUES ({eid}, '2026-11-05', 480, 60, true)"
+        )
+        .insert()
+        .await?;
+    }
+    db::query!(
+        "INSERT INTO attendance_records (employee_id, attendance_date, clock_in, clock_out, late_minutes, actual_work_minutes, status, notes) VALUES
+            (95, '2026-11-05', '07:20:00', '16:30:00', 0, 480, 'present', 'Hadir tepat waktu Rani'),
+            (96, '2026-11-05', '08:15:00', '16:30:00', 45, 435, 'late', 'Budi terlambat')"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO leave_records (employee_id, leave_type, start_date, end_date, total_days, reason, is_excused, approval_status) VALUES
+            (95, 'annual', '2026-11-10', '2026-11-11', 2, 'Urusan keluarga Rani', true, 'approved'),
+            (96, 'sick_doctor', '2026-11-12', '2026-11-12', 1, 'Sakit Budi', true, 'approved')"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO disciplinary_records (employee_id, letter_type, letter_number, issued_date, valid_until, violation_category, description, status) VALUES
+            (95, 'sp1', 'SP1-RANI-01', '2026-06-01', '2026-12-01', 'Kedisiplinan', 'Terlambat berulang', 'active'),
+            (96, 'sp2', 'SP2-BUDI-01', '2026-06-01', '2026-12-01', 'SOP', 'SP Budi', 'active')"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO training_records (employee_id, training_code, training_name, category, training_tier, scheduled_date, completed_date, is_mandatory, completion_status, score) VALUES
+            (95, 'TRN-RANI-01', 'Sertifikasi Obras Rani', 'technical', 'certification', '2026-10-01', '2026-10-02', true, 'completed', 92.50),
+            (96, 'TRN-BUDI-01', 'Pelatihan Budi', 'sop', 'routine', '2026-10-05', '2026-10-05', false, 'completed', NULL)"
+    )
+    .insert()
+    .await?;
+
+    app.get("/hrd?month=2026-11&detail=95")
+        .acting_as(&hr_mgr)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Hrd/Index")
+        .equals("departments.0.name", "Sewing")
+        .missing("departments.1")
+        .equals("detail.employee.id", 95)
+        .equals("detailLogs.attendance.0.employee_id", 95)
+        .equals("detailLogs.attendance.0.notes", "Hadir tepat waktu Rani")
+        .missing("detailLogs.attendance.1")
+        .equals("detailLogs.leaves.0.employee_id", 95)
+        .equals("detailLogs.leaves.0.reason", "Urusan keluarga Rani")
+        .missing("detailLogs.leaves.1")
+        .equals("detailLogs.disciplinary.0.employee_id", 95)
+        .equals("detailLogs.disciplinary.0.letter_number", "SP1-RANI-01")
+        .missing("detailLogs.disciplinary.1")
+        .equals("detailLogs.training.0.employee_id", 95)
+        .equals("detailLogs.training.0.training_code", "TRN-RANI-01")
+        .missing("detailLogs.training.1");
+
+    Ok(())
+}

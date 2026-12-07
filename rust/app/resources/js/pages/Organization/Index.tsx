@@ -1,7 +1,9 @@
 import { Head, router, usePage } from '@inertiajs/react';
-import { useState } from 'react';
+import { Search, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
 import Modal from '../../components/Modal';
+import { useLiveSearch } from '../../lib/useLiveSearch';
 
 interface DepartmentRow {
     id: number;
@@ -101,8 +103,21 @@ export default function OrganizationIndex({
     const toast = typeof flash.toast === 'string' ? flash.toast : null;
 
     const [search, setSearch] = useState(filters.search);
+    const [showEmptyDepts, setShowEmptyDepts] = useState(false);
     const [modal, setModal] = useState<ModalMode>(null);
     const [busy, setBusy] = useState(false);
+
+    const emptyDeptCount = useMemo(
+        () => departments.filter((d) => d.active_employees_count <= 0).length,
+        [departments],
+    );
+    const visibleDepartments = useMemo(
+        () =>
+            showEmptyDepts
+                ? departments
+                : departments.filter((d) => d.active_employees_count > 0),
+        [departments, showEmptyDepts],
+    );
 
     // Form state shared cleanly across modal types
     const [fCode, setFCode] = useState('');
@@ -117,12 +132,16 @@ export default function OrganizationIndex({
     const [fDesc, setFDesc] = useState('');
     const [fActive, setFActive] = useState(true);
 
-    function visitOrg(tab: string, q: string) {
+    function visitOrg(tab: string, q: string, replace = false) {
         const params: Record<string, string> = {};
         if (tab !== 'departments') params.tab = tab;
         if (q.trim()) params.search = q.trim();
-        router.get('/organization', params, { preserveState: true, preserveScroll: true });
+        router.get('/organization', params, { preserveState: true, preserveScroll: true, replace });
     }
+
+    useLiveSearch(search, filters.search, (next) => {
+        visitOrg(filters.tab, next, true);
+    });
 
     function openCreateModal() {
         setFCode('');
@@ -256,7 +275,7 @@ export default function OrganizationIndex({
     }
 
     const tabs = [
-        { id: 'departments', label: `Departemen (${departments.length})` },
+        { id: 'departments', label: `Departemen (${visibleDepartments.length})` },
         { id: 'sections', label: `Bagian / Section (${sections.length})` },
         { id: 'positions', label: `Jabatan (${positions.length})` },
         { id: 'locations', label: `Lokasi Kerja (${locations.length})` },
@@ -323,27 +342,49 @@ export default function OrganizationIndex({
                                 ))}
                             </div>
 
-                            <form
-                                onSubmit={(e) => {
-                                    e.preventDefault();
-                                    visitOrg(filters.tab, search);
-                                }}
-                                className="flex items-center gap-1 pb-3"
-                            >
-                                <input
-                                    type="text"
-                                    value={search}
-                                    onChange={(e) => setSearch(e.target.value)}
-                                    placeholder="Cari kode atau nama..."
-                                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs w-48"
-                                />
-                                <button
-                                    type="submit"
-                                    className="rounded-lg border border-slate-300 bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer"
-                                >
-                                    Cari
-                                </button>
-                            </form>
+                            <div className="flex flex-wrap items-center gap-2 pb-3">
+                                {filters.tab === 'departments' && emptyDeptCount > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowEmptyDepts((v) => !v)}
+                                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                                            showEmptyDepts
+                                                ? 'border-[#1E4D8C] bg-[#EEF4FC] text-[#1E4D8C]'
+                                                : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                                        }`}
+                                    >
+                                        {showEmptyDepts
+                                            ? `Sembunyikan departemen kosong (${emptyDeptCount})`
+                                            : `Tampilkan departemen kosong (${emptyDeptCount})`}
+                                    </button>
+                                )}
+                                <div className="relative flex items-center">
+                                    <Search
+                                        className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400"
+                                        aria-hidden="true"
+                                    />
+                                    <input
+                                        type="text"
+                                        value={search}
+                                        onChange={(e) => setSearch(e.target.value)}
+                                        placeholder="Cari kode atau nama..."
+                                        className="rounded-lg border border-slate-300 bg-white pl-8 pr-7 py-1.5 text-xs w-52 focus:border-[#1E4D8C] focus:outline-none focus:ring-1 focus:ring-[#1E4D8C]"
+                                    />
+                                    {search && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setSearch('');
+                                                visitOrg(filters.tab, '', true);
+                                            }}
+                                            aria-label="Hapus pencarian"
+                                            className="absolute right-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                        >
+                                            <X className="h-3.5 w-3.5" />
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
                         </div>
 
                         {/* Departments Table */}
@@ -361,7 +402,17 @@ export default function OrganizationIndex({
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
-                                        {departments.map((d) => (
+                                        {visibleDepartments.length === 0 ? (
+                                            <tr>
+                                                <td
+                                                    colSpan={canManage ? 6 : 5}
+                                                    className="px-4 py-8 text-center text-slate-500"
+                                                >
+                                                    Tidak ada departemen dengan karyawan aktif yang sesuai filter.
+                                                </td>
+                                            </tr>
+                                        ) : (
+                                        visibleDepartments.map((d) => (
                                             <tr key={d.id} className="hover:bg-slate-50/70">
                                                 <td className="px-4 py-2.5 font-mono font-semibold text-indigo-700">
                                                     {d.code}
@@ -409,7 +460,8 @@ export default function OrganizationIndex({
                                                     </td>
                                                 )}
                                             </tr>
-                                        ))}
+                                        ))
+                                        )}
                                     </tbody>
                                 </table>
                             </div>

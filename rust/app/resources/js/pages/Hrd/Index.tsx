@@ -1,10 +1,12 @@
 import { Head, router, usePage } from '@inertiajs/react';
-import { Trash2 } from 'lucide-react';
-import { FormEvent, useState } from 'react';
+import { Search, Trash2, X } from 'lucide-react';
+import { FormEvent, useEffect, useState } from 'react';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
 import ConfirmDeleteModal, { type DeleteTarget } from '../../components/ConfirmDeleteModal';
 import EmployeePicker from '../../components/EmployeePicker';
 import Modal from '../../components/Modal';
+import { formatDateId } from '../../lib/dateFormat';
+import { useLiveSearch } from '../../lib/useLiveSearch';
 
 interface DepartmentOption {
     id: number;
@@ -220,6 +222,13 @@ interface AbsenceExcelReport {
     unmatched_niks: string[];
 }
 
+interface EmployeeDetailLogs {
+    attendance: AttendanceLogRow[];
+    leaves: LeaveRow[];
+    disciplinary: DisciplinaryRow[];
+    training: TrainingRow[];
+}
+
 interface PageProps {
     auth: { user: SharedUser | null };
     canManage: boolean;
@@ -248,6 +257,7 @@ interface PageProps {
     disciplinary: Paginated<DisciplinaryRow> | null;
     training: Paginated<TrainingRow> | null;
     detail: ScoreRow | null;
+    detailLogs?: EmployeeDetailLogs | null;
     errors?: Record<string, string>;
     [key: string]: unknown;
 }
@@ -376,6 +386,7 @@ export default function HrdIndex({
     disciplinary,
     training,
     detail,
+    detailLogs = null,
 }: PageProps) {
     const categoryOptions =
         trainingCategories.length > 0 ? trainingCategories : TRAINING_CATEGORY_OPTIONS;
@@ -397,6 +408,17 @@ export default function HrdIndex({
             : null;
 
     const [searchInput, setSearchInput] = useState(filters.search);
+    const [detailTab, setDetailTab] = useState<
+        'indicators' | 'attendance' | 'leaves' | 'disciplinary' | 'training'
+    >('indicators');
+
+    useEffect(() => {
+        setDetailTab('indicators');
+    }, [detail?.employee.id]);
+
+    useLiveSearch(searchInput, filters.search, (next) => {
+        visitHrd({ search: next, page: 1 }, { replace: true });
+    });
     const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
     const [showFpModal, setShowFpModal] = useState(false);
     const [fpFile, setFpFile] = useState<File | null>(null);
@@ -650,7 +672,10 @@ export default function HrdIndex({
         );
     }
 
-    function visitHrd(overrides: Record<string, string | number | null | undefined>) {
+    function visitHrd(
+        overrides: Record<string, string | number | null | undefined>,
+        options?: { replace?: boolean },
+    ) {
         const merged: Record<string, string | number> = {};
         const nextMonth = overrides.month !== undefined ? overrides.month : filters.month;
         const nextTab = overrides.tab !== undefined ? overrides.tab : filters.tab;
@@ -670,7 +695,11 @@ export default function HrdIndex({
         if (nextPage && Number(nextPage) > 1) merged.page = nextPage;
         if (nextDetail) merged.detail = nextDetail;
 
-        router.get('/hrd', merged, { preserveState: true, preserveScroll: true });
+        router.get('/hrd', merged, {
+            preserveState: true,
+            preserveScroll: true,
+            replace: options?.replace ?? false,
+        });
     }
 
     function submitFingerprint(e: React.FormEvent) {
@@ -938,27 +967,32 @@ export default function HrdIndex({
                                         ))}
                                     </select>
                                 )}
-                                <form
-                                    onSubmit={(e) => {
-                                        e.preventDefault();
-                                        visitHrd({ search: searchInput, page: 1 });
-                                    }}
-                                    className="flex items-center gap-1"
-                                >
+                                <div className="relative flex items-center">
+                                    <Search
+                                        className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400"
+                                        aria-hidden="true"
+                                    />
                                     <input
                                         type="text"
                                         value={searchInput}
                                         onChange={(e) => setSearchInput(e.target.value)}
                                         placeholder="Cari Nama / NIK Karyawan..."
-                                        className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs w-48"
+                                        className="rounded-lg border border-slate-300 bg-white pl-8 pr-7 py-1.5 text-xs w-56 focus:border-[#1E4D8C] focus:outline-none focus:ring-1 focus:ring-[#1E4D8C]"
                                     />
-                                    <button
-                                        type="submit"
-                                        className="rounded-lg border border-slate-300 bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer"
-                                    >
-                                        Cari
-                                    </button>
-                                </form>
+                                    {searchInput && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setSearchInput('');
+                                                visitHrd({ search: '', page: 1 }, { replace: true });
+                                            }}
+                                            aria-label="Hapus pencarian"
+                                            className="absolute right-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                        >
+                                            <X className="h-3.5 w-3.5" />
+                                        </button>
+                                    )}
+                                </div>
                             </div>
                         </div>
 
@@ -989,9 +1023,18 @@ export default function HrdIndex({
                                             </tr>
                                         ) : (
                                             scores.rows.map(({ employee, evaluation }) => (
-                                                <tr key={employee.id} className="hover:bg-slate-50/80">
+                                                <tr
+                                                    key={employee.id}
+                                                    onClick={() =>
+                                                        visitHrd({
+                                                            page: filters.page,
+                                                            detail: employee.id,
+                                                        })
+                                                    }
+                                                    className="group cursor-pointer hover:bg-[#EEF4FC]/60 transition-colors"
+                                                >
                                                     <td className="px-4 py-3">
-                                                        <p className="font-semibold text-slate-900">
+                                                        <p className="font-semibold text-slate-900 group-hover:text-[#1E4D8C] group-hover:underline">
                                                             {employee.full_name}
                                                         </p>
                                                         <p className="text-[11px] font-mono text-slate-500">
@@ -1071,15 +1114,16 @@ export default function HrdIndex({
                                                     <td className="px-4 py-3 text-right">
                                                         <button
                                                             type="button"
-                                                            onClick={() =>
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
                                                                 visitHrd({
                                                                     page: filters.page,
                                                                     detail: employee.id,
-                                                                })
-                                                            }
+                                                                });
+                                                            }}
                                                             className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
                                                         >
-                                                            Rincian
+                                                            Rincian &amp; Log
                                                         </button>
                                                     </td>
                                                 </tr>
@@ -1125,12 +1169,23 @@ export default function HrdIndex({
                                                         {row.attendance_date}
                                                     </td>
                                                     <td className="px-4 py-2.5">
-                                                        <p className="font-semibold text-slate-900">
-                                                            {row.full_name}
-                                                        </p>
-                                                        <p className="text-[11px] font-mono text-slate-500">
-                                                            {row.employee_code}
-                                                        </p>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                visitHrd({
+                                                                    page: filters.page,
+                                                                    detail: row.employee_id,
+                                                                })
+                                                            }
+                                                            className="text-left group cursor-pointer"
+                                                        >
+                                                            <p className="font-semibold text-slate-900 group-hover:text-[#1E4D8C] group-hover:underline">
+                                                                {row.full_name}
+                                                            </p>
+                                                            <p className="text-[11px] font-mono text-slate-500">
+                                                                {row.employee_code}
+                                                            </p>
+                                                        </button>
                                                     </td>
                                                     <td className="px-4 py-2.5 text-slate-700">
                                                         {row.department_name}
@@ -1213,12 +1268,23 @@ export default function HrdIndex({
                                             leaves.rows.map((row) => (
                                                 <tr key={row.id} className="hover:bg-slate-50/80">
                                                     <td className="px-4 py-2.5">
-                                                        <p className="font-semibold text-slate-900">
-                                                            {row.full_name}
-                                                        </p>
-                                                        <p className="text-[11px] font-mono text-slate-500">
-                                                            {row.employee_code}
-                                                        </p>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                visitHrd({
+                                                                    page: filters.page,
+                                                                    detail: row.employee_id,
+                                                                })
+                                                            }
+                                                            className="text-left group cursor-pointer"
+                                                        >
+                                                            <p className="font-semibold text-slate-900 group-hover:text-[#1E4D8C] group-hover:underline">
+                                                                {row.full_name}
+                                                            </p>
+                                                            <p className="text-[11px] font-mono text-slate-500">
+                                                                {row.employee_code}
+                                                            </p>
+                                                        </button>
                                                     </td>
                                                     <td className="px-4 py-2.5 text-slate-700">
                                                         {row.department_name}
@@ -1325,13 +1391,24 @@ export default function HrdIndex({
                                             disciplinary.rows.map((row) => (
                                                 <tr key={row.id} className="hover:bg-slate-50/80">
                                                     <td className="px-4 py-2.5">
-                                                        <p className="font-semibold text-slate-900">
-                                                            {row.full_name}
-                                                        </p>
-                                                        <p className="text-[11px] font-mono text-slate-500">
-                                                            {row.employee_code} ·{' '}
-                                                            {row.department_name}
-                                                        </p>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                visitHrd({
+                                                                    page: filters.page,
+                                                                    detail: row.employee_id,
+                                                                })
+                                                            }
+                                                            className="text-left group cursor-pointer"
+                                                        >
+                                                            <p className="font-semibold text-slate-900 group-hover:text-[#1E4D8C] group-hover:underline">
+                                                                {row.full_name}
+                                                            </p>
+                                                            <p className="text-[11px] font-mono text-slate-500">
+                                                                {row.employee_code} ·{' '}
+                                                                {row.department_name}
+                                                            </p>
+                                                        </button>
                                                         {row.emp_sp_summary && (
                                                             <p className="mt-0.5 text-[10px] font-semibold text-amber-800">
                                                                 Total SP semasa kerja: {row.emp_sp_summary}
@@ -1442,13 +1519,24 @@ export default function HrdIndex({
                                             training.rows.map((row) => (
                                                 <tr key={row.id} className="hover:bg-slate-50/80">
                                                     <td className="px-4 py-2.5">
-                                                        <p className="font-semibold text-slate-900">
-                                                            {row.full_name}
-                                                        </p>
-                                                        <p className="text-[11px] font-mono text-slate-500">
-                                                            {row.employee_code} ·{' '}
-                                                            {row.department_name}
-                                                        </p>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                visitHrd({
+                                                                    page: filters.page,
+                                                                    detail: row.employee_id,
+                                                                })
+                                                            }
+                                                            className="text-left group cursor-pointer"
+                                                        >
+                                                            <p className="font-semibold text-slate-900 group-hover:text-[#1E4D8C] group-hover:underline">
+                                                                {row.full_name}
+                                                            </p>
+                                                            <p className="text-[11px] font-mono text-slate-500">
+                                                                {row.employee_code} ·{' '}
+                                                                {row.department_name}
+                                                            </p>
+                                                        </button>
                                                     </td>
                                                     <td className="px-4 py-2.5">
                                                         <p className="font-semibold text-slate-900">
@@ -1558,12 +1646,12 @@ export default function HrdIndex({
                 </main>
             </div>
 
-            {/* 7-Indicator Breakdown Modal */}
+            {/* 7-Indicator Breakdown + Personal Logs Modal */}
             <Modal
                 open={detail !== null}
                 onClose={() => visitHrd({ page: filters.page, detail: null })}
-                size="xl"
-                title={detail ? `Rincian 7 Indikator HRD — ${detail.employee.full_name}` : ''}
+                size="2xl"
+                title={detail ? `Profil & Rincian HRD — ${detail.employee.full_name}` : ''}
                 subtitle={
                     detail ? (
                         <span className="font-mono">
@@ -1589,6 +1677,7 @@ export default function HrdIndex({
             >
                 {detail && (
                     <div className="space-y-4">
+                        {/* Header Score Banner */}
                         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50 border border-slate-200 p-4">
                             <div>
                                 <p className="text-[11px] uppercase tracking-wider text-slate-500">
@@ -1621,84 +1710,441 @@ export default function HrdIndex({
                             </div>
                         </div>
 
-                        {detail.evaluation.missing_reasons.length > 0 && (
-                            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
-                                {detail.evaluation.missing_reasons.map((reason) => (
-                                    <p key={reason}>• {reason}</p>
-                                ))}
+                        {/* Sub-Tabs inside Detail Modal */}
+                        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-2.5">
+                            {(
+                                [
+                                    { id: 'indicators', label: 'Skor 7 Indikator', count: null },
+                                    {
+                                        id: 'attendance',
+                                        label: 'Log Absensi',
+                                        count: detailLogs?.attendance.length ?? 0,
+                                    },
+                                    {
+                                        id: 'leaves',
+                                        label: 'Cuti & Sakit Resmi',
+                                        count: detailLogs?.leaves.length ?? 0,
+                                    },
+                                    {
+                                        id: 'disciplinary',
+                                        label: 'Disiplin (SP)',
+                                        count: detailLogs?.disciplinary.length ?? 0,
+                                    },
+                                    {
+                                        id: 'training',
+                                        label: 'Pelatihan',
+                                        count: detailLogs?.training.length ?? 0,
+                                    },
+                                ] as const
+                            ).map((t) => {
+                                const active = detailTab === t.id;
+                                return (
+                                    <button
+                                        key={t.id}
+                                        type="button"
+                                        onClick={() => setDetailTab(t.id)}
+                                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                                            active
+                                                ? 'bg-[#1E4D8C] text-white shadow-xs'
+                                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                        }`}
+                                    >
+                                        <span>{t.label}</span>
+                                        {t.count !== null && (
+                                            <span
+                                                className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
+                                                    active
+                                                        ? 'bg-white/20 text-white'
+                                                        : 'bg-white text-slate-600'
+                                                }`}
+                                            >
+                                                {t.count}
+                                            </span>
+                                        )}
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        {/* Modal Tab 1: 7 Indikator */}
+                        {detailTab === 'indicators' && (
+                            <div className="space-y-4">
+                                {detail.evaluation.missing_reasons.length > 0 && (
+                                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+                                        {detail.evaluation.missing_reasons.map((reason) => (
+                                            <p key={reason}>• {reason}</p>
+                                        ))}
+                                    </div>
+                                )}
+
+                                <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                                    <table className="w-full text-left text-xs">
+                                        <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                            <tr>
+                                                <th className="px-3 py-2">Indikator</th>
+                                                <th className="px-3 py-2 text-right">Bobot</th>
+                                                <th className="px-3 py-2 text-right">Skor</th>
+                                                <th className="px-3 py-2 text-right">Kontribusi</th>
+                                                <th className="px-3 py-2">Rincian Operasional</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {detail.evaluation.indicators.map((ind) => (
+                                                <tr key={ind.code}>
+                                                    <td className="px-3 py-2.5">
+                                                        <p className="font-semibold text-slate-900">
+                                                            {ind.name}
+                                                        </p>
+                                                        <p className="text-[10px] font-mono text-slate-500">
+                                                            {ind.code}
+                                                        </p>
+                                                    </td>
+                                                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-600">
+                                                        {ind.weight_pct}%
+                                                    </td>
+                                                    <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900">
+                                                        {ind.score ?? '—'}
+                                                    </td>
+                                                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#1E4D8C]">
+                                                        {ind.weighted_score ?? '—'}
+                                                    </td>
+                                                    <td className="px-3 py-2.5 text-slate-600">
+                                                        {ind.detail}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-[11px] text-slate-600 space-y-1">
+                                    <p className="font-semibold text-slate-800">
+                                        Transparansi Formula &amp; Aturan Penalti HRD
+                                    </p>
+                                    <p>
+                                        • <strong>ATT (25%) / PNC (20%) / WHC (10%):</strong> Cuti &amp; sakit sah
+                                        tidak memotong skor; jadwal sebelum tanggal bergabung karyawan dikecualikan.
+                                        Toleransi keterlambatan 5 menit; pulang cepat bebas potongan saat target
+                                        output harian line tercapai. Alpha memengaruhi kehadiran progresif, rasio
+                                        tepat waktu, jam kerja efektif, serta Alpha Cap (&ge;3x Alpha).
+                                    </p>
+                                    <p>
+                                        • <strong>DSP (20%) &amp; REG (10%):</strong> Menghitung akumulasi surat
+                                        terverifikasi (<code>active</code>/<code>expired</code>) s.d. akhir periode;
+                                        surat dicabut/draf dikecualikan. SP1/SP2/SP3/Skorsing berdampak pada DSP
+                                        &amp; REG sesuai bobot masing-masing; Coaching hanya DSP; Pelanggaran PP
+                                        hanya REG.
+                                    </p>
+                                    <p>
+                                        • <strong>TRN (10%) &amp; ADM (5%):</strong> Pelatihan berlaku selamanya
+                                        dalam 3 tingkat (Sertifikasi &gt; Wajib/Drill &gt; Rutin) dengan penyelesaian
+                                        s.d. akhir periode. Berkas ADM memvalidasi 4 berkas inti (KTP, KK, Ijazah,
+                                        Kontrak/SK) yang masih berlaku pada periode penilaian.
+                                    </p>
+                                    <p className="text-slate-500">
+                                        Catatan pembulatan: Skor Total HRD menjumlahkan kontribusi presisi 4 desimal
+                                        sebelum dibulatkan ke 2 desimal (half-up), sehingga jumlah kolom kontribusi
+                                        tampilan dapat berselisih ±0,01.
+                                    </p>
+                                </div>
                             </div>
                         )}
 
-                        <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                            <table className="w-full text-left text-xs">
-                                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                                    <tr>
-                                        <th className="px-3 py-2">Indikator</th>
-                                        <th className="px-3 py-2 text-right">Bobot</th>
-                                        <th className="px-3 py-2 text-right">Skor</th>
-                                        <th className="px-3 py-2 text-right">Kontribusi</th>
-                                        <th className="px-3 py-2">Rincian Operasional</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100">
-                                    {detail.evaluation.indicators.map((ind) => (
-                                        <tr key={ind.code}>
-                                            <td className="px-3 py-2.5">
-                                                <p className="font-semibold text-slate-900">
-                                                    {ind.name}
-                                                </p>
-                                                <p className="text-[10px] font-mono text-slate-500">
-                                                    {ind.code}
-                                                </p>
-                                            </td>
-                                            <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-600">
-                                                {ind.weight_pct}%
-                                            </td>
-                                            <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900">
-                                                {ind.score ?? '—'}
-                                            </td>
-                                            <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#1E4D8C]">
-                                                {ind.weighted_score ?? '—'}
-                                            </td>
-                                            <td className="px-3 py-2.5 text-slate-600">
-                                                {ind.detail}
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
+                        {/* Modal Tab 2: Personal Log Absensi */}
+                        {detailTab === 'attendance' && (
+                            <div className="space-y-2">
+                                <p className="text-[11px] text-slate-500">
+                                    Menampilkan catatan absensi <strong>{detail.employee.full_name}</strong>{' '}
+                                    pada periode <strong>{filters.periodLabel}</strong>.
+                                </p>
+                                <div className="overflow-x-auto max-h-96 overflow-y-auto border border-slate-200 rounded-lg">
+                                    <table className="w-full text-left text-xs">
+                                        <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                            <tr>
+                                                <th className="px-3 py-2">Tanggal</th>
+                                                <th className="px-3 py-2 text-center">Masuk / Pulang</th>
+                                                <th className="px-3 py-2 text-center">Telat / Efektif</th>
+                                                <th className="px-3 py-2">Status</th>
+                                                <th className="px-3 py-2">Sumber</th>
+                                                <th className="px-3 py-2">Catatan</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {!detailLogs || detailLogs.attendance.length === 0 ? (
+                                                <tr>
+                                                    <td
+                                                        colSpan={6}
+                                                        className="px-3 py-8 text-center text-slate-500"
+                                                    >
+                                                        Belum ada log absensi pada periode {filters.periodLabel}.
+                                                    </td>
+                                                </tr>
+                                            ) : (
+                                                detailLogs.attendance.map((row) => (
+                                                    <tr key={row.id} className="hover:bg-slate-50/80">
+                                                        <td className="px-3 py-2 font-mono text-slate-800 whitespace-nowrap">
+                                                            {formatDateId(row.attendance_date)}
+                                                        </td>
+                                                        <td className="px-3 py-2 text-center font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                                                            {row.clock_in ?? '--:--'} /{' '}
+                                                            {row.clock_out ?? '--:--'}
+                                                        </td>
+                                                        <td className="px-3 py-2 text-center font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                                                            {row.late_minutes}m /{' '}
+                                                            {row.actual_work_minutes}m
+                                                        </td>
+                                                        <td className="px-3 py-2 whitespace-nowrap">
+                                                            <span
+                                                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${statusBadgeClass(row.status)}`}
+                                                            >
+                                                                {row.status_label}
+                                                            </span>
+                                                        </td>
+                                                        <td className="px-3 py-2 text-[11px] font-mono text-slate-500 whitespace-nowrap">
+                                                            {row.source}
+                                                            {row.is_locked ? ' [LOCK]' : ''}
+                                                        </td>
+                                                        <td className="px-3 py-2 text-slate-600 max-w-xs truncate">
+                                                            {row.notes || '—'}
+                                                        </td>
+                                                    </tr>
+                                                ))
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        )}
 
-                        <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-[11px] text-slate-600 space-y-1">
-                            <p className="font-semibold text-slate-800">
-                                Transparansi Formula &amp; Aturan Penalti HRD
-                            </p>
-                            <p>
-                                • <strong>ATT (25%) / PNC (20%) / WHC (10%):</strong> Cuti &amp; sakit sah
-                                tidak memotong skor; jadwal sebelum tanggal bergabung karyawan dikecualikan.
-                                Toleransi keterlambatan 5 menit; pulang cepat bebas potongan saat target
-                                output harian line tercapai. Alpha memengaruhi kehadiran progresif, rasio
-                                tepat waktu, jam kerja efektif, serta Alpha Cap (&ge;3x Alpha).
-                            </p>
-                            <p>
-                                • <strong>DSP (20%) &amp; REG (10%):</strong> Menghitung akumulasi surat
-                                terverifikasi (<code>active</code>/<code>expired</code>) s.d. akhir periode;
-                                surat dicabut/draf dikecualikan. SP1/SP2/SP3/Skorsing berdampak pada DSP
-                                &amp; REG sesuai bobot masing-masing; Coaching hanya DSP; Pelanggaran PP
-                                hanya REG.
-                            </p>
-                            <p>
-                                • <strong>TRN (10%) &amp; ADM (5%):</strong> Pelatihan berlaku selamanya
-                                dalam 3 tingkat (Sertifikasi &gt; Wajib/Drill &gt; Rutin) dengan penyelesaian
-                                s.d. akhir periode. Berkas ADM memvalidasi 4 berkas inti (KTP, KK, Ijazah,
-                                Kontrak/SK) yang masih berlaku pada periode penilaian.
-                            </p>
-                            <p className="text-slate-500">
-                                Catatan pembulatan: Skor Total HRD menjumlahkan kontribusi presisi 4 desimal
-                                sebelum dibulatkan ke 2 desimal (half-up), sehingga jumlah kolom kontribusi
-                                tampilan dapat berselisih ±0,01.
-                            </p>
-                        </div>
+                        {/* Modal Tab 3: Personal Cuti & Sakit Resmi */}
+                        {detailTab === 'leaves' && (
+                            <div className="space-y-2">
+                                <p className="text-[11px] text-slate-500">
+                                    Riwayat pengajuan cuti &amp; sakit resmi milik{' '}
+                                    <strong>{detail.employee.full_name}</strong>.
+                                </p>
+                                <div className="overflow-x-auto max-h-96 overflow-y-auto border border-slate-200 rounded-lg">
+                                    <table className="w-full text-left text-xs">
+                                        <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                            <tr>
+                                                <th className="px-3 py-2">Jenis</th>
+                                                <th className="px-3 py-2">Periode</th>
+                                                <th className="px-3 py-2 text-center">Hari</th>
+                                                <th className="px-3 py-2">Status</th>
+                                                <th className="px-3 py-2">Keterangan</th>
+                                                <th className="px-3 py-2 text-right">Lampiran</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {!detailLogs || detailLogs.leaves.length === 0 ? (
+                                                <tr>
+                                                    <td
+                                                        colSpan={6}
+                                                        className="px-3 py-8 text-center text-slate-500"
+                                                    >
+                                                        Tidak ada catatan cuti atau sakit resmi.
+                                                    </td>
+                                                </tr>
+                                            ) : (
+                                                detailLogs.leaves.map((row) => (
+                                                    <tr key={row.id} className="hover:bg-slate-50/80">
+                                                        <td className="px-3 py-2 font-medium text-slate-800 whitespace-nowrap">
+                                                            {row.leave_type_label}
+                                                        </td>
+                                                        <td className="px-3 py-2 font-mono text-slate-600 whitespace-nowrap">
+                                                            {formatDateId(row.start_date)} s/d{' '}
+                                                            {formatDateId(row.end_date)}
+                                                        </td>
+                                                        <td className="px-3 py-2 text-center font-mono font-semibold tabular-nums">
+                                                            {row.total_days}h
+                                                        </td>
+                                                        <td className="px-3 py-2 whitespace-nowrap">
+                                                            <span
+                                                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${statusBadgeClass(row.approval_status)}`}
+                                                            >
+                                                                {row.approval_status}
+                                                            </span>
+                                                        </td>
+                                                        <td className="px-3 py-2 text-slate-600 max-w-xs">
+                                                            {row.reason || '—'}
+                                                        </td>
+                                                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                                                            {row.has_document ? (
+                                                                <a
+                                                                    href={`/hrd/leaves/${row.id}/document`}
+                                                                    className="text-[#1E4D8C] hover:underline font-medium"
+                                                                >
+                                                                    Lihat
+                                                                </a>
+                                                            ) : (
+                                                                <span className="text-slate-400">—</span>
+                                                            )}
+                                                        </td>
+                                                    </tr>
+                                                ))
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Modal Tab 4: Personal Disiplin (SP) */}
+                        {detailTab === 'disciplinary' && (
+                            <div className="space-y-2">
+                                <p className="text-[11px] text-slate-500">
+                                    Riwayat surat peringatan (SP) &amp; tindakan disiplin sepanjang masa
+                                    kerja milik <strong>{detail.employee.full_name}</strong>.
+                                </p>
+                                <div className="overflow-x-auto max-h-96 overflow-y-auto border border-slate-200 rounded-lg">
+                                    <table className="w-full text-left text-xs">
+                                        <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                            <tr>
+                                                <th className="px-3 py-2">Jenis &amp; No. Surat</th>
+                                                <th className="px-3 py-2">Masa Berlaku</th>
+                                                <th className="px-3 py-2">Kategori &amp; Uraian</th>
+                                                <th className="px-3 py-2">Status</th>
+                                                <th className="px-3 py-2 text-right">Scan</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {!detailLogs || detailLogs.disciplinary.length === 0 ? (
+                                                <tr>
+                                                    <td
+                                                        colSpan={5}
+                                                        className="px-3 py-8 text-center text-slate-500"
+                                                    >
+                                                        Tidak ada catatan surat peringatan (SP). Rekam jejak disiplin bersih.
+                                                    </td>
+                                                </tr>
+                                            ) : (
+                                                detailLogs.disciplinary.map((row) => (
+                                                    <tr key={row.id} className="hover:bg-slate-50/80">
+                                                        <td className="px-3 py-2 whitespace-nowrap">
+                                                            <p className="font-semibold text-slate-900">
+                                                                {row.letter_type_label}
+                                                            </p>
+                                                            <p className="text-[11px] font-mono text-slate-500">
+                                                                {row.letter_number}
+                                                            </p>
+                                                        </td>
+                                                        <td className="px-3 py-2 font-mono text-slate-600 whitespace-nowrap">
+                                                            {formatDateId(row.issued_date)} s/d{' '}
+                                                            {row.valid_until
+                                                                ? formatDateId(row.valid_until)
+                                                                : '—'}
+                                                        </td>
+                                                        <td className="px-3 py-2">
+                                                            <p className="font-medium text-slate-800">
+                                                                {row.violation_category}
+                                                            </p>
+                                                            {row.description && (
+                                                                <p className="text-[11px] text-slate-500 mt-0.5">
+                                                                    {row.description}
+                                                                </p>
+                                                            )}
+                                                        </td>
+                                                        <td className="px-3 py-2 whitespace-nowrap">
+                                                            <span
+                                                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${statusBadgeClass(row.status)}`}
+                                                            >
+                                                                {row.status}
+                                                            </span>
+                                                        </td>
+                                                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                                                            {row.has_document ? (
+                                                                <a
+                                                                    href={`/hrd/disciplinary/${row.id}/document`}
+                                                                    className="text-[#1E4D8C] hover:underline font-medium"
+                                                                >
+                                                                    Scan SP
+                                                                </a>
+                                                            ) : (
+                                                                <span className="text-slate-400">—</span>
+                                                            )}
+                                                        </td>
+                                                    </tr>
+                                                ))
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Modal Tab 5: Personal Pelatihan */}
+                        {detailTab === 'training' && (
+                            <div className="space-y-2">
+                                <p className="text-[11px] text-slate-500">
+                                    Riwayat pelatihan &amp; sertifikasi (berlaku selamanya) milik{' '}
+                                    <strong>{detail.employee.full_name}</strong>.
+                                </p>
+                                <div className="overflow-x-auto max-h-96 overflow-y-auto border border-slate-200 rounded-lg">
+                                    <table className="w-full text-left text-xs">
+                                        <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                            <tr>
+                                                <th className="px-3 py-2">Pelatihan</th>
+                                                <th className="px-3 py-2">Tingkat</th>
+                                                <th className="px-3 py-2">Jadwal / Selesai</th>
+                                                <th className="px-3 py-2">Status</th>
+                                                <th className="px-3 py-2 text-right">Post-Test</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {!detailLogs || detailLogs.training.length === 0 ? (
+                                                <tr>
+                                                    <td
+                                                        colSpan={5}
+                                                        className="px-3 py-8 text-center text-slate-500"
+                                                    >
+                                                        Belum ada catatan pelatihan atau sertifikasi.
+                                                    </td>
+                                                </tr>
+                                            ) : (
+                                                detailLogs.training.map((row) => (
+                                                    <tr key={row.id} className="hover:bg-slate-50/80">
+                                                        <td className="px-3 py-2">
+                                                            <p className="font-semibold text-slate-900">
+                                                                {row.training_name}
+                                                            </p>
+                                                            <p className="text-[11px] font-mono text-slate-500">
+                                                                {row.training_code} ·{' '}
+                                                                {row.category_label ?? row.category}
+                                                            </p>
+                                                        </td>
+                                                        <td className="px-3 py-2 whitespace-nowrap">
+                                                            <span
+                                                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${tierBadgeClass(row.training_tier)}`}
+                                                            >
+                                                                {row.training_tier_label ??
+                                                                    row.training_tier}
+                                                            </span>
+                                                        </td>
+                                                        <td className="px-3 py-2 font-mono text-slate-600 whitespace-nowrap">
+                                                            {formatDateId(row.scheduled_date)}
+                                                            {row.completed_date
+                                                                ? ` → ${formatDateId(row.completed_date)}`
+                                                                : ''}
+                                                        </td>
+                                                        <td className="px-3 py-2 whitespace-nowrap">
+                                                            <span
+                                                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${statusBadgeClass(row.completion_status)}`}
+                                                            >
+                                                                {row.completion_status_label ??
+                                                                    row.completion_status}
+                                                            </span>
+                                                        </td>
+                                                        <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold">
+                                                            {row.score ?? '—'}
+                                                        </td>
+                                                    </tr>
+                                                ))
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 )}
             </Modal>

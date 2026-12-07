@@ -26,6 +26,7 @@ pub fn routes(route: &mut Router) {
 
         // Wave 5: Composite Scoring Engine, Snapshots, Historical, PKWTT, Ranking & Exports
         route.get("/scoring", scoring::scoring_index);
+        route.get("/scoring/progress/{key}", scoring::calculation_progress);
         route.post("/scoring/periods", scoring::create_period_action);
         route.post("/scoring/calculate", scoring::calculate_period_action);
         route.post("/scoring/recalculate/{id}", scoring::recalculate_result_action);

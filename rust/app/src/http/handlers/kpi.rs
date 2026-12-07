@@ -301,6 +301,7 @@ pub async fn index(
          FROM departments d
          LEFT JOIN employees e
            ON e.department_id = d.id
+          AND e.deleted_at IS NULL
           AND e.employment_status IN ('active', 'probation')
          GROUP BY d.id, d.code"
     )
@@ -583,9 +584,20 @@ pub async fn index(
         }
     }
 
-    let dept_rows = db::query!("SELECT id, code, name FROM departments WHERE is_active = true ORDER BY name ASC")
-        .select()
-        .await?;
+    let dept_rows = db::query!(
+        "SELECT d.id, d.code, d.name
+         FROM departments d
+         WHERE d.is_active = true
+           AND EXISTS (
+               SELECT 1 FROM employees e
+               WHERE e.department_id = d.id
+                 AND e.deleted_at IS NULL
+                 AND e.employment_status IN ('active', 'probation')
+           )
+         ORDER BY d.name ASC"
+    )
+    .select()
+    .await?;
     let mut departments = Vec::with_capacity(dept_rows.len());
     for r in dept_rows {
         departments.push(SimpleOrgOption {

@@ -1,5 +1,7 @@
 import { router } from '@inertiajs/react';
-import { FormEvent, useState } from 'react';
+import { Search, X } from 'lucide-react';
+import { useState } from 'react';
+import { useLiveSearch } from '../lib/useLiveSearch';
 import Modal from './Modal';
 
 export interface ModuleIndicatorScore {
@@ -119,7 +121,13 @@ export default function OpScoreBoard({
     const [deptInput, setDeptInput] = useState(departmentId ? String(departmentId) : '');
     const [modalRow, setModalRow] = useState<OpScoreRow | null>(board.detail);
 
-    function applyFilter(page = 1, nextDept = deptInput, nextMonth = monthInput, nextSearch = searchInput) {
+    function applyFilter(
+        page = 1,
+        nextDept = deptInput,
+        nextMonth = monthInput,
+        nextSearch = searchInput,
+        replace = false,
+    ) {
         const params: Record<string, string | number> = {
             month: nextMonth,
             tab: activeTab,
@@ -129,13 +137,12 @@ export default function OpScoreBoard({
         if (year) params.year = year;
         if (nextSearch.trim()) params.search = nextSearch.trim();
         if (!hideDepartmentFilter && nextDept) params.department_id = Number(nextDept);
-        router.get(baseUrl, params, { preserveState: true, preserveScroll: true });
+        router.get(baseUrl, params, { preserveState: true, preserveScroll: true, replace });
     }
 
-    function handleSearchSubmit(e: FormEvent) {
-        e.preventDefault();
-        applyFilter(1);
-    }
+    useLiveSearch(searchInput, search, (next) => {
+        applyFilter(1, deptInput, monthInput, next, true);
+    });
 
     return (
         <div className="space-y-4">
@@ -162,10 +169,7 @@ export default function OpScoreBoard({
             </div>
 
             {/* Filter Bar */}
-            <form
-                onSubmit={handleSearchSubmit}
-                className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs flex flex-wrap items-center gap-3 text-xs"
-            >
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs flex flex-wrap items-center gap-3 text-xs">
                 {!hidePeriodFilter && (
                     <input
                         type="month"
@@ -194,20 +198,33 @@ export default function OpScoreBoard({
                         ))}
                     </select>
                 )}
-                <input
-                    type="text"
-                    value={searchInput}
-                    onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder="Cari Nama / NIK Karyawan..."
-                    className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-1.5"
-                />
-                <button
-                    type="submit"
-                    className="rounded-lg bg-slate-900 px-4 py-1.5 font-medium text-white cursor-pointer"
-                >
-                    Terapkan
-                </button>
-            </form>
+                <div className="relative flex-1 min-w-[200px]">
+                    <Search
+                        className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400"
+                        aria-hidden="true"
+                    />
+                    <input
+                        type="text"
+                        value={searchInput}
+                        onChange={(e) => setSearchInput(e.target.value)}
+                        placeholder="Cari Nama / NIK Karyawan..."
+                        className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-7 py-1.5 focus:border-[#1E4D8C] focus:outline-none focus:ring-1 focus:ring-[#1E4D8C]"
+                    />
+                    {searchInput && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setSearchInput('');
+                                applyFilter(1, deptInput, monthInput, '', true);
+                            }}
+                            aria-label="Hapus pencarian"
+                            className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </button>
+                    )}
+                </div>
+            </div>
 
             {/* Employee Score Table */}
             <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-x-auto">

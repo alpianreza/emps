@@ -98,19 +98,16 @@ pub async fn index(
                 COALESCE(d.name, '—') AS dept_name
          FROM employees e
          LEFT JOIN departments d ON d.id = e.department_id
-         WHERE e.deleted_at IS NULL AND e.employment_status IN ('active', 'probation')
-         ORDER BY e.full_name ASC LIMIT 200"
+         WHERE e.deleted_at IS NULL
+           AND e.employment_status IN ('active', 'probation')
+           AND (CAST({dept_filter} AS bigint) IS NULL OR e.department_id = CAST({dept_filter} AS bigint))
+         ORDER BY e.full_name ASC
+         LIMIT 50"
     )
     .select()
     .await?;
-    let mut employees = Vec::new();
+    let mut employees = Vec::with_capacity(emp_rows.len());
     for r in emp_rows {
-        let did: i64 = r.try_get("department_id")?;
-        if let Some(df) = dept_filter
-            && did != df
-        {
-            continue;
-        }
         employees.push(EmployeeSelectOption {
             id: r.try_get("id")?,
             employee_code: r.try_get("employee_code")?,
@@ -119,10 +116,17 @@ pub async fn index(
         });
     }
 
-    let selected_employee_id = query
-        .employee_id
-        .and_then(|id| employees.iter().any(|e| e.id == id).then_some(id))
-        .or_else(|| employees.first().map(|e| e.id));
+    let selected_employee_id = query.employee_id.or_else(|| employees.first().map(|e| e.id));
+    let selected_employee_label: Option<String> = if let Some(seid) = selected_employee_id {
+        db::query!(
+            "SELECT CONCAT(full_name, ' (', employee_code, ')')
+             FROM employees WHERE id = {seid} AND deleted_at IS NULL LIMIT 1"
+        )
+        .scalar()
+        .await?
+    } else {
+        None
+    };
 
     let mut complete_count = 0usize;
     let mut pending_count = 0usize;
@@ -155,16 +159,22 @@ pub async fn index(
             "SELECT COUNT(*) FROM kartap_recommendations kr
              INNER JOIN employees e ON e.id = kr.employee_id
              WHERE kr.assessment_period_id = {spid}
-               AND kr.eligibility_passed = true"
+               AND kr.eligibility_passed = true
+               AND (CAST({dept_filter} AS bigint) IS NULL OR e.department_id = CAST({dept_filter} AS bigint))"
         )
         .scalar()
         .await?
         .unwrap_or(0);
 
-        snapshot_count = db::query!("SELECT COUNT(*) FROM assessment_snapshots WHERE assessment_period_id = {spid}")
-            .scalar()
-            .await?
-            .unwrap_or(0);
+        snapshot_count = db::query!(
+            "SELECT COUNT(*) FROM assessment_snapshots sn
+             INNER JOIN assessment_results r ON r.id = sn.assessment_result_id
+             WHERE sn.assessment_period_id = {spid}
+               AND (CAST({dept_filter} AS bigint) IS NULL OR r.department_id_at_period = CAST({dept_filter} AS bigint))"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
     }
 
     Ok(inertia::render(
@@ -178,6 +188,7 @@ pub async fn index(
             rankingBasis => basis,
             employees => employees,
             selectedEmployeeId => selected_employee_id,
+            selectedEmployeeLabel => selected_employee_label,
             stats => json!({
                 "complete_count": complete_count,
                 "pending_count": pending_count,

@@ -1,7 +1,9 @@
 import { Head, router } from '@inertiajs/react';
-import { FormEvent, useState } from 'react';
+import { Search, X } from 'lucide-react';
+import { useState } from 'react';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
 import Modal from '../../components/Modal';
+import { useLiveSearch } from '../../lib/useLiveSearch';
 
 interface AuditLogRow {
     id: number;
@@ -42,17 +44,21 @@ export default function AuditLogs({ filters, logs, actions, selectedLog }: PageP
     const [actionInput, setActionInput] = useState(filters.action ?? '');
     const [modalLog, setModalLog] = useState<AuditLogRow | null>(selectedLog);
 
-    function applyFilters(page = 1, nextAction = actionInput, nextSearch = searchInput) {
+    function applyFilters(
+        page = 1,
+        nextAction = actionInput,
+        nextSearch = searchInput,
+        replace = false,
+    ) {
         const params: Record<string, string | number> = { page };
         if (nextSearch.trim()) params.search = nextSearch.trim();
         if (nextAction) params.action = nextAction;
-        router.get('/audit-logs', params, { preserveState: true, preserveScroll: true });
+        router.get('/audit-logs', params, { preserveState: true, preserveScroll: true, replace });
     }
 
-    function handleFilterSubmit(e: FormEvent) {
-        e.preventDefault();
-        applyFilters(1);
-    }
+    useLiveSearch(searchInput, filters.search, (next) => {
+        applyFilters(1, actionInput, next, true);
+    });
 
     return (
         <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -69,17 +75,33 @@ export default function AuditLogs({ filters, logs, actions, selectedLog }: PageP
                     </div>
                 </div>
 
-                <form
-                    onSubmit={handleFilterSubmit}
-                    className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs flex flex-wrap items-center gap-3 text-xs"
-                >
-                    <input
-                        type="text"
-                        value={searchInput}
-                        onChange={(e) => setSearchInput(e.target.value)}
-                        placeholder="Cari aksi, model, alasan, aktor..."
-                        className="flex-1 min-w-[220px] rounded-lg border border-slate-300 px-3 py-1.5 focus:border-indigo-500 focus:outline-none"
-                    />
+                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs flex flex-wrap items-center gap-3 text-xs">
+                    <div className="relative flex-1 min-w-[220px]">
+                        <Search
+                            className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400"
+                            aria-hidden="true"
+                        />
+                        <input
+                            type="text"
+                            value={searchInput}
+                            onChange={(e) => setSearchInput(e.target.value)}
+                            placeholder="Cari aksi, model, alasan, aktor..."
+                            className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-7 py-1.5 focus:border-[#1E4D8C] focus:outline-none focus:ring-1 focus:ring-[#1E4D8C]"
+                        />
+                        {searchInput && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSearchInput('');
+                                    applyFilters(1, actionInput, '', true);
+                                }}
+                                aria-label="Hapus pencarian"
+                                className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                            >
+                                <X className="h-3.5 w-3.5" />
+                            </button>
+                        )}
+                    </div>
                     <select
                         value={actionInput}
                         onChange={(e) => {
@@ -95,13 +117,7 @@ export default function AuditLogs({ filters, logs, actions, selectedLog }: PageP
                             </option>
                         ))}
                     </select>
-                    <button
-                        type="submit"
-                        className="rounded-lg bg-slate-900 px-4 py-1.5 font-medium text-white hover:bg-slate-800 cursor-pointer"
-                    >
-                        Terapkan Filter
-                    </button>
-                </form>
+                </div>
 
                 <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-x-auto">
                     <table className="w-full text-left text-xs">

@@ -1481,9 +1481,9 @@ pub async fn export_hrd_summary_xlsx(
     let sp_rows = db::query!(
         "SELECT employee_id, letter_type, letter_number
          FROM disciplinary_records
-         WHERE status = 'active'
+         WHERE status IN ('active', 'expired')
            AND issued_date <= CAST({end_str} AS date)
-           AND (valid_until IS NULL OR valid_until >= CAST({start_str} AS date))"
+         ORDER BY issued_date ASC, id ASC"
     )
     .select()
     .await?;

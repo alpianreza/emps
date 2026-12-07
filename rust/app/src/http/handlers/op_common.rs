@@ -192,9 +192,20 @@ pub fn parse_ymd(raw: &str, field: &str) -> laravel::Result<NaiveDate> {
 
 pub async fn fetch_org_options()
 -> laravel::Result<(Vec<OpDepartmentOption>, Vec<OpSectionOption>, Vec<OpLocationOption>)> {
-    let dept_rows = db::query!("SELECT id, code, name FROM departments WHERE is_active = true ORDER BY name ASC")
-        .select()
-        .await?;
+    let dept_rows = db::query!(
+        "SELECT d.id, d.code, d.name
+         FROM departments d
+         WHERE d.is_active = true
+           AND EXISTS (
+               SELECT 1 FROM employees e
+               WHERE e.department_id = d.id
+                 AND e.deleted_at IS NULL
+                 AND e.employment_status IN ('active', 'probation')
+           )
+         ORDER BY d.name ASC"
+    )
+    .select()
+    .await?;
     let mut departments = Vec::with_capacity(dept_rows.len());
     for r in dept_rows {
         departments.push(OpDepartmentOption {
@@ -204,10 +215,21 @@ pub async fn fetch_org_options()
         });
     }
 
-    let sec_rows =
-        db::query!("SELECT id, department_id, code, name FROM sections WHERE is_active = true ORDER BY name ASC")
-            .select()
-            .await?;
+    let sec_rows = db::query!(
+        "SELECT s.id, s.department_id, s.code, s.name
+         FROM sections s
+         INNER JOIN departments d ON d.id = s.department_id AND d.is_active = true
+         WHERE s.is_active = true
+           AND EXISTS (
+               SELECT 1 FROM employees e
+               WHERE e.department_id = d.id
+                 AND e.deleted_at IS NULL
+                 AND e.employment_status IN ('active', 'probation')
+           )
+         ORDER BY s.name ASC"
+    )
+    .select()
+    .await?;
     let mut sections = Vec::with_capacity(sec_rows.len());
     for r in sec_rows {
         sections.push(OpSectionOption {
@@ -819,7 +841,13 @@ pub async fn fetch_line_profile(
         .into_iter()
         .map(|(position_name, (rank, count))| (rank, LinePositionBreakdown { position_name, count }))
         .collect();
-    pos_vec.sort_by(|a, b| (a.0, std::cmp::Reverse(a.1.count), &a.1.position_name).cmp(&(b.0, std::cmp::Reverse(b.1.count), &b.1.position_name)));
+    pos_vec.sort_by(|a, b| {
+        (a.0, std::cmp::Reverse(a.1.count), &a.1.position_name).cmp(&(
+            b.0,
+            std::cmp::Reverse(b.1.count),
+            &b.1.position_name,
+        ))
+    });
     let position_breakdown = pos_vec.into_iter().map(|(_, p)| p).collect();
 
     let total_att = att_present + att_late + att_excused + att_alpha;
@@ -924,11 +952,7 @@ pub async fn fetch_line_profile(
             let m: i32 = r.try_get("m")?;
             qc_by_m.insert(
                 m,
-                (
-                    r.try_get("insp_cnt")?,
-                    r.try_get("insp_sum")?,
-                    r.try_get("def_sum")?,
-                ),
+                (r.try_get("insp_cnt")?, r.try_get("insp_sum")?, r.try_get("def_sum")?),
             );
         }
 
@@ -1179,11 +1203,10 @@ pub async fn render_line_profile(
         .await?
     };
 
-    let dc_rows = db::query!(
-        "SELECT id, code, name, severity FROM defect_categories WHERE is_active = true ORDER BY code ASC"
-    )
-    .select()
-    .await?;
+    let dc_rows =
+        db::query!("SELECT id, code, name, severity FROM defect_categories WHERE is_active = true ORDER BY code ASC")
+            .select()
+            .await?;
     let mut defect_categories = Vec::with_capacity(dc_rows.len());
     for r in dc_rows {
         defect_categories.push(LineProfileDefectCategory {

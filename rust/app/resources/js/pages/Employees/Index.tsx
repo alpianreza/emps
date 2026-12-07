@@ -1,8 +1,10 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
+import { Search, X } from 'lucide-react';
 import { useState } from 'react';
 import AppHeader from '../../components/AppHeader';
 import EmployeePicker from '../../components/EmployeePicker';
 import Modal from '../../components/Modal';
+import { useLiveSearch } from '../../lib/useLiveSearch';
 
 interface SimpleOption {
     id: number;
@@ -83,6 +85,7 @@ interface PageProps {
         total: number;
     };
     departments: SimpleOption[];
+    allDepartments?: SimpleOption[];
     sections: SimpleOption[];
     positions: SimpleOption[];
     locations: SimpleOption[];
@@ -137,10 +140,13 @@ export default function EmployeesIndex({
     stats,
     employees,
     departments,
+    allDepartments,
     sections,
     positions,
     locations,
 }: PageProps) {
+    const formDepartments =
+        allDepartments && allDepartments.length > 0 ? allDepartments : departments;
     const page = usePage<PageProps>();
     const errors = page.props.errors ?? {};
     const flash = (page.flash ?? {}) as Record<string, unknown>;
@@ -199,7 +205,10 @@ export default function EmployeesIndex({
     const [mlFile, setMlFile] = useState<File | null>(null);
     const [mlIncludeExited, setMlIncludeExited] = useState(true);
 
-    function visitEmployees(overrides: Record<string, string | number | null | undefined>) {
+    function visitEmployees(
+        overrides: Record<string, string | number | null | undefined>,
+        options?: { replace?: boolean },
+    ) {
         const params: Record<string, string | number> = {};
         const q = overrides.search !== undefined ? overrides.search : searchInput;
         const d =
@@ -219,11 +228,19 @@ export default function EmployeesIndex({
         if (dk) params.duty_kind = dk;
         if (Number(pg) > 1) params.page = Number(pg);
 
-        router.get('/employees', params, { preserveState: true, preserveScroll: true });
+        router.get('/employees', params, {
+            preserveState: true,
+            preserveScroll: true,
+            replace: options?.replace ?? false,
+        });
     }
 
+    useLiveSearch(searchInput, filters.search, (next) => {
+        visitEmployees({ search: next, page: 1 }, { replace: true });
+    });
+
     function openCreateModal() {
-        const defaultDept = departments[0] ? String(departments[0].id) : '';
+        const defaultDept = formDepartments[0] ? String(formDepartments[0].id) : '';
         const matchingPos = positions.find((p) => String(p.department_id) === defaultDept);
         setFCode('');
         setFNik('');
@@ -560,27 +577,35 @@ export default function EmployeesIndex({
                                 ))}
                             </select>
 
-                            <form
-                                onSubmit={(e) => {
-                                    e.preventDefault();
-                                    visitEmployees({ search: searchInput, page: 1 });
-                                }}
-                                className="flex items-center gap-1 ml-auto"
-                            >
+                            <div className="relative flex items-center ml-auto">
+                                <Search
+                                    className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400"
+                                    aria-hidden="true"
+                                />
                                 <input
                                     type="text"
                                     value={searchInput}
                                     onChange={(e) => setSearchInput(e.target.value)}
                                     placeholder="Cari Nama / NIK Karyawan..."
-                                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs w-52"
+                                    className="rounded-lg border border-slate-300 bg-white pl-8 pr-7 py-1.5 text-xs w-56 focus:border-[#1E4D8C] focus:outline-none focus:ring-1 focus:ring-[#1E4D8C]"
                                 />
-                                <button
-                                    type="submit"
-                                    className="rounded-lg border border-slate-300 bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer"
-                                >
-                                    Cari
-                                </button>
-                            </form>
+                                {searchInput && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setSearchInput('');
+                                            visitEmployees(
+                                                { search: '', page: 1 },
+                                                { replace: true },
+                                            );
+                                        }}
+                                        aria-label="Hapus pencarian"
+                                        className="absolute right-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                    >
+                                        <X className="h-3.5 w-3.5" />
+                                    </button>
+                                )}
+                            </div>
                         </div>
 
                         <div className="overflow-x-auto">
@@ -820,7 +845,7 @@ export default function EmployeesIndex({
                                         }}
                                         className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
                                     >
-                                        {departments.map((d) => (
+                                        {formDepartments.map((d) => (
                                             <option key={d.id} value={d.id}>
                                                 {d.name}
                                             </option>
@@ -1250,7 +1275,7 @@ export default function EmployeesIndex({
                                     }}
                                     className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
                                 >
-                                    {departments.map((d) => (
+                                    {formDepartments.map((d) => (
                                         <option key={d.id} value={d.id}>
                                             {d.name}
                                         </option>

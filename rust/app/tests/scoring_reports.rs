@@ -1638,3 +1638,149 @@ async fn php_wave5_fractional_parity_verification(_app: Application) -> laravel:
 
     Ok(())
 }
+
+#[laravel::test]
+async fn scoring_progress_dept_scoped_stats_empty_dept_omission_and_reports_filters(
+    app: Application,
+) -> laravel::Result<()> {
+    seed_org_master().await?;
+    // Seed an empty active department (0 active employees) — MUST NOT appear in dropdowns.
+    db::query!("INSERT INTO departments (id, code, name, is_active) VALUES (99, 'ZERO', 'Departemen Kosong 0', true)")
+        .insert()
+        .await?;
+
+    seed_employee(5101, "YHS55101", "3205000000005101", "Dina Sewing", "2024-01-10").await?;
+    db::query!(
+        "INSERT INTO employees
+            (id, employee_code, nik, full_name, gender, join_date, department_id, section_id, position_id, work_location_id, employment_type, employment_status)
+         VALUES
+            (5102, 'YHS55102', '3205000000005102', 'Eko Cutting Pending', 'L', '2024-02-10', 2, 2, 3, 1, 'pkwt', 'active')"
+    )
+    .insert()
+    .await?;
+
+    let admin = User::factory().create().await?;
+    grant_permissions(
+        &admin,
+        &[
+            "scoring.view",
+            "scoring.run",
+            "kartap.view",
+            "kartap.review",
+            "ranking.view",
+            "reports.view",
+        ],
+    )
+    .await?;
+
+    let eff = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    save_profile(
+        ProfilePayload {
+            id: None,
+            code: "KPI-SEW-PROG".into(),
+            name: "Profil Sewing Progress".into(),
+            department_id: Some(1),
+            section_id: None,
+            position_id: None,
+            job_family: "sewing".into(),
+            description: None,
+            effective_date: eff,
+            is_active: true,
+        },
+        "Profil Sewing Progress",
+        Some(admin.id),
+        None,
+    )
+    .await?;
+
+    seed_all_six_sources_complete(5101, admin.id, 1, Some(1)).await?;
+
+    let period_id = create_period(
+        "PER-2026-11",
+        "November 2026",
+        "monthly",
+        NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+        Some(admin.id),
+        None,
+    )
+    .await?;
+
+    // 1. Run batch calculation with explicit progress_key and verify live JSON progress endpoint
+    let progress_key = "prog-test-2026-11";
+    app.post("/scoring/calculate")
+        .json(json!({
+            "period_id": period_id,
+            "reason": "Uji progress bar mesin skor",
+            "progress_key": progress_key,
+        }))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+
+    let prog_json: Value = app
+        .get(format!("/scoring/progress/{progress_key}"))
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(prog_json["status"], "done");
+    assert_eq!(prog_json["percent"], 100);
+    assert_eq!(prog_json["total"], 2);
+    assert_eq!(prog_json["processed"], 2);
+    assert_eq!(prog_json["complete"], 1);
+    assert_eq!(prog_json["pending"], 1);
+
+    // 2. Verify /scoring hides empty dept (id=99) and scopes stat cards to department_id=1
+    app.get(format!("/scoring?period_id={period_id}&department_id=1"))
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Scoring/Engine")
+        .equals("departments.0.name", "Cutting 1")
+        .equals("departments.1.name", "Sewing Line 1")
+        .missing("departments.2")
+        .equals("stats.complete_count", 1)
+        .equals("stats.pending_count", 0)
+        .equals("stats.snapshots_count", 1);
+
+    // 3. Generate PKWTT recommendations and verify paginated single-query /permanent-recommendations
+    generate_for_period(period_id, Some(admin.id), None).await?;
+    app.get(format!(
+        "/permanent-recommendations?period_id={period_id}&department_id=1"
+    ))
+    .acting_as(&admin)
+    .await
+    .assert_ok()
+    .assert_inertia()
+    .component("Scoring/PermanentRecommendations")
+    .equals("departments.0.name", "Cutting 1")
+    .equals("departments.1.name", "Sewing Line 1")
+    .missing("departments.2")
+    .equals("page", 1)
+    .equals("lastPage", 1)
+    .equals("total", 1)
+    .equals("rows.0.employee_code", "YHS55101");
+
+    // 4. Verify /reports hides empty dept, scopes eligible_count & snapshot_count to department_id,
+    //    and populates selectedEmployeeLabel when employee_id is given.
+    app.get(format!(
+        "/reports?period_id={period_id}&department_id=1&employee_id=5101"
+    ))
+    .acting_as(&admin)
+    .await
+    .assert_ok()
+    .assert_inertia()
+    .component("Reports/Center")
+    .equals("departments.0.name", "Cutting 1")
+    .equals("departments.1.name", "Sewing Line 1")
+    .missing("departments.2")
+    .equals("stats.complete_count", 1)
+    .equals("stats.pending_count", 0)
+    .equals("stats.eligible_count", 1)
+    .equals("stats.snapshot_count", 1)
+    .equals("selectedEmployeeLabel", "Dina Sewing (YHS55101)");
+
+    Ok(())
+}
