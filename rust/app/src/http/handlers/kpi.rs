@@ -16,7 +16,10 @@ use crate::kpi::{
     SourceWeightInput, UpdateIndicatorPayload,
 };
 use crate::models::User;
-use crate::scoring::engine::{WeightRecalcPreview, preview_profile_weight_recalculation, recalculate_profile_weights};
+use crate::scoring::engine::{
+    WeightRecalcPreview, preview_profile_weight_recalculation, recalculate_profile_weights,
+    start_kpi_dynamic_recalc_async,
+};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -91,6 +94,9 @@ pub struct SaveWeightsInput {
     five_s_weight: String,
     #[serde(default)]
     five_s_required: bool,
+    #[serde(default)]
+    auto_recalculate: bool,
+    progress_key: Option<String>,
 }
 
 #[laravel::input]
@@ -119,6 +125,9 @@ pub struct CreateIndicatorInput {
     formula_expression: String,
     parameters_json: Option<String>,
     change_notes: Option<String>,
+    #[serde(default)]
+    auto_recalculate: bool,
+    progress_key: Option<String>,
 }
 
 #[laravel::input]
@@ -138,6 +147,9 @@ pub struct UpdateIndicatorInput {
     is_active: bool,
     #[validate(required, min_length(5), max_length(500))]
     reason: String,
+    #[serde(default)]
+    auto_recalculate: bool,
+    progress_key: Option<String>,
 }
 
 #[laravel::input]
@@ -152,6 +164,17 @@ pub struct PublishFormulaInput {
     effective_date: String,
     #[validate(required, min_length(5), max_length(500))]
     change_notes: String,
+    #[serde(default)]
+    auto_recalculate: bool,
+    progress_key: Option<String>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct SyncSimplifiedInput {
+    #[serde(default)]
+    auto_recalculate: bool,
+    progress_key: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -778,15 +801,36 @@ pub async fn save_weights(
     )
     .await?;
 
-    // CONFIRM flow: compute read-only impact preview for admin approval; NEVER auto-recalculate.
-    let preview = preview_profile_weight_recalculation(profile_id, next_ver).await?;
-    inertia::flash("weightRecalcConfirm", &preview)?;
-    inertia::flash(
-        "toast",
-        format!(
-            "Bobot sumber versi v{next_ver} berhasil dipublikasikan (histori lama tetap utuh). Tinjau dialog konfirmasi untuk menjalankan rekalkulasi."
-        ),
-    )?;
+    if form.auto_recalculate && user.can("scoring.run").await? {
+        let job_key = start_kpi_dynamic_recalc_async(
+            Some(profile_id),
+            eff_date,
+            Some(user.id),
+            format!(
+                "Sinkronisasi dinamis otomatis setelah perubahan bobot v{next_ver}: {}",
+                form.change_notes.trim()
+            ),
+            form.progress_key.unwrap_or_default(),
+        )
+        .await?;
+        inertia::flash("kpiRecalcJobKey", job_key)?;
+        inertia::flash(
+            "toast",
+            format!(
+                "Bobot sumber versi v{next_ver} disimpan. Skor periode terbuka & histori sedang diselaraskan otomatis."
+            ),
+        )?;
+    } else {
+        // Manual CONFIRM flow: compute read-only impact preview for admin approval without auto-recalculating.
+        let preview = preview_profile_weight_recalculation(profile_id, next_ver).await?;
+        inertia::flash("weightRecalcConfirm", &preview)?;
+        inertia::flash(
+            "toast",
+            format!(
+                "Bobot sumber versi v{next_ver} berhasil dipublikasikan (histori lama tetap utuh). Tinjau dialog konfirmasi untuk menjalankan rekalkulasi."
+            ),
+        )?;
+    }
     Ok(Redirect::to(format!("/kpi?profile_id={profile_id}")))
 }
 
@@ -887,6 +931,7 @@ pub async fn store_indicator(
         None => json!({}),
     };
 
+    let ind_code = form.code.clone();
     kpi::create_indicator(
         CreateIndicatorPayload {
             profile_id,
@@ -911,7 +956,23 @@ pub async fn store_indicator(
     )
     .await?;
 
-    inertia::flash("toast", "Indikator KPI & formula v1 berhasil ditambahkan.")?;
+    if form.auto_recalculate && user.can("scoring.run").await? {
+        let job_key = start_kpi_dynamic_recalc_async(
+            Some(profile_id),
+            eff_date,
+            Some(user.id),
+            format!("Sinkronisasi dinamis otomatis setelah menambah indikator KPI {ind_code}."),
+            form.progress_key.unwrap_or_default(),
+        )
+        .await?;
+        inertia::flash("kpiRecalcJobKey", job_key)?;
+        inertia::flash(
+            "toast",
+            "Indikator KPI baru disimpan. Skor periode terbuka & histori sedang diselaraskan otomatis.",
+        )?;
+    } else {
+        inertia::flash("toast", "Indikator KPI & formula v1 berhasil ditambahkan.")?;
+    }
     Ok(Redirect::back())
 }
 
@@ -923,6 +984,12 @@ pub async fn update_indicator(
     user.require_permission("kpi.manage").await?;
     let form: UpdateIndicatorInput = request.validate().await?;
 
+    let profile_id: Option<i64> =
+        db::query!("SELECT assessment_profile_id FROM assessment_indicators WHERE id = {id} LIMIT 1")
+            .scalar()
+            .await?;
+
+    let reason_copy = form.reason.clone();
     kpi::update_indicator_metadata(
         id,
         UpdateIndicatorPayload {
@@ -941,7 +1008,29 @@ pub async fn update_indicator(
     )
     .await?;
 
-    inertia::flash("toast", "Metadata indikator KPI berhasil diperbarui.")?;
+    if form.auto_recalculate
+        && user.can("scoring.run").await?
+        && let Some(pid) = profile_id
+    {
+        let job_key = start_kpi_dynamic_recalc_async(
+            Some(pid),
+            NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
+            Some(user.id),
+            format!(
+                "Sinkronisasi dinamis otomatis setelah pembaruan indikator KPI: {}",
+                reason_copy.trim()
+            ),
+            form.progress_key.unwrap_or_default(),
+        )
+        .await?;
+        inertia::flash("kpiRecalcJobKey", job_key)?;
+        inertia::flash(
+            "toast",
+            "Indikator KPI diperbarui. Skor periode terbuka & histori sedang diselaraskan otomatis.",
+        )?;
+    } else {
+        inertia::flash("toast", "Metadata indikator KPI berhasil diperbarui.")?;
+    }
     Ok(Redirect::back())
 }
 
@@ -965,6 +1054,12 @@ pub async fn publish_formula(
         None => json!({}),
     };
 
+    let profile_id: Option<i64> =
+        db::query!("SELECT assessment_profile_id FROM assessment_indicators WHERE id = {indicator_id} LIMIT 1")
+            .scalar()
+            .await?;
+
+    let notes_copy = form.change_notes.clone();
     let next_ver = kpi::publish_formula_version(
         indicator_id,
         PublishFormulaPayload {
@@ -979,19 +1074,55 @@ pub async fn publish_formula(
     )
     .await?;
 
-    inertia::flash(
-        "toast",
-        format!("Formula versi {next_ver} dipublikasikan (versi lama tetap utuh untuk histori)."),
-    )?;
+    if form.auto_recalculate
+        && user.can("scoring.run").await?
+        && let Some(pid) = profile_id
+    {
+        let job_key = start_kpi_dynamic_recalc_async(
+            Some(pid),
+            eff_date,
+            Some(user.id),
+            format!(
+                "Sinkronisasi dinamis otomatis setelah pembaruan aturan/formula KPI v{next_ver}: {}",
+                notes_copy.trim()
+            ),
+            form.progress_key.unwrap_or_default(),
+        )
+        .await?;
+        inertia::flash("kpiRecalcJobKey", job_key)?;
+        inertia::flash(
+            "toast",
+            format!("Formula versi {next_ver} disimpan. Skor periode terbuka & histori sedang diselaraskan otomatis."),
+        )?;
+    } else {
+        inertia::flash(
+            "toast",
+            format!("Formula versi {next_ver} dipublikasikan (versi lama tetap utuh untuk histori)."),
+        )?;
+    }
     Ok(Redirect::back())
 }
 
 pub async fn sync_simplified(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Redirect> {
     user.require_permission("kpi.manage").await?;
+    let form: SyncSimplifiedInput = request.validate().await.unwrap_or(SyncSimplifiedInput {
+        auto_recalculate: false,
+        progress_key: None,
+    });
     let smv_enabled = governance::is_smv_enabled().await?;
-    let today = chrono::Local::now().date_naive();
 
-    let summary = kpi::sync_simplified_profiles(smv_enabled, today, Some(user.id), Some(&request)).await?;
+    // Use earliest open period's start_date so synced KPI rules immediately cover all open periods
+    let earliest_open_start: Option<String> = db::query!(
+        "SELECT TO_CHAR(MIN(start_date), 'YYYY-MM-DD') FROM assessment_periods WHERE status IN ('open', 'reopened')"
+    )
+    .scalar()
+    .await?;
+    let eff_date = earliest_open_start
+        .as_deref()
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+        .unwrap_or_else(|| chrono::Local::now().date_naive());
+
+    let summary = kpi::sync_simplified_profiles(smv_enabled, eff_date, Some(user.id), Some(&request)).await?;
 
     let toast = format!(
         "Sinkronisasi profil KPI ({}) selesai: {} profil diperbarui, {} dilewati.",
@@ -1001,6 +1132,18 @@ pub async fn sync_simplified(Authenticated(user): Authenticated<User>, request: 
     );
     inertia::flash("toast", toast)?;
     inertia::flash("syncSummary", &summary)?;
+
+    if form.auto_recalculate && user.can("scoring.run").await? {
+        let job_key = start_kpi_dynamic_recalc_async(
+            None,
+            eff_date,
+            Some(user.id),
+            "Sinkronisasi dinamis otomatis seluruh periode terbuka setelah sinkronisasi profil KPI.".to_string(),
+            form.progress_key.unwrap_or_default(),
+        )
+        .await?;
+        inertia::flash("kpiRecalcJobKey", job_key)?;
+    }
 
     Ok(Redirect::back())
 }

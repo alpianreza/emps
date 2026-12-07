@@ -181,11 +181,14 @@ export default function IePage({
     const kpiDeptOptions = kpiDepartments.length > 0 ? kpiDepartments : departments;
     const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
 
-    // Matrix tab view & filters
+    // Matrix tab view & filters (bounded height + pagination)
     const [matrixView, setMatrixView] = useState<'grid' | 'list'>('grid');
     const [matrixSearch, setMatrixSearch] = useState('');
     const [matrixLineFilter, setMatrixLineFilter] = useState('');
+    const [matrixPageSize, setMatrixPageSize] = useState(20);
+    const [matrixGridPage, setMatrixGridPage] = useState(1);
     const [matrixListPage, setMatrixListPage] = useState(1);
+    const [asmPage, setAsmPage] = useState(1);
     const importProg = useImportProgress();
 
     // Modal 1: Multi-Skill Batch Assessment (Grade A–D, optional photo & notes)
@@ -635,7 +638,24 @@ export default function IePage({
                     />
                 )}
 
-                {activeTab === 'matrix' && (
+                {activeTab === 'matrix' && (() => {
+                    const gridLastPage = Math.max(1, Math.ceil(pivotData.rows.length / matrixPageSize));
+                    const safeGridPage = Math.min(matrixGridPage, gridLastPage);
+                    const gridStart = (safeGridPage - 1) * matrixPageSize;
+                    const pagedGridRows = pivotData.rows.slice(
+                        gridStart,
+                        gridStart + matrixPageSize,
+                    );
+
+                    const listLastPage = Math.max(1, Math.ceil(filteredMatrix.length / matrixPageSize));
+                    const safeListPage = Math.min(matrixListPage, listLastPage);
+                    const listStart = (safeListPage - 1) * matrixPageSize;
+                    const pagedListRows = filteredMatrix.slice(
+                        listStart,
+                        listStart + matrixPageSize,
+                    );
+
+                    return (
                     <div className="space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
                             <div className="flex flex-wrap items-center gap-2.5 flex-1">
@@ -646,6 +666,7 @@ export default function IePage({
                                         value={matrixSearch}
                                         onChange={(e) => {
                                             setMatrixSearch(e.target.value);
+                                            setMatrixGridPage(1);
                                             setMatrixListPage(1);
                                         }}
                                         placeholder="Cari NIK, nama, atau mesin..."
@@ -656,6 +677,7 @@ export default function IePage({
                                     value={matrixLineFilter}
                                     onChange={(e) => {
                                         setMatrixLineFilter(e.target.value);
+                                        setMatrixGridPage(1);
                                         setMatrixListPage(1);
                                     }}
                                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
@@ -668,6 +690,21 @@ export default function IePage({
                                             {l.name}
                                         </option>
                                     ))}
+                                </select>
+                                <select
+                                    aria-label="Baris per halaman"
+                                    value={matrixPageSize}
+                                    onChange={(e) => {
+                                        setMatrixPageSize(Number(e.target.value));
+                                        setMatrixGridPage(1);
+                                        setMatrixListPage(1);
+                                    }}
+                                    className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700"
+                                >
+                                    <option value={15}>15 / hal</option>
+                                    <option value={20}>20 / hal</option>
+                                    <option value={50}>50 / hal</option>
+                                    <option value={100}>100 / hal</option>
                                 </select>
                                 <span className="text-[11px] text-slate-500">
                                     {matrixLineOptions.length} line · {pivotData.rows.length}{' '}
@@ -703,230 +740,301 @@ export default function IePage({
                         </div>
 
                         {matrixView === 'grid' ? (
-                            <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-x-auto">
-                                <table className="w-full text-left text-xs">
-                                    <thead className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500">
-                                        <tr>
-                                            <th className="px-3 py-2.5 w-10">No</th>
-                                            <th className="px-3 py-2.5 whitespace-nowrap">
-                                                Karyawan
-                                            </th>
-                                            <th className="px-3 py-2.5 whitespace-nowrap">
-                                                Line / Dept
-                                            </th>
-                                            {pivotData.columns.map((col) => (
-                                                <th
-                                                    key={col.id}
-                                                    className="px-2 py-2.5 text-center whitespace-nowrap"
-                                                >
-                                                    {col.name}
-                                                </th>
-                                            ))}
-                                            <th className="px-3 py-2.5 text-center whitespace-nowrap">
-                                                Rata-rata
-                                            </th>
-                                            <th className="px-3 py-2.5 text-center whitespace-nowrap">
-                                                Grade
-                                            </th>
-                                            {canManage && (
-                                                <th className="px-3 py-2.5 text-right whitespace-nowrap">
-                                                    Aksi
-                                                </th>
-                                            )}
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-100">
-                                        {pivotData.rows.length === 0 ? (
+                            <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+                                <div className="max-h-[60vh] overflow-auto">
+                                    <table className="w-full text-left text-xs border-collapse">
+                                        <thead className="sticky top-0 z-20 border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500 shadow-[0_1px_0_0_#e2e8f0]">
                                             <tr>
-                                                <td
-                                                    colSpan={pivotData.columns.length + (canManage ? 6 : 5)}
-                                                    className="px-4 py-8 text-center text-slate-400"
-                                                >
-                                                    Belum ada data Skill Matrix. Klik &ldquo;+
-                                                    Asesmen Skill (A–D)&rdquo; atau &ldquo;Import
-                                                    Excel/CSV&rdquo;.
-                                                </td>
+                                                <th className="sticky left-0 z-30 bg-slate-50 px-3 py-2.5 w-10">
+                                                    No
+                                                </th>
+                                                <th className="sticky left-10 z-30 bg-slate-50 px-3 py-2.5 whitespace-nowrap shadow-[1px_0_0_0_#e2e8f0]">
+                                                    Karyawan
+                                                </th>
+                                                <th className="px-3 py-2.5 whitespace-nowrap">
+                                                    Line / Dept
+                                                </th>
+                                                {pivotData.columns.map((col) => (
+                                                    <th
+                                                        key={col.id}
+                                                        className="px-2 py-2.5 text-center whitespace-nowrap"
+                                                    >
+                                                        {col.name}
+                                                    </th>
+                                                ))}
+                                                <th className="px-3 py-2.5 text-center whitespace-nowrap">
+                                                    Rata-rata
+                                                </th>
+                                                <th className="px-3 py-2.5 text-center whitespace-nowrap">
+                                                    Grade
+                                                </th>
+                                                {canManage && (
+                                                    <th className="px-3 py-2.5 text-right whitespace-nowrap">
+                                                        Aksi
+                                                    </th>
+                                                )}
                                             </tr>
-                                        ) : (
-                                            pivotData.rows.map((row, idx) => (
-                                                <tr
-                                                    key={row.employee_id}
-                                                    className="hover:bg-slate-50/70"
-                                                >
-                                                    <td className="px-3 py-2 font-mono text-slate-400">
-                                                        {idx + 1}
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {pagedGridRows.length === 0 ? (
+                                                <tr>
+                                                    <td
+                                                        colSpan={pivotData.columns.length + (canManage ? 6 : 5)}
+                                                        className="px-4 py-8 text-center text-slate-400"
+                                                    >
+                                                        Belum ada data Skill Matrix. Klik &ldquo;+
+                                                        Asesmen Skill (A–D)&rdquo; atau &ldquo;Import
+                                                        Excel/CSV&rdquo;.
                                                     </td>
-                                                    <td className="px-3 py-2 whitespace-nowrap">
-                                                        <div className="font-medium text-slate-900">
-                                                            {row.employee_name}
-                                                        </div>
-                                                        <div className="font-mono text-[10px] text-slate-500">
-                                                            {row.employee_code}
-                                                        </div>
-                                                    </td>
-                                                    <td className="px-3 py-2 whitespace-nowrap text-slate-600">
-                                                        {row.department_name}
-                                                    </td>
-                                                    {pivotData.columns.map((col) => {
-                                                        const cell = row.skills[col.id];
-                                                        return (
-                                                            <td
-                                                                key={col.id}
-                                                                className="px-2 py-2 text-center"
+                                                </tr>
+                                            ) : (
+                                                pagedGridRows.map((row, idx) => (
+                                                    <tr
+                                                        key={row.employee_id}
+                                                        className="group hover:bg-slate-50"
+                                                    >
+                                                        <td className="sticky left-0 z-10 bg-white group-hover:bg-slate-50 px-3 py-2 font-mono text-slate-400">
+                                                            {gridStart + idx + 1}
+                                                        </td>
+                                                        <td className="sticky left-10 z-10 bg-white group-hover:bg-slate-50 px-3 py-2 whitespace-nowrap shadow-[1px_0_0_0_#f1f5f9]">
+                                                            <div className="font-medium text-slate-900">
+                                                                {row.employee_name}
+                                                            </div>
+                                                            <div className="font-mono text-[10px] text-slate-500">
+                                                                {row.employee_code}
+                                                            </div>
+                                                        </td>
+                                                        <td className="px-3 py-2 whitespace-nowrap text-slate-600">
+                                                            {row.department_name}
+                                                        </td>
+                                                        {pivotData.columns.map((col) => {
+                                                            const cell = row.skills[col.id];
+                                                            return (
+                                                                <td
+                                                                    key={col.id}
+                                                                    className="px-2 py-2 text-center"
+                                                                >
+                                                                    {cell ? (
+                                                                        <span
+                                                                            className={`inline-flex h-6 w-6 items-center justify-center rounded-md border font-mono text-[11px] font-bold ${skillGradeBadgeClass(
+                                                                                cell.level,
+                                                                            )}`}
+                                                                        >
+                                                                            {skillGradeLabel(cell.level)}
+                                                                        </span>
+                                                                    ) : (
+                                                                        <span className="text-slate-300">
+                                                                            —
+                                                                        </span>
+                                                                    )}
+                                                                </td>
+                                                            );
+                                                        })}
+                                                        <td className="px-3 py-2 text-center font-mono font-semibold text-slate-700">
+                                                            {row.avgScore.toFixed(1)}%
+                                                        </td>
+                                                        <td className="px-3 py-2 text-center">
+                                                            <span
+                                                                className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-bold ${skillGradeBadgeClass(
+                                                                    row.overallGrade,
+                                                                )}`}
                                                             >
-                                                                {cell ? (
-                                                                    <span
-                                                                        className={`inline-flex h-6 w-6 items-center justify-center rounded-md border font-mono text-[11px] font-bold ${skillGradeBadgeClass(
-                                                                            cell.level,
-                                                                        )}`}
-                                                                    >
-                                                                        {skillGradeLabel(cell.level)}
-                                                                    </span>
-                                                                ) : (
-                                                                    <span className="text-slate-300">
-                                                                        —
-                                                                    </span>
-                                                                )}
+                                                                {skillGradeLabel(row.overallGrade)}
+                                                            </span>
+                                                        </td>
+                                                        {canManage && (
+                                                            <td className="px-3 py-2 text-right whitespace-nowrap">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        openBatchModalForEmployee(
+                                                                            row.employee_id,
+                                                                            `${row.employee_code} — ${row.employee_name}`,
+                                                                        )
+                                                                    }
+                                                                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                                                >
+                                                                    <PencilLine
+                                                                        className="h-3 w-3"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                    Nilai
+                                                                </button>
                                                             </td>
-                                                        );
-                                                    })}
-                                                    <td className="px-3 py-2 text-center font-mono font-semibold text-slate-700">
-                                                        {row.avgScore.toFixed(1)}%
-                                                    </td>
-                                                    <td className="px-3 py-2 text-center">
-                                                        <span
-                                                            className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-bold ${skillGradeBadgeClass(
-                                                                row.overallGrade,
-                                                            )}`}
-                                                        >
-                                                            {skillGradeLabel(row.overallGrade)}
-                                                        </span>
-                                                    </td>
-                                                    {canManage && (
-                                                        <td className="px-3 py-2 text-right whitespace-nowrap">
-                                                            <button
-                                                                type="button"
-                                                                onClick={() =>
-                                                                    openBatchModalForEmployee(
-                                                                        row.employee_id,
-                                                                        `${row.employee_code} — ${row.employee_name}`,
-                                                                    )
-                                                                }
-                                                                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                                                            >
-                                                                <PencilLine
-                                                                    className="h-3 w-3"
-                                                                    aria-hidden="true"
-                                                                />
-                                                                Nilai
-                                                            </button>
-                                                        </td>
-                                                    )}
-                                                </tr>
-                                            ))
-                                        )}
-                                    </tbody>
-                                </table>
-                            </div>
-                        ) : (
-                            <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-x-auto">
-                                <table className="w-full text-left text-xs">
-                                    <thead className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500">
-                                        <tr>
-                                            <th className="px-4 py-2.5">Karyawan</th>
-                                            <th className="px-4 py-2.5">Line / Dept</th>
-                                            <th className="px-4 py-2.5">Kompetensi</th>
-                                            <th className="px-4 py-2.5">Grade / Skor</th>
-                                            <th className="px-4 py-2.5">Tanggal Asesmen</th>
-                                            {canManage && (
-                                                <th className="px-4 py-2.5 text-right">Aksi</th>
+                                                        )}
+                                                    </tr>
+                                                ))
                                             )}
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-100">
-                                        {filteredMatrix.length === 0 ? (
-                                            <tr>
-                                                <td
-                                                    colSpan={canManage ? 6 : 5}
-                                                    className="px-4 py-8 text-center text-slate-400"
-                                                >
-                                                    Belum ada catatan Skill Matrix terverifikasi.
-                                                </td>
-                                            </tr>
-                                        ) : (
-                                            filteredMatrix
-                                                .slice(
-                                                    (matrixListPage - 1) * 100,
-                                                    matrixListPage * 100,
-                                                )
-                                                .map((m) => (
-                                                <tr key={m.id}>
-                                                    <td className="px-4 py-2.5">
-                                                        {m.employee_name} ({m.employee_code})
-                                                    </td>
-                                                    <td className="px-4 py-2.5 text-slate-600">
-                                                        {m.employee_department_name}
-                                                    </td>
-                                                    <td className="px-4 py-2.5">
-                                                        <span className="font-medium text-slate-900">
-                                                            {m.category_name}
-                                                        </span>{' '}
-                                                        <span className="text-[11px] text-slate-500">
-                                                            ({skillTypeLabel(m.skill_type)})
-                                                        </span>
-                                                    </td>
-                                                    <td className="px-4 py-2.5 font-mono">
-                                                        <span
-                                                            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${skillGradeBadgeClass(
-                                                                m.current_level,
-                                                            )}`}
-                                                        >
-                                                            Grade {skillGradeLabel(m.current_level)}
-                                                        </span>{' '}
-                                                        <span className="text-slate-600">
-                                                            ({m.current_score}%)
-                                                        </span>
-                                                    </td>
-                                                    <td className="px-4 py-2.5 font-mono">
-                                                        {formatDateId(m.last_assessed_at)}
-                                                    </td>
-                                                    {canManage && (
-                                                        <td className="px-4 py-2.5 text-right">
-                                                            <button
-                                                                type="button"
-                                                                onClick={() =>
-                                                                    setDeleteTarget({
-                                                                        url: `/ie/matrix/${m.id}/delete`,
-                                                                        title: 'Hapus Entri Skill Matrix',
-                                                                        description: `Hapus kompetensi "${m.category_name}" (Grade ${skillGradeLabel(m.current_level)}) milik ${m.employee_name} (${m.employee_code}) beserta riwayat asesmennya?`,
-                                                                    })
-                                                                }
-                                                                className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50/70 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
-                                                            >
-                                                                <Trash2
-                                                                    className="h-3 w-3"
-                                                                    aria-hidden="true"
-                                                                />
-                                                                Hapus
-                                                            </button>
-                                                        </td>
-                                                    )}
-                                                </tr>
-                                            ))
-                                        )}
-                                    </tbody>
-                                </table>
-                                {filteredMatrix.length > 100 && (
-                                    <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50/60 px-4 py-2.5 text-xs text-slate-600">
+                                        </tbody>
+                                    </table>
+                                </div>
+                                {pivotData.rows.length > 0 && (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/80 px-4 py-2.5 text-xs text-slate-600">
                                         <span>
-                                            Menampilkan {(matrixListPage - 1) * 100 + 1}–
-                                            {Math.min(matrixListPage * 100, filteredMatrix.length)}{' '}
-                                            dari {filteredMatrix.length} entri skill
+                                            Menampilkan <strong>{gridStart + 1}</strong>–
+                                            <strong>
+                                                {Math.min(
+                                                    gridStart + matrixPageSize,
+                                                    pivotData.rows.length,
+                                                )}
+                                            </strong>{' '}
+                                            dari <strong>{pivotData.rows.length}</strong> karyawan
                                         </span>
                                         <div className="flex items-center gap-1.5">
                                             <button
                                                 type="button"
-                                                disabled={matrixListPage <= 1}
+                                                disabled={safeGridPage <= 1}
+                                                onClick={() => setMatrixGridPage(1)}
+                                                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                                            >
+                                                « Awal
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={safeGridPage <= 1}
+                                                onClick={() =>
+                                                    setMatrixGridPage((p) => Math.max(1, p - 1))
+                                                }
+                                                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                                            >
+                                                Sebelumnya
+                                            </button>
+                                            <span className="font-mono text-[11px] px-1.5">
+                                                Hal {safeGridPage} / {gridLastPage}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                disabled={safeGridPage >= gridLastPage}
+                                                onClick={() =>
+                                                    setMatrixGridPage((p) =>
+                                                        Math.min(gridLastPage, p + 1),
+                                                    )
+                                                }
+                                                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                                            >
+                                                Berikutnya
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={safeGridPage >= gridLastPage}
+                                                onClick={() => setMatrixGridPage(gridLastPage)}
+                                                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                                            >
+                                                Akhir »
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        ) : (
+                            <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+                                <div className="max-h-[60vh] overflow-auto">
+                                    <table className="w-full text-left text-xs">
+                                        <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500 shadow-[0_1px_0_0_#e2e8f0]">
+                                            <tr>
+                                                <th className="px-4 py-2.5">Karyawan</th>
+                                                <th className="px-4 py-2.5">Line / Dept</th>
+                                                <th className="px-4 py-2.5">Kompetensi</th>
+                                                <th className="px-4 py-2.5">Grade / Skor</th>
+                                                <th className="px-4 py-2.5">Tanggal Asesmen</th>
+                                                {canManage && (
+                                                    <th className="px-4 py-2.5 text-right">Aksi</th>
+                                                )}
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {pagedListRows.length === 0 ? (
+                                                <tr>
+                                                    <td
+                                                        colSpan={canManage ? 6 : 5}
+                                                        className="px-4 py-8 text-center text-slate-400"
+                                                    >
+                                                        Belum ada catatan Skill Matrix terverifikasi.
+                                                    </td>
+                                                </tr>
+                                            ) : (
+                                                pagedListRows.map((m) => (
+                                                    <tr key={m.id} className="hover:bg-slate-50">
+                                                        <td className="px-4 py-2.5">
+                                                            {m.employee_name} ({m.employee_code})
+                                                        </td>
+                                                        <td className="px-4 py-2.5 text-slate-600">
+                                                            {m.employee_department_name}
+                                                        </td>
+                                                        <td className="px-4 py-2.5">
+                                                            <span className="font-medium text-slate-900">
+                                                                {m.category_name}
+                                                            </span>{' '}
+                                                            <span className="text-[11px] text-slate-500">
+                                                                ({skillTypeLabel(m.skill_type)})
+                                                            </span>
+                                                        </td>
+                                                        <td className="px-4 py-2.5 font-mono">
+                                                            <span
+                                                                className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${skillGradeBadgeClass(
+                                                                    m.current_level,
+                                                                )}`}
+                                                            >
+                                                                Grade {skillGradeLabel(m.current_level)}
+                                                            </span>{' '}
+                                                            <span className="text-slate-600">
+                                                                ({m.current_score}%)
+                                                            </span>
+                                                        </td>
+                                                        <td className="px-4 py-2.5 font-mono">
+                                                            {formatDateId(m.last_assessed_at)}
+                                                        </td>
+                                                        {canManage && (
+                                                            <td className="px-4 py-2.5 text-right">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        setDeleteTarget({
+                                                                            url: `/ie/matrix/${m.id}/delete`,
+                                                                            title: 'Hapus Entri Skill Matrix',
+                                                                            description: `Hapus kompetensi "${m.category_name}" (Grade ${skillGradeLabel(m.current_level)}) milik ${m.employee_name} (${m.employee_code}) beserta riwayat asesmennya?`,
+                                                                        })
+                                                                    }
+                                                                    className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50/70 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                                                                >
+                                                                    <Trash2
+                                                                        className="h-3 w-3"
+                                                                        aria-hidden="true"
+                                                                    />
+                                                                    Hapus
+                                                                </button>
+                                                            </td>
+                                                        )}
+                                                    </tr>
+                                                ))
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+                                {filteredMatrix.length > 0 && (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/80 px-4 py-2.5 text-xs text-slate-600">
+                                        <span>
+                                            Menampilkan <strong>{listStart + 1}</strong>–
+                                            <strong>
+                                                {Math.min(
+                                                    listStart + matrixPageSize,
+                                                    filteredMatrix.length,
+                                                )}
+                                            </strong>{' '}
+                                            dari <strong>{filteredMatrix.length}</strong> entri skill
+                                        </span>
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                disabled={safeListPage <= 1}
+                                                onClick={() => setMatrixListPage(1)}
+                                                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                                            >
+                                                « Awal
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={safeListPage <= 1}
                                                 onClick={() =>
                                                     setMatrixListPage((p) => Math.max(1, p - 1))
                                                 }
@@ -934,27 +1042,28 @@ export default function IePage({
                                             >
                                                 Sebelumnya
                                             </button>
-                                            <span className="font-mono text-[11px] px-1">
-                                                Hal {matrixListPage} /{' '}
-                                                {Math.ceil(filteredMatrix.length / 100)}
+                                            <span className="font-mono text-[11px] px-1.5">
+                                                Hal {safeListPage} / {listLastPage}
                                             </span>
                                             <button
                                                 type="button"
-                                                disabled={
-                                                    matrixListPage >=
-                                                    Math.ceil(filteredMatrix.length / 100)
-                                                }
+                                                disabled={safeListPage >= listLastPage}
                                                 onClick={() =>
                                                     setMatrixListPage((p) =>
-                                                        Math.min(
-                                                            Math.ceil(filteredMatrix.length / 100),
-                                                            p + 1,
-                                                        ),
+                                                        Math.min(listLastPage, p + 1),
                                                     )
                                                 }
                                                 className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
                                             >
                                                 Berikutnya
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={safeListPage >= listLastPage}
+                                                onClick={() => setMatrixListPage(listLastPage)}
+                                                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                                            >
+                                                Akhir »
                                             </button>
                                         </div>
                                     </div>
@@ -962,119 +1071,163 @@ export default function IePage({
                             </div>
                         )}
                     </div>
-                )}
+                    );
+                })()}
 
-                {activeTab === 'assessments' && (
-                    <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-x-auto">
-                        <table className="w-full text-left text-xs">
-                            <thead className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500">
-                                <tr>
-                                    <th className="px-4 py-2.5">Tanggal</th>
-                                    <th className="px-4 py-2.5">Karyawan</th>
-                                    <th className="px-4 py-2.5">Kompetensi &amp; Perubahan</th>
-                                    <th className="px-4 py-2.5">Status</th>
-                                    <th className="px-4 py-2.5 text-right">Aksi</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100">
-                                {assessments.length === 0 ? (
+                {activeTab === 'assessments' && (() => {
+                    const asmPerPage = 25;
+                    const asmLastPage = Math.max(1, Math.ceil(assessments.length / asmPerPage));
+                    const safeAsmPage = Math.min(asmPage, asmLastPage);
+                    const asmStart = (safeAsmPage - 1) * asmPerPage;
+                    const pagedAssessments = assessments.slice(asmStart, asmStart + asmPerPage);
+                    return (
+                    <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+                        <div className="max-h-[60vh] overflow-auto">
+                            <table className="w-full text-left text-xs">
+                                <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500 shadow-[0_1px_0_0_#e2e8f0]">
                                     <tr>
-                                        <td
-                                            colSpan={5}
-                                            className="px-4 py-8 text-center text-slate-400"
-                                        >
-                                            Belum ada riwayat asesmen skill.
-                                        </td>
+                                        <th className="px-4 py-2.5">Tanggal</th>
+                                        <th className="px-4 py-2.5">Karyawan</th>
+                                        <th className="px-4 py-2.5">Kompetensi &amp; Perubahan</th>
+                                        <th className="px-4 py-2.5">Status</th>
+                                        <th className="px-4 py-2.5 text-right">Aksi</th>
                                     </tr>
-                                ) : (
-                                    assessments.map((a) => (
-                                        <tr key={a.id}>
-                                            <td className="px-4 py-2.5 font-mono">
-                                                {formatDateId(a.assessment_date)}
-                                            </td>
-                                            <td className="px-4 py-2.5">
-                                                {a.employee_name} ({a.employee_code})
-                                            </td>
-                                            <td className="px-4 py-2.5">
-                                                <span className="font-medium text-slate-900">
-                                                    {a.category_name}
-                                                </span>{' '}
-                                                ·{' '}
-                                                <span className="font-mono font-semibold">
-                                                    {skillGradeLabel(a.previous_level)} &rarr;{' '}
-                                                    {skillGradeLabel(a.new_level)}
-                                                </span>{' '}
-                                                <span className="font-mono text-slate-500">
-                                                    ({a.new_score}%)
-                                                </span>
-                                                {a.evidence_notes && (
-                                                    <div className="mt-0.5 text-[11px] text-slate-500 truncate max-w-md">
-                                                        {a.evidence_notes}
-                                                    </div>
-                                                )}
-                                            </td>
-                                            <td className="px-4 py-2.5">
-                                                <span
-                                                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ${statusBadgeClass(
-                                                        a.verification_status,
-                                                    )}`}
-                                                >
-                                                    {a.verification_status}
-                                                </span>
-                                            </td>
-                                            <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-1.5">
-                                                {a.has_evidence && (
-                                                    <a
-                                                        href={`/ie/assessments/${a.id}/evidence`}
-                                                        className="text-[#1E4D8C] hover:underline"
-                                                    >
-                                                        Bukti
-                                                    </a>
-                                                )}
-                                                {canVerify &&
-                                                    a.verification_status === 'pending' && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                setVerifyTarget({
-                                                                    id: a.id,
-                                                                    employee_name: a.employee_name,
-                                                                    summary: `${a.category_name} · ${skillGradeLabel(a.previous_level)} → ${skillGradeLabel(a.new_level)} (${formatDateId(a.assessment_date)})`,
-                                                                });
-                                                                setVerNotes('');
-                                                            }}
-                                                            className="rounded border border-slate-300 px-2 py-0.5 text-[11px] hover:bg-slate-50 cursor-pointer"
-                                                        >
-                                                            Verifikasi
-                                                        </button>
-                                                    )}
-                                                {canManage && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() =>
-                                                            setDeleteTarget({
-                                                                url: `/ie/assessments/${a.id}/delete`,
-                                                                title: 'Hapus Riwayat Asesmen Skill',
-                                                                description: `Hapus asesmen "${a.category_name}" (Grade ${skillGradeLabel(a.new_level)}) untuk ${a.employee_name} pada ${formatDateId(a.assessment_date)}? Skill Matrix akan disinkronkan ulang otomatis.`,
-                                                            })
-                                                        }
-                                                        className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50/70 px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
-                                                    >
-                                                        <Trash2
-                                                            className="h-3 w-3"
-                                                            aria-hidden="true"
-                                                        />
-                                                        Hapus
-                                                    </button>
-                                                )}
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                    {pagedAssessments.length === 0 ? (
+                                        <tr>
+                                            <td
+                                                colSpan={5}
+                                                className="px-4 py-8 text-center text-slate-400"
+                                            >
+                                                Belum ada riwayat asesmen skill.
                                             </td>
                                         </tr>
-                                    ))
-                                )}
-                            </tbody>
-                        </table>
+                                    ) : (
+                                        pagedAssessments.map((a) => (
+                                            <tr key={a.id} className="hover:bg-slate-50">
+                                                <td className="px-4 py-2.5 font-mono">
+                                                    {formatDateId(a.assessment_date)}
+                                                </td>
+                                                <td className="px-4 py-2.5">
+                                                    {a.employee_name} ({a.employee_code})
+                                                </td>
+                                                <td className="px-4 py-2.5">
+                                                    <span className="font-medium text-slate-900">
+                                                        {a.category_name}
+                                                    </span>{' '}
+                                                    ·{' '}
+                                                    <span className="font-mono font-semibold">
+                                                        {skillGradeLabel(a.previous_level)} &rarr;{' '}
+                                                        {skillGradeLabel(a.new_level)}
+                                                    </span>{' '}
+                                                    <span className="font-mono text-slate-500">
+                                                        ({a.new_score}%)
+                                                    </span>
+                                                    {a.evidence_notes && (
+                                                        <div className="mt-0.5 text-[11px] text-slate-500 truncate max-w-md">
+                                                            {a.evidence_notes}
+                                                        </div>
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-2.5">
+                                                    <span
+                                                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ${statusBadgeClass(
+                                                            a.verification_status,
+                                                        )}`}
+                                                    >
+                                                        {a.verification_status}
+                                                    </span>
+                                                </td>
+                                                <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-1.5">
+                                                    {a.has_evidence && (
+                                                        <a
+                                                            href={`/ie/assessments/${a.id}/evidence`}
+                                                            className="text-[#1E4D8C] hover:underline"
+                                                        >
+                                                            Bukti
+                                                        </a>
+                                                    )}
+                                                    {canVerify &&
+                                                        a.verification_status === 'pending' && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setVerifyTarget({
+                                                                        id: a.id,
+                                                                        employee_name: a.employee_name,
+                                                                        summary: `${a.category_name} · ${skillGradeLabel(a.previous_level)} → ${skillGradeLabel(a.new_level)} (${formatDateId(a.assessment_date)})`,
+                                                                    });
+                                                                    setVerNotes('');
+                                                                }}
+                                                                className="rounded border border-slate-300 px-2 py-0.5 text-[11px] hover:bg-slate-50 cursor-pointer"
+                                                            >
+                                                                Verifikasi
+                                                            </button>
+                                                        )}
+                                                    {canManage && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setDeleteTarget({
+                                                                    url: `/ie/assessments/${a.id}/delete`,
+                                                                    title: 'Hapus Riwayat Asesmen Skill',
+                                                                    description: `Hapus asesmen "${a.category_name}" (Grade ${skillGradeLabel(a.new_level)}) untuk ${a.employee_name} pada ${formatDateId(a.assessment_date)}? Skill Matrix akan disinkronkan ulang otomatis.`,
+                                                                })
+                                                            }
+                                                            className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50/70 px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                                                        >
+                                                            <Trash2
+                                                                className="h-3 w-3"
+                                                                aria-hidden="true"
+                                                            />
+                                                            Hapus
+                                                        </button>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        ))
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
+                        {assessments.length > asmPerPage && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/80 px-4 py-2.5 text-xs text-slate-600">
+                                <span>
+                                    Menampilkan <strong>{asmStart + 1}</strong>–
+                                    <strong>
+                                        {Math.min(asmStart + asmPerPage, assessments.length)}
+                                    </strong>{' '}
+                                    dari <strong>{assessments.length}</strong> riwayat asesmen
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        disabled={safeAsmPage <= 1}
+                                        onClick={() => setAsmPage((p) => Math.max(1, p - 1))}
+                                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                                    >
+                                        Sebelumnya
+                                    </button>
+                                    <span className="font-mono text-[11px] px-1.5">
+                                        Hal {safeAsmPage} / {asmLastPage}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        disabled={safeAsmPage >= asmLastPage}
+                                        onClick={() =>
+                                            setAsmPage((p) => Math.min(asmLastPage, p + 1))
+                                        }
+                                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                                    >
+                                        Berikutnya
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                     </div>
-                )}
+                    );
+                })()}
 
                 {activeTab === 'efficiency' && smvEnabled && (
                     <div className="space-y-3">

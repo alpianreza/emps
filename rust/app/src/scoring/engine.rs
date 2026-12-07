@@ -2304,6 +2304,399 @@ async fn execute_targeted_weight_recalculation(
     })
 }
 
+/// Dynamic background synchronization triggered whenever KPI weights, indicators, or formulas
+/// are modified in `/kpi`. Recalculates all affected open/reopened periods (`end_date >= effective_date`),
+/// updates `assessment_results` + immutable `assessment_snapshots`, and automatically refreshes
+/// downstream `employee_historical_performances` and existing `kartap_recommendations`.
+pub async fn start_kpi_dynamic_recalc_async(
+    profile_id: Option<i64>,
+    effective_date: NaiveDate,
+    actor_id: Option<i64>,
+    reason: String,
+    progress_key: String,
+) -> laravel::Result<String> {
+    let key = if progress_key.trim().is_empty() {
+        format!("KPI-{}", generate_run_id("SYNC"))
+    } else {
+        progress_key.trim().to_string()
+    };
+
+    update_scoring_progress(ScoringProgressSnapshot {
+        progress_key: key.clone(),
+        total: 0,
+        processed: 0,
+        complete: 0,
+        pending: 0,
+        percent: 2,
+        current_employee: None,
+        status: "running".to_string(),
+        message: "Memeriksa periode terbuka & karyawan terdampak perubahan KPI...".to_string(),
+        updated_at_epoch: chrono::Utc::now().timestamp(),
+    });
+
+    let key_task = key.clone();
+    laravel::task::spawn(async move {
+        if let Err(err) = run_kpi_dynamic_recalc(profile_id, effective_date, actor_id, &reason, &key_task).await {
+            update_scoring_progress(ScoringProgressSnapshot {
+                progress_key: key_task.clone(),
+                total: 0,
+                processed: 0,
+                complete: 0,
+                pending: 0,
+                percent: 0,
+                current_employee: None,
+                status: "error".to_string(),
+                message: format!("Sinkronisasi dinamis gagal: {err}"),
+                updated_at_epoch: chrono::Utc::now().timestamp(),
+            });
+        }
+    });
+
+    Ok(key)
+}
+
+async fn run_kpi_dynamic_recalc(
+    profile_id: Option<i64>,
+    effective_date: NaiveDate,
+    actor_id: Option<i64>,
+    reason: &str,
+    progress_key: &str,
+) -> laravel::Result<()> {
+    let eff_str = effective_date.format("%Y-%m-%d").to_string();
+    let p_rows = db::query!(
+        "SELECT id, code, TO_CHAR(start_date, 'YYYY-MM-DD') AS s_str,
+                TO_CHAR(end_date, 'YYYY-MM-DD') AS e_str, status
+         FROM assessment_periods
+         WHERE status IN ('open', 'reopened')
+           AND end_date >= CAST({eff_str} AS date)
+         ORDER BY end_date DESC, id DESC"
+    )
+    .select()
+    .await?;
+
+    if p_rows.is_empty() {
+        update_scoring_progress(ScoringProgressSnapshot {
+            progress_key: progress_key.to_string(),
+            total: 0,
+            processed: 0,
+            complete: 0,
+            pending: 0,
+            percent: 100,
+            current_employee: None,
+            status: "done".to_string(),
+            message: "Konfigurasi KPI tersimpan. Belum ada periode terbuka yang terdampak.".to_string(),
+            updated_at_epoch: chrono::Utc::now().timestamp(),
+        });
+        return Ok(());
+    }
+
+    let mut periods = Vec::with_capacity(p_rows.len());
+    for pr in p_rows {
+        let s_str: String = pr.try_get("s_str")?;
+        let e_str: String = pr.try_get("e_str")?;
+        periods.push(PeriodInfo {
+            id: pr.try_get("id")?,
+            code: pr.try_get("code")?,
+            start_date: NaiveDate::parse_from_str(&s_str, "%Y-%m-%d").unwrap_or_default(),
+            end_date: NaiveDate::parse_from_str(&e_str, "%Y-%m-%d").unwrap_or_default(),
+            status: pr.try_get("status")?,
+        });
+    }
+
+    let n_periods = periods.len();
+    let mut updated_emp_ids: HashSet<i64> = HashSet::new();
+    let mut affected_period_ids: Vec<i64> = Vec::new();
+    let mut total_processed = 0usize;
+    let mut total_complete = 0usize;
+    let mut total_pending = 0usize;
+
+    for (p_idx, period) in periods.iter().enumerate() {
+        let end_str = period.end_date.format("%Y-%m-%d").to_string();
+        let pid = period.id;
+
+        update_scoring_progress(ScoringProgressSnapshot {
+            progress_key: progress_key.to_string(),
+            total: 0,
+            processed: 0,
+            complete: total_complete,
+            pending: total_pending,
+            percent: (5 + (p_idx * 75) / n_periods.max(1)).min(80) as u8,
+            current_employee: None,
+            status: "running".to_string(),
+            message: format!(
+                "Menyiapkan data periode {} ({}/{})...",
+                period.code,
+                p_idx + 1,
+                n_periods
+            ),
+            updated_at_epoch: chrono::Utc::now().timestamp(),
+        });
+
+        let emp_rows = db::query!(
+            "SELECT DISTINCT e.id, e.employee_code, e.full_name, e.department_id, e.section_id, e.position_id
+             FROM employees e
+             LEFT JOIN assessment_results r
+               ON r.employee_id = e.id AND r.assessment_period_id = {pid}
+             WHERE (
+                 e.deleted_at IS NULL
+                 AND e.employment_status IN ('active', 'probation')
+                 AND e.join_date <= CAST({end_str} AS date)
+             ) OR r.id IS NOT NULL
+             ORDER BY e.employee_code ASC"
+        )
+        .select()
+        .await?;
+
+        let mut all_emp_ids = Vec::with_capacity(emp_rows.len());
+        let mut emp_meta: HashMap<i64, (String, String)> = HashMap::with_capacity(emp_rows.len());
+        let mut assignments: HashMap<i64, (i64, Option<i64>, i64)> = HashMap::with_capacity(emp_rows.len());
+        for er in &emp_rows {
+            let eid: i64 = er.try_get("id")?;
+            all_emp_ids.push(eid);
+            emp_meta.insert(eid, (er.try_get("employee_code")?, er.try_get("full_name")?));
+            assignments.insert(
+                eid,
+                (
+                    er.try_get("department_id")?,
+                    er.try_get("section_id")?,
+                    er.try_get("position_id")?,
+                ),
+            );
+        }
+
+        if all_emp_ids.is_empty() {
+            continue;
+        }
+
+        let ids_json = serde_json::to_string(&all_emp_ids)?;
+        let mov_rows = db::query!(
+            "SELECT DISTINCT ON (employee_id)
+                    employee_id, to_department_id, to_section_id, to_position_id
+             FROM employee_movements
+             WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
+               AND effective_date <= CAST({end_str} AS date)
+               AND (end_date IS NULL OR end_date >= CAST({end_str} AS date))
+             ORDER BY employee_id, effective_date DESC, id DESC"
+        )
+        .select()
+        .await?;
+        for mr in mov_rows {
+            let eid: i64 = mr.try_get("employee_id")?;
+            assignments.insert(
+                eid,
+                (
+                    mr.try_get("to_department_id")?,
+                    mr.try_get("to_section_id")?,
+                    mr.try_get("to_position_id")?,
+                ),
+            );
+        }
+
+        let profiles = resolve_employee_profiles_at_batch(&all_emp_ids, period.end_date).await?;
+
+        // Filter strictly to target profile when `profile_id` is specified.
+        let target_emp_ids: Vec<i64> = if let Some(t_pid) = profile_id {
+            let existing_prof_emps: HashSet<i64> = db::query!(
+                "SELECT employee_id FROM assessment_results
+                 WHERE assessment_period_id = {pid} AND assessment_profile_id = {t_pid}"
+            )
+            .select()
+            .await?
+            .into_iter()
+            .filter_map(|r| r.try_get::<i64>("employee_id").ok())
+            .collect();
+
+            all_emp_ids
+                .iter()
+                .copied()
+                .filter(|eid| {
+                    profiles.get(eid).and_then(|p| p.as_ref()).map(|p| p.id) == Some(t_pid)
+                        || existing_prof_emps.contains(eid)
+                })
+                .collect()
+        } else {
+            all_emp_ids.clone()
+        };
+
+        if target_emp_ids.is_empty() {
+            continue;
+        }
+
+        let (smv_enabled, hrd_evals) = tokio::try_join!(
+            governance::is_smv_enabled(),
+            hrd_scoring::evaluate_employees_batch(&target_emp_ids, period.start_date, period.end_date),
+        )?;
+
+        let mut weights_by_profile: HashMap<Option<i64>, HashMap<&'static str, ResolvedWeightRow>> = HashMap::new();
+        let mut hrd_formulas_by_profile: HashMap<i64, Vec<(String, Value)>> = HashMap::new();
+        let mut unique_profiles: HashMap<Option<i64>, Option<ResolvedProfile>> = HashMap::new();
+        for eid in &target_emp_ids {
+            let prof_opt = profiles.get(eid).cloned().flatten();
+            let pid_opt = prof_opt.as_ref().map(|p| p.id);
+            unique_profiles.entry(pid_opt).or_insert(prof_opt);
+        }
+        for (pid_opt, prof_opt) in unique_profiles {
+            let w_map = resolve_weights_map(prof_opt.as_ref(), period.end_date).await?;
+            weights_by_profile.insert(pid_opt, w_map);
+            if let Some(p_id) = pid_opt {
+                let formulas = load_hrd_formulas_for_profile(p_id, &end_str).await?;
+                hrd_formulas_by_profile.insert(p_id, formulas);
+            }
+        }
+
+        let batch_cache = BatchEvalCache {
+            smv_enabled,
+            assignments,
+            profiles,
+            weights_by_profile,
+            hrd_evals,
+            hrd_formulas_by_profile,
+        };
+
+        let run_id = generate_run_id("DYN");
+        let p_total = target_emp_ids.len();
+        let mut p_complete = 0usize;
+        let mut p_pending = 0usize;
+
+        for (idx, eid) in target_emp_ids.iter().copied().enumerate() {
+            let res =
+                calculate_employee_with_period(eid, period, &run_id, actor_id, false, reason, None, Some(&batch_cache))
+                    .await?;
+
+            if res.completeness_status == "complete" {
+                p_complete += 1;
+                total_complete += 1;
+            } else {
+                p_pending += 1;
+                total_pending += 1;
+            }
+            total_processed += 1;
+            updated_emp_ids.insert(eid);
+
+            let done = idx + 1;
+            if done % 10 == 0 || done == p_total {
+                let slice_start = 5 + (p_idx * 75) / n_periods.max(1);
+                let slice_span = (75 / n_periods.max(1)).max(1);
+                let pct = (slice_start + (done * slice_span) / p_total.max(1)).min(82) as u8;
+                let emp_label = emp_meta.get(&eid).map(|(c, n)| format!("{n} ({c})"));
+                update_scoring_progress(ScoringProgressSnapshot {
+                    progress_key: progress_key.to_string(),
+                    total: p_total,
+                    processed: done,
+                    complete: p_complete,
+                    pending: p_pending,
+                    percent: pct,
+                    current_employee: emp_label,
+                    status: "running".to_string(),
+                    message: format!(
+                        "Periode {} ({}/{}): memperbarui {done} / {p_total} karyawan...",
+                        period.code,
+                        p_idx + 1,
+                        n_periods
+                    ),
+                    updated_at_epoch: chrono::Utc::now().timestamp(),
+                });
+            }
+        }
+
+        affected_period_ids.push(pid);
+
+        let audit_v = json!({
+            "calculation_run_id": run_id,
+            "period_id": pid,
+            "period_code": period.code,
+            "profile_id": profile_id,
+            "total_processed": p_total,
+            "complete_count": p_complete,
+            "pending_count": p_pending,
+        });
+        audit::record(
+            actor_id,
+            "kpi_dynamic_recalculation_completed",
+            if profile_id.is_some() {
+                AUDITABLE_PROFILE
+            } else {
+                AUDITABLE_PERIOD
+            },
+            profile_id.or(Some(pid)),
+            None,
+            Some(&audit_v),
+            Some(reason),
+            None,
+            None,
+        )
+        .await?;
+    }
+
+    // Sync downstream Historical Performance for all recalculated employees
+    let emp_vec: Vec<i64> = updated_emp_ids.into_iter().collect();
+    let hist_total = emp_vec.len();
+    for (idx, eid) in emp_vec.iter().copied().enumerate() {
+        let _ = crate::scoring::historical::sync_employee_history(eid, actor_id, false, None).await;
+        let done = idx + 1;
+        if done % 25 == 0 || done == hist_total {
+            let pct = (83 + (done * 12) / hist_total.max(1)).min(95) as u8;
+            update_scoring_progress(ScoringProgressSnapshot {
+                progress_key: progress_key.to_string(),
+                total: hist_total,
+                processed: done,
+                complete: total_complete,
+                pending: total_pending,
+                percent: pct,
+                current_employee: None,
+                status: "running".to_string(),
+                message: format!("Menyelaraskan Histori Performa ({done} / {hist_total} karyawan)..."),
+                updated_at_epoch: chrono::Utc::now().timestamp(),
+            });
+        }
+    }
+
+    // Refresh existing PKWTT recommendations on affected open periods (only where already generated)
+    for pid in &affected_period_ids {
+        let has_recs: i64 =
+            db::query!("SELECT COUNT(*) FROM kartap_recommendations WHERE assessment_period_id = {pid}")
+                .scalar()
+                .await?
+                .unwrap_or(0);
+        if has_recs > 0 {
+            update_scoring_progress(ScoringProgressSnapshot {
+                progress_key: progress_key.to_string(),
+                total: total_processed,
+                processed: total_processed,
+                complete: total_complete,
+                pending: total_pending,
+                percent: 97,
+                current_employee: None,
+                status: "running".to_string(),
+                message: "Menyelaraskan Rekomendasi PKWTT & Peringkat...".to_string(),
+                updated_at_epoch: chrono::Utc::now().timestamp(),
+            });
+            let _ = crate::scoring::permanent::generate_for_period(*pid, actor_id, None).await;
+        }
+    }
+
+    update_scoring_progress(ScoringProgressSnapshot {
+        progress_key: progress_key.to_string(),
+        total: total_processed,
+        processed: total_processed,
+        complete: total_complete,
+        pending: total_pending,
+        percent: 100,
+        current_employee: None,
+        status: "done".to_string(),
+        message: format!(
+            "Sinkronisasi dinamis selesai: {} periode terbuka, {} hasil karyawan ({} Complete, {} Pending), Histori Performa & Peringkat otomatis diperbarui.",
+            affected_period_ids.len(),
+            total_processed,
+            total_complete,
+            total_pending
+        ),
+        updated_at_epoch: chrono::Utc::now().timestamp(),
+    });
+
+    Ok(())
+}
+
 #[allow(dead_code)]
 pub fn unused_helper_guard() {
     let _ = operations::round2_from_e4_local(0);

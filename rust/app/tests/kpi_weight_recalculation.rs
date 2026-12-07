@@ -1035,3 +1035,144 @@ async fn archived_result_reweighting_fallback_weights_and_inertia_permission_pro
 
     Ok(())
 }
+
+#[laravel::test]
+async fn dynamic_auto_recalc_on_kpi_weight_change_updates_open_periods_and_history_while_protecting_locked_and_other_profiles(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    grant_permissions(&admin, &["kpi.view", "kpi.manage", "scoring.run", "scoring.view"]).await?;
+
+    let (sew_pid, cut_pid) = seed_two_departments_and_profiles(admin.id).await?;
+    let eff_oct = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+    let base_w = make_three_source_weights("50.00", "30.00", "20.00");
+    update_source_weights(sew_pid, &base_w, eff_oct, "Base 50/30/20", Some(admin.id), None).await?;
+    update_source_weights(cut_pid, &base_w, eff_oct, "Base Cut 50/30/20", Some(admin.id), None).await?;
+
+    db::query!(
+        "INSERT INTO employees
+            (id, employee_code, nik, full_name, gender, join_date, department_id, section_id,
+             position_id, employment_type, work_location_id, employment_status)
+         VALUES
+            (501, 'YHSW501', '3201000000000501', 'Dyn Sewing Emp', 'P', '2025-01-01', 1, 1, 1, 'pkwt', 1, 'active'),
+            (502, 'YHSW502', '3201000000000502', 'Dyn Cutting Emp', 'L', '2025-01-01', 2, 2, 2, 'pkwt', 1, 'active')"
+    )
+    .insert()
+    .await?;
+
+    seed_deterministic_80_100_90(501, 1, 2026, 10, admin.id).await?;
+    seed_deterministic_80_100_90(501, 1, 2026, 11, admin.id).await?;
+    seed_deterministic_80_100_90(502, 2, 2026, 11, admin.id).await?;
+
+    let p_oct_locked = create_period(
+        "PER-2026-10",
+        "Oktober 2026 (Locked)",
+        "monthly",
+        NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 10, 31).unwrap(),
+        Some(admin.id),
+        None,
+    )
+    .await?;
+    let p_nov_open = create_period(
+        "PER-2026-11",
+        "November 2026 (Open)",
+        "monthly",
+        NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+        Some(admin.id),
+        None,
+    )
+    .await?;
+
+    // Baseline: both periods = 88.00 under 50/30/20
+    calculate_period(p_oct_locked, Some(admin.id), "Init Okt", None).await?;
+    lock_period(p_oct_locked, "Tutup buku Oktober resmi", Some(admin.id), None).await?;
+    calculate_period(p_nov_open, Some(admin.id), "Init Nov", None).await?;
+
+    // Publish v3 (20/50/30 -> 93.00) WITH auto_recalculate=true!
+    let pkey = "dyn-kpi-weight-sync-01";
+    app.post(format!("/kpi/profiles/{sew_pid}/weights"))
+        .acting_as(&admin)
+        .form([
+            ("effective_date", "2026-10-01"),
+            ("change_notes", "Uji sinkronisasi dinamis otomatis 20/50/30"),
+            ("hrd_weight", "20.00"),
+            ("hrd_required", "true"),
+            ("production_weight", "50.00"),
+            ("production_required", "true"),
+            ("qc_weight", "30.00"),
+            ("qc_required", "true"),
+            ("ie_weight", "0.00"),
+            ("ie_required", "false"),
+            ("hse_weight", "0.00"),
+            ("hse_required", "false"),
+            ("five_s_weight", "0.00"),
+            ("five_s_required", "false"),
+            ("auto_recalculate", "true"),
+            ("progress_key", pkey),
+        ])
+        .await
+        .assert_redirect();
+
+    // Poll /jobs/progress/{key} until done
+    let mut done_payload: Option<Value> = None;
+    for _ in 0..80 {
+        let p: Value = app
+            .get(format!("/jobs/progress/{pkey}"))
+            .acting_as(&admin)
+            .await
+            .assert_ok()
+            .json();
+        if p.get("status").and_then(|s| s.as_str()) == Some("done") {
+            done_payload = Some(p);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let done = done_payload.expect("dynamic KPI recalc should finish with status done");
+    assert_eq!(done["percent"], 100);
+
+    // 1. Open period November for Sewing emp 501 automatically updated from 88.0000 -> 93.0000!
+    let nov_sew: String = db::query!(
+        "SELECT CAST(final_score AS text) FROM assessment_results
+         WHERE employee_id = 501 AND assessment_period_id = {p_nov_open}"
+    )
+    .scalar()
+    .await?
+    .expect("nov sew");
+    assert_eq!(nov_sew, "93.0000");
+
+    // 2. Locked period October for Sewing emp 501 remains PROTECTED at 88.0000!
+    let oct_sew: String = db::query!(
+        "SELECT CAST(final_score AS text) FROM assessment_results
+         WHERE employee_id = 501 AND assessment_period_id = {p_oct_locked}"
+    )
+    .scalar()
+    .await?
+    .expect("oct sew");
+    assert_eq!(oct_sew, "88.0000");
+
+    // 3. Cutting emp 502 (different KPI profile) remains ISOLATED at 88.0000!
+    let nov_cut: String = db::query!(
+        "SELECT CAST(final_score AS text) FROM assessment_results
+         WHERE employee_id = 502 AND assessment_period_id = {p_nov_open}"
+    )
+    .scalar()
+    .await?
+    .expect("nov cut");
+    assert_eq!(nov_cut, "88.0000");
+
+    // 4. Downstream Historical Performance for Sewing emp 501 was automatically synced!
+    // 2026 average across Oct (88.00) + Nov (93.00) = 90.50!
+    let hist_avg: Option<String> = db::query!(
+        "SELECT CAST(average_score AS text) FROM employee_performance_history
+         WHERE employee_id = 501 AND assessment_year = 2026
+         LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(hist_avg.as_deref(), Some("90.5000"));
+
+    Ok(())
+}

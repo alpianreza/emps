@@ -19,9 +19,10 @@ import {
     Users,
     X,
 } from 'lucide-react';
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
+import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import Modal from '../../components/Modal';
 import {
     buildFormulaPreviewLines,
@@ -337,6 +338,109 @@ export default function KpiIndex({
         () => profiles.find((p) => p.id === filters.profileId) ?? profiles[0] ?? null,
         [profiles, filters.profileId],
     );
+
+    // Default effective date to the earliest open period's start_date so KPI edits
+    // dynamically update all currently open periods (never silently skipped!).
+    const earliestOpenPeriodStart = useMemo(() => {
+        if (openPeriods.length === 0) return TODAY;
+        return openPeriods.reduce(
+            (min, p) => (p.start_date < min ? p.start_date : min),
+            openPeriods[0].start_date,
+        );
+    }, [openPeriods]);
+
+    // Dynamic Auto-Recalculation live circular progress controller
+    const [weightAutoRecalc, setWeightAutoRecalc] = useState(true);
+    const [dynSync, setDynSync] = useState<{
+        open: boolean;
+        title: string;
+        subtitle: string;
+        percent: number;
+        processed?: number;
+        total?: number;
+        complete?: number;
+        pending?: number;
+        currentItem: string | null;
+    }>({
+        open: false,
+        title: '',
+        subtitle: '',
+        percent: 0,
+        currentItem: null,
+    });
+    const [dynSyncBanner, setDynSyncBanner] = useState<{
+        tone: 'success' | 'error';
+        text: string;
+    } | null>(null);
+    const dynPollRef = useRef<number | null>(null);
+
+    function stopDynPolling() {
+        if (dynPollRef.current !== null) {
+            window.clearInterval(dynPollRef.current);
+            dynPollRef.current = null;
+        }
+    }
+
+    useEffect(() => () => stopDynPolling(), []);
+
+    function startDynPolling(key: string, title: string) {
+        stopDynPolling();
+        setDynSyncBanner(null);
+        setDynSync({
+            open: true,
+            title,
+            subtitle: 'Menyelaraskan seluruh skor karyawan pada periode terbuka...',
+            percent: 4,
+            currentItem: null,
+        });
+
+        const tick = async () => {
+            try {
+                const resp = await fetch(`/jobs/progress/${encodeURIComponent(key)}`, {
+                    headers: { Accept: 'application/json' },
+                    credentials: 'same-origin',
+                });
+                if (!resp.ok) return;
+                const data = (await resp.json()) as {
+                    total: number;
+                    processed: number;
+                    complete: number;
+                    pending: number;
+                    percent: number;
+                    current_employee: string | null;
+                    status: string;
+                    message: string;
+                } | null;
+                if (!data) return;
+                setDynSync((prev) => ({
+                    ...prev,
+                    percent: data.percent,
+                    subtitle: data.message || prev.subtitle,
+                    processed: data.total > 0 ? data.processed : undefined,
+                    total: data.total > 0 ? data.total : undefined,
+                    complete: data.total > 0 ? data.complete : undefined,
+                    pending: data.total > 0 ? data.pending : undefined,
+                    currentItem: data.current_employee,
+                }));
+                if (data.status === 'done' || data.status === 'error') {
+                    stopDynPolling();
+                    setDynSync((prev) => ({ ...prev, open: false }));
+                    setDynSyncBanner({
+                        tone: data.status === 'done' ? 'success' : 'error',
+                        text: data.message,
+                    });
+                    router.reload();
+                }
+            } catch {
+                // ignore transient network errors
+            }
+        };
+
+        void tick();
+        dynPollRef.current = window.setInterval(() => {
+            void tick();
+        }, 300);
+    }
 
     // CONFIRM Weight Recalculation Dialog & Result State
     const [recalcConfirm, setRecalcConfirm] = useState<WeightRecalcPreview | null>(null);
@@ -687,7 +791,8 @@ export default function KpiIndex({
             }
         }
         setWeightEdits(next);
-        setWeightEffDate(TODAY);
+        setWeightEffDate(earliestOpenPeriodStart);
+        setWeightAutoRecalc(canRunScoring);
         setWeightNotes('');
         setShowWeightModal(true);
     }
@@ -713,6 +818,10 @@ export default function KpiIndex({
         e.preventDefault();
         if (!selectedProfile) return;
         setSavingWeights(true);
+        const autoRecalc = canRunScoring && weightAutoRecalc;
+        const pKey = autoRecalc
+            ? `KPIW-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+            : undefined;
         router.post(
             `/kpi/profiles/${selectedProfile.id}/weights`,
             {
@@ -730,13 +839,26 @@ export default function KpiIndex({
                 hse_required: weightEdits.hse.required,
                 five_s_weight: weightEdits.five_s.weight,
                 five_s_required: weightEdits.five_s.required,
+                auto_recalculate: autoRecalc,
+                progress_key: pKey ?? null,
             },
             {
                 preserveScroll: true,
                 onFinish: () => setSavingWeights(false),
-                onSuccess: () => {
+                onSuccess: (nextPage) => {
                     setShowWeightModal(false);
                     setWeightNotes('');
+                    const nf = (nextPage.flash ?? {}) as Record<string, unknown>;
+                    const activeKey =
+                        typeof nf.kpiRecalcJobKey === 'string' && nf.kpiRecalcJobKey
+                            ? nf.kpiRecalcJobKey
+                            : pKey;
+                    if (autoRecalc && activeKey) {
+                        startDynPolling(
+                            activeKey,
+                            `Menyelaraskan Skor ${selectedProfile.code}`,
+                        );
+                    }
                 },
             },
         );
@@ -790,7 +912,7 @@ export default function KpiIndex({
                 min_score: '0.00',
                 max_score: '100.00',
                 applicable_position_id: '',
-                effective_date: TODAY,
+                effective_date: earliestOpenPeriodStart,
                 is_active: true,
                 formula_type: 'percentage',
                 formula_expression: def.expression,
@@ -844,6 +966,10 @@ export default function KpiIndex({
         e.preventDefault();
         if (!selectedProfile || !indicatorModal) return;
         setIndBusy(true);
+        const autoRecalc = canRunScoring;
+        const pKey = autoRecalc
+            ? `KPII-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+            : undefined;
 
         if (indicatorModal === 'new') {
             router.post(
@@ -860,17 +986,32 @@ export default function KpiIndex({
                     applicable_position_id: indForm.applicable_position_id
                         ? Number(indForm.applicable_position_id)
                         : null,
-                    effective_date: indForm.effective_date || TODAY,
+                    effective_date: indForm.effective_date || earliestOpenPeriodStart,
                     is_active: true,
                     formula_type: indForm.formula_type,
                     formula_expression: indForm.formula_expression,
                     parameters_json: indForm.parameters_json || '{}',
                     change_notes: 'Inisialisasi formula awal versi 1.',
+                    auto_recalculate: autoRecalc,
+                    progress_key: pKey ?? null,
                 },
                 {
                     preserveScroll: true,
                     onFinish: () => setIndBusy(false),
-                    onSuccess: () => setIndicatorModal(null),
+                    onSuccess: (nextPage) => {
+                        setIndicatorModal(null);
+                        const nf = (nextPage.flash ?? {}) as Record<string, unknown>;
+                        const activeKey =
+                            typeof nf.kpiRecalcJobKey === 'string' && nf.kpiRecalcJobKey
+                                ? nf.kpiRecalcJobKey
+                                : pKey;
+                        if (autoRecalc && activeKey) {
+                            startDynPolling(
+                                activeKey,
+                                `Menyelaraskan Skor ${selectedProfile.code}`,
+                            );
+                        }
+                    },
                 },
             );
         } else {
@@ -888,11 +1029,26 @@ export default function KpiIndex({
                         : null,
                     is_active: indForm.is_active,
                     reason: indForm.reason.trim(),
+                    auto_recalculate: autoRecalc,
+                    progress_key: pKey ?? null,
                 },
                 {
                     preserveScroll: true,
                     onFinish: () => setIndBusy(false),
-                    onSuccess: () => setIndicatorModal(null),
+                    onSuccess: (nextPage) => {
+                        setIndicatorModal(null);
+                        const nf = (nextPage.flash ?? {}) as Record<string, unknown>;
+                        const activeKey =
+                            typeof nf.kpiRecalcJobKey === 'string' && nf.kpiRecalcJobKey
+                                ? nf.kpiRecalcJobKey
+                                : pKey;
+                        if (autoRecalc && activeKey) {
+                            startDynPolling(
+                                activeKey,
+                                `Menyelaraskan Skor ${selectedProfile.code}`,
+                            );
+                        }
+                    },
                 },
             );
         }
@@ -927,7 +1083,7 @@ export default function KpiIndex({
             formula_type: fType,
             formula_expression: fExpr,
             parameters_json: formattedJson,
-            effective_date: TODAY,
+            effective_date: earliestOpenPeriodStart,
             change_notes: '',
         });
         setShowAdvancedFormula(false);
@@ -980,11 +1136,36 @@ export default function KpiIndex({
         e.preventDefault();
         if (!formulaTarget) return;
         setFormulaBusy(true);
-        router.post(`/kpi/indicators/${formulaTarget.id}/formulas`, formulaForm, {
-            preserveScroll: true,
-            onFinish: () => setFormulaBusy(false),
-            onSuccess: () => setFormulaTarget(null),
-        });
+        const autoRecalc = canRunScoring;
+        const pKey = autoRecalc
+            ? `KPIF-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+            : undefined;
+        router.post(
+            `/kpi/indicators/${formulaTarget.id}/formulas`,
+            {
+                ...formulaForm,
+                auto_recalculate: autoRecalc,
+                progress_key: pKey ?? null,
+            },
+            {
+                preserveScroll: true,
+                onFinish: () => setFormulaBusy(false),
+                onSuccess: (nextPage) => {
+                    setFormulaTarget(null);
+                    const nf = (nextPage.flash ?? {}) as Record<string, unknown>;
+                    const activeKey =
+                        typeof nf.kpiRecalcJobKey === 'string' && nf.kpiRecalcJobKey
+                            ? nf.kpiRecalcJobKey
+                            : pKey;
+                    if (autoRecalc && activeKey) {
+                        startDynPolling(
+                            activeKey,
+                            `Menyelaraskan Skor ${selectedProfile?.code ?? 'KPI'}`,
+                        );
+                    }
+                },
+            },
+        );
     }
 
     // -------------------------------------------------------------------------
@@ -1027,12 +1208,29 @@ export default function KpiIndex({
 
     function handleSyncSimplified() {
         setSyncing(true);
+        const autoRecalc = canRunScoring;
+        const pKey = autoRecalc
+            ? `KPIS-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+            : undefined;
         router.post(
             '/kpi/sync-simplified',
-            {},
+            {
+                auto_recalculate: autoRecalc,
+                progress_key: pKey ?? null,
+            },
             {
                 preserveScroll: true,
                 onFinish: () => setSyncing(false),
+                onSuccess: (nextPage) => {
+                    const nf = (nextPage.flash ?? {}) as Record<string, unknown>;
+                    const activeKey =
+                        typeof nf.kpiRecalcJobKey === 'string' && nf.kpiRecalcJobKey
+                            ? nf.kpiRecalcJobKey
+                            : pKey;
+                    if (autoRecalc && activeKey) {
+                        startDynPolling(activeKey, 'Menyelaraskan Seluruh Profil KPI');
+                    }
+                },
             },
         );
     }
@@ -1123,6 +1321,39 @@ export default function KpiIndex({
                     <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 flex items-start gap-2.5">
                         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" aria-hidden="true" />
                         <p className="font-semibold">{flashError}</p>
+                    </div>
+                )}
+
+                {dynSyncBanner && (
+                    <div
+                        className={`rounded-xl border px-4 py-3 text-xs font-medium flex items-center justify-between gap-3 ${
+                            dynSyncBanner.tone === 'success'
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                                : 'border-red-200 bg-red-50 text-red-800'
+                        }`}
+                    >
+                        <div className="flex items-start gap-2">
+                            {dynSyncBanner.tone === 'success' ? (
+                                <CheckCircle2
+                                    className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600"
+                                    aria-hidden="true"
+                                />
+                            ) : (
+                                <AlertTriangle
+                                    className="w-4 h-4 shrink-0 mt-0.5 text-red-600"
+                                    aria-hidden="true"
+                                />
+                            )}
+                            <span>{dynSyncBanner.text}</span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setDynSyncBanner(null)}
+                            className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                            aria-label="Tutup status sinkronisasi"
+                        >
+                            <X className="w-4 h-4" aria-hidden="true" />
+                        </button>
                     </div>
                 )}
 
@@ -2608,6 +2839,25 @@ export default function KpiIndex({
                             </div>
                         )}
 
+                    {canRunScoring && (
+                        <label className="flex items-start gap-2.5 rounded-lg border border-[#C7DCF5] bg-[#EEF4FC]/70 px-3.5 py-2.5 text-xs text-slate-800 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={weightAutoRecalc}
+                                onChange={(e) => setWeightAutoRecalc(e.target.checked)}
+                                className="mt-0.5 rounded border-slate-300 text-[#1E4D8C]"
+                            />
+                            <span>
+                                <strong className="text-[#1E4D8C]">
+                                    Sinkronisasi Dinamis Otomatis (Direkomendasikan):
+                                </strong>{' '}
+                                Langsung perbarui skor seluruh karyawan, Histori Performa, Peringkat,
+                                &amp; Rekomendasi PKWTT pada semua periode terbuka setelah bobot
+                                disimpan.
+                            </span>
+                        </label>
+                    )}
+
                     <div className="epms-modal-footer">
                         <button
                             type="button"
@@ -4041,6 +4291,19 @@ export default function KpiIndex({
                     </form>
                 )}
             </Modal>
+
+            <CircularProgressOverlay
+                open={dynSync.open}
+                percent={dynSync.percent}
+                indeterminate={dynSync.percent <= 4 && !dynSync.total}
+                title={dynSync.title}
+                subtitle={dynSync.subtitle}
+                processed={dynSync.processed}
+                total={dynSync.total}
+                complete={dynSync.complete}
+                pending={dynSync.pending}
+                currentItem={dynSync.currentItem}
+            />
         </div>
     );
 }
