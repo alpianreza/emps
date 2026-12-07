@@ -194,6 +194,15 @@ interface ProfileWeightRecalcReport {
     outcomes: PeriodRecalcOutcome[];
 }
 
+interface OpenPeriodOption {
+    id: number;
+    code: string;
+    name: string;
+    start_date: string;
+    end_date: string;
+    status: string;
+}
+
 interface PageProps {
     auth?: { user?: SharedUser };
     canManage: boolean;
@@ -215,6 +224,7 @@ interface PageProps {
     formulaHistory: FormulaVersionRow[];
     departments: SimpleOrgOption[];
     positions: SimpleOrgOption[];
+    openPeriods?: OpenPeriodOption[];
     errors?: Record<string, string>;
     [key: string]: unknown;
 }
@@ -303,6 +313,7 @@ export default function KpiIndex({
     formulaHistory,
     departments,
     positions,
+    openPeriods = [],
 }: PageProps) {
     const page = usePage<PageProps>();
     const errors = page.props.errors ?? {};
@@ -1687,7 +1698,7 @@ export default function KpiIndex({
                                     <div className="rounded-lg bg-slate-50 border border-[#E4E7EC] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
                                         <span>
                                             <strong>Aturan Adil:</strong> Jika sumber bertanda{' '}
-                                            <em>Wajib Diisi</em> belum lengkap datanya, nilai
+                                            <em className="pr-0.5">Wajib Diisi</em> belum lengkap datanya, nilai
                                             karyawan berstatus <strong>PENDING</strong> (tidak
                                             pernah dianggap 0).
                                         </span>
@@ -2569,6 +2580,33 @@ export default function KpiIndex({
                             />
                         </div>
                     </div>
+
+                    {openPeriods.length > 0 &&
+                        openPeriods.some((p) => weightEffDate > p.end_date) && (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] text-amber-900 space-y-2">
+                                <p>
+                                    <strong>Perhatian Tanggal Berlaku:</strong> Tanggal{' '}
+                                    <span className="font-mono font-semibold">{weightEffDate}</span>{' '}
+                                    lebih baru dari tanggal akhir periode terbuka berikut sehingga{' '}
+                                    <strong>tidak akan diterapkan</strong> saat rekalkulasi periode
+                                    tersebut:
+                                </p>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {openPeriods
+                                        .filter((p) => weightEffDate > p.end_date)
+                                        .map((p) => (
+                                            <button
+                                                key={p.id}
+                                                type="button"
+                                                onClick={() => setWeightEffDate(p.start_date)}
+                                                className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                                            >
+                                                Terapkan ke {p.code} (set {p.start_date})
+                                            </button>
+                                        ))}
+                                </div>
+                            </div>
+                        )}
 
                     <div className="epms-modal-footer">
                         <button

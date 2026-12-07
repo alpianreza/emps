@@ -622,6 +622,30 @@ pub async fn index(
         });
     }
 
+    let open_period_rows = db::query!(
+        "SELECT id, code, name,
+                TO_CHAR(start_date, 'YYYY-MM-DD') AS start_date,
+                TO_CHAR(end_date, 'YYYY-MM-DD') AS end_date,
+                status
+         FROM assessment_periods
+         WHERE status IN ('open', 'reopened')
+         ORDER BY end_date DESC, id DESC
+         LIMIT 5"
+    )
+    .select()
+    .await?;
+    let mut open_periods = Vec::with_capacity(open_period_rows.len());
+    for r in open_period_rows {
+        open_periods.push(serde_json::json!({
+            "id": r.try_get::<i64>("id")?,
+            "code": r.try_get::<String>("code")?,
+            "name": r.try_get::<String>("name")?,
+            "start_date": r.try_get::<String>("start_date")?,
+            "end_date": r.try_get::<String>("end_date")?,
+            "status": r.try_get::<String>("status")?,
+        }));
+    }
+
     Ok(inertia::render(
         "Kpi/Index",
         props! {
@@ -644,6 +668,7 @@ pub async fn index(
             formulaHistory => formula_history,
             departments => departments,
             positions => positions,
+            openPeriods => open_periods,
         },
     ))
 }

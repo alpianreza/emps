@@ -601,7 +601,7 @@ fn validate_weight_sum(
         if !(0..=10_000).contains(&val_e2) {
             invalid!(weights => format!("Bobot sumber {} harus antara 0% sampai 100%.", src.short_label()));
         }
-        let is_req = weights.get(&src).map(|w| w.is_required).unwrap_or(val_e2 > 0);
+        let is_req = val_e2 > 0 && weights.get(&src).map(|w| w.is_required).unwrap_or(true);
         sum_e2 += val_e2;
         normalized.push((src, val_e2, is_req));
     }

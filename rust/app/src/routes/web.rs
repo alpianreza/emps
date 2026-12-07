@@ -1,6 +1,7 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
-use laravel::http::middleware::{LimitUploads, PreventRequestForgery};
+use laravel::http::middleware::{LimitUploads, PreventRequestForgery, Timeout};
 use laravel::prelude::*;
+use laravel::time::ToSpan;
 
 use crate::http::handlers::{
     auth, dashboard, employees, five_s, governance, hrd, hse, ie, kpi, organization, production, qc, reports, scoring,
@@ -21,26 +22,36 @@ pub fn routes(route: &mut Router) {
 
         // Wave 6: Data Integrity & Anomaly Center
         route.get("/anomalies", governance::anomalies_index);
-        route.post("/anomalies/scan", governance::scan_anomalies);
+        route
+            .post("/anomalies/scan", governance::scan_anomalies)
+            .middleware(Timeout::after(10.minutes()));
         route.post("/anomalies/{id}/resolve", governance::resolve_anomaly);
 
         // Wave 5: Composite Scoring Engine, Snapshots, Historical, PKWTT, Ranking & Exports
         route.get("/scoring", scoring::scoring_index);
         route.get("/scoring/progress/{key}", scoring::calculation_progress);
         route.post("/scoring/periods", scoring::create_period_action);
-        route.post("/scoring/calculate", scoring::calculate_period_action);
-        route.post("/scoring/recalculate/{id}", scoring::recalculate_result_action);
+        route
+            .post("/scoring/calculate", scoring::calculate_period_action)
+            .middleware(Timeout::after(10.minutes()));
+        route
+            .post("/scoring/recalculate/{id}", scoring::recalculate_result_action)
+            .middleware(Timeout::after(5.minutes()));
         route.post("/scoring/lock", scoring::lock_period_action);
         route.post("/scoring/unlock", scoring::unlock_period_action);
 
         route.get("/historical-performance", scoring::historical_index);
-        route.post("/historical-performance/sync", scoring::sync_historical_action);
+        route
+            .post("/historical-performance/sync", scoring::sync_historical_action)
+            .middleware(Timeout::after(10.minutes()));
 
         route.get("/permanent-recommendations", scoring::permanent_index);
-        route.post(
-            "/permanent-recommendations/generate",
-            scoring::generate_permanent_action,
-        );
+        route
+            .post(
+                "/permanent-recommendations/generate",
+                scoring::generate_permanent_action,
+            )
+            .middleware(Timeout::after(10.minutes()));
         route.post(
             "/permanent-recommendations/{id}/decide",
             scoring::decide_permanent_action,
@@ -49,21 +60,39 @@ pub fn routes(route: &mut Router) {
         route.get("/ranking", scoring::ranking_index);
 
         route.get("/reports", reports::index);
-        route.get("/reports/employee-dossier/{id}/pdf", reports::employee_dossier_pdf);
-        route.get("/reports/period-scoring/{format}", reports::period_scoring);
-        route.get(
-            "/reports/permanent-recommendations/{format}",
-            reports::permanent_recommendations,
-        );
-        route.get("/reports/employee-ranking/{format}", reports::employee_ranking);
-        route.get(
-            "/reports/historical-performance/{format}",
-            reports::historical_performance,
-        );
-        route.get("/reports/hrd-summary/xlsx", reports::hrd_summary_xlsx);
-        route.get("/reports/production-smv/xlsx", reports::production_smv_xlsx);
-        route.get("/reports/qc-defect-attribution/xlsx", reports::qc_defect_xlsx);
-        route.get("/reports/ie-hse-fives/xlsx", reports::ie_hse_five_s_xlsx);
+        route
+            .get("/reports/employee-dossier/{id}/pdf", reports::employee_dossier_pdf)
+            .middleware(Timeout::after(5.minutes()));
+        route
+            .get("/reports/period-scoring/{format}", reports::period_scoring)
+            .middleware(Timeout::after(10.minutes()));
+        route
+            .get(
+                "/reports/permanent-recommendations/{format}",
+                reports::permanent_recommendations,
+            )
+            .middleware(Timeout::after(10.minutes()));
+        route
+            .get("/reports/employee-ranking/{format}", reports::employee_ranking)
+            .middleware(Timeout::after(10.minutes()));
+        route
+            .get(
+                "/reports/historical-performance/{format}",
+                reports::historical_performance,
+            )
+            .middleware(Timeout::after(10.minutes()));
+        route
+            .get("/reports/hrd-summary/xlsx", reports::hrd_summary_xlsx)
+            .middleware(Timeout::after(10.minutes()));
+        route
+            .get("/reports/production-smv/xlsx", reports::production_smv_xlsx)
+            .middleware(Timeout::after(10.minutes()));
+        route
+            .get("/reports/qc-defect-attribution/xlsx", reports::qc_defect_xlsx)
+            .middleware(Timeout::after(10.minutes()));
+        route
+            .get("/reports/ie-hse-fives/xlsx", reports::ie_hse_five_s_xlsx)
+            .middleware(Timeout::after(10.minutes()));
 
         // Wave 4: Operational Modules (Non-HRD)
         route.get("/production", production::index);
@@ -102,7 +131,7 @@ pub fn routes(route: &mut Router) {
         route.get("/ie/assessments/{id}/evidence", ie::download_assessment_evidence);
         route
             .post("/ie/matrix/import", ie::import_matrix)
-            .middleware(LimitUploads::megabytes(15));
+            .middleware((LimitUploads::megabytes(15), Timeout::after(10.minutes())));
         route.post("/ie/matrix/{id}/delete", ie::delete_matrix_row);
         route.post("/ie/efficiency", ie::store_efficiency);
         route.post("/ie/efficiency/{id}/delete", ie::delete_efficiency);
@@ -141,7 +170,9 @@ pub fn routes(route: &mut Router) {
             "/kpi/profiles/{id}/weights/recalculate-preview",
             kpi::recalculate_weights_preview,
         );
-        route.post("/kpi/profiles/{id}/weights/recalculate", kpi::recalculate_weights);
+        route
+            .post("/kpi/profiles/{id}/weights/recalculate", kpi::recalculate_weights)
+            .middleware(Timeout::after(10.minutes()));
         route.post("/kpi/profiles/{id}/indicators", kpi::store_indicator);
         route.post("/kpi/indicators/{id}", kpi::update_indicator);
         route.post("/kpi/indicators/{id}/formulas", kpi::publish_formula);
@@ -202,12 +233,14 @@ pub fn routes(route: &mut Router) {
         );
         route
             .post("/employees/import-masterlist", employees::import_masterlist)
-            .middleware(LimitUploads::megabytes(25));
+            .middleware((LimitUploads::megabytes(25), Timeout::after(10.minutes())));
         route.get("/employment-history", employees::history);
 
         // Wave 1: HRD Assessment & Log Importers
         route.get("/hrd", hrd::index);
-        route.post("/hrd/schedules/generate", hrd::generate_schedules);
+        route
+            .post("/hrd/schedules/generate", hrd::generate_schedules)
+            .middleware(Timeout::after(10.minutes()));
         route.post("/hrd/attendance", hrd::store_attendance);
         route.post("/hrd/attendance/{id}/delete", hrd::delete_attendance);
         route
@@ -227,13 +260,13 @@ pub fn routes(route: &mut Router) {
         route.get("/hrd/disciplinary/{id}/document", hrd::download_disciplinary_document);
         route
             .post("/hrd/import-fingerprint", hrd::import_fingerprint)
-            .middleware(LimitUploads::megabytes(25));
+            .middleware((LimitUploads::megabytes(25), Timeout::after(10.minutes())));
         route
             .post("/hrd/import-absence-excel/preview", hrd::preview_absence_excel)
-            .middleware(LimitUploads::megabytes(20));
+            .middleware((LimitUploads::megabytes(20), Timeout::after(10.minutes())));
         route
             .post("/hrd/import-absence-excel", hrd::import_absence_excel)
-            .middleware(LimitUploads::megabytes(20));
+            .middleware((LimitUploads::megabytes(20), Timeout::after(10.minutes())));
         route.post("/logout", auth::destroy);
     });
 

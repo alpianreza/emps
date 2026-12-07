@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 
 use crate::audit;
 use crate::governance;
-use crate::hrd::scoring::{self as hrd_scoring, format_e2, format_e4, parse_e2, parse_e4, round2_from_e4};
+use crate::hrd::scoring::{
+    self as hrd_scoring, HrdEvaluation, format_e2, format_e4, parse_e2, parse_e4, round2_from_e4,
+};
 use crate::kpi::AssessmentSource;
 use crate::kpi::runtime::{ResolvedProfile, resolve_employee_profiles_at_batch, resolve_profile_for_employee};
 use crate::operations::{self, ModuleEvaluation, five_s, hse, ie, production, qc};
@@ -26,6 +28,7 @@ static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
 static IN_FLIGHT_RECALC_KEYS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static IN_FLIGHT_RECALC_PROFILES: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
 static SCORING_PROGRESS: OnceLock<Mutex<HashMap<String, ScoringProgressSnapshot>>> = OnceLock::new();
+static RUNNING_PERIOD_SCORING: OnceLock<Mutex<HashMap<i64, String>>> = OnceLock::new();
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ScoringProgressSnapshot {
@@ -46,6 +49,33 @@ fn progress_store() -> &'static Mutex<HashMap<String, ScoringProgressSnapshot>> 
     SCORING_PROGRESS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn running_periods_store() -> &'static Mutex<HashMap<i64, String>> {
+    RUNNING_PERIOD_SCORING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct PeriodScoringGuard {
+    period_id: i64,
+    progress_key: String,
+}
+
+impl Drop for PeriodScoringGuard {
+    fn drop(&mut self) {
+        let mut guard = running_periods_store().lock().unwrap_or_else(|e| e.into_inner());
+        if guard
+            .get(&self.period_id)
+            .map(|k| k == &self.progress_key)
+            .unwrap_or(false)
+        {
+            guard.remove(&self.period_id);
+        }
+    }
+}
+
+pub fn get_active_period_progress_key(period_id: i64) -> Option<String> {
+    let guard = running_periods_store().lock().unwrap_or_else(|e| e.into_inner());
+    guard.get(&period_id).cloned()
+}
+
 fn update_scoring_progress(snap: ScoringProgressSnapshot) {
     let now = chrono::Utc::now().timestamp();
     let mut guard = progress_store().lock().unwrap_or_else(|e| e.into_inner());
@@ -56,6 +86,78 @@ fn update_scoring_progress(snap: ScoringProgressSnapshot) {
 pub fn get_scoring_progress(key: &str) -> Option<ScoringProgressSnapshot> {
     let guard = progress_store().lock().unwrap_or_else(|e| e.into_inner());
     guard.get(key).cloned()
+}
+
+/// Validate period status synchronously and spawn batch scoring in a detached Tokio task so the
+/// HTTP request returns immediately (never hits the 30-second HTTP timeout -> never 503).
+/// Returns `(progress_key, already_running)`.
+pub async fn start_period_calculation_async(
+    period_id: i64,
+    actor_id: Option<i64>,
+    reason: String,
+    progress_key: String,
+) -> laravel::Result<(String, bool)> {
+    let period = load_period(period_id).await?;
+    if !matches!(period.status.as_str(), "open" | "reopened") {
+        invalid!(
+            period => format!(
+                "Periode {} berstatus {} dan tidak dapat dikalkulasi ulang sebelum dibuka kembali secara resmi.",
+                period.code, period.status
+            )
+        );
+    }
+
+    let key = if progress_key.trim().is_empty() {
+        generate_run_id("PROG")
+    } else {
+        progress_key.trim().to_string()
+    };
+
+    {
+        let mut running = running_periods_store().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing_key) = running.get(&period_id) {
+            return Ok((existing_key.clone(), true));
+        }
+        running.insert(period_id, key.clone());
+    }
+
+    update_scoring_progress(ScoringProgressSnapshot {
+        progress_key: key.clone(),
+        total: 0,
+        processed: 0,
+        complete: 0,
+        pending: 0,
+        percent: 0,
+        current_employee: None,
+        status: "running".to_string(),
+        message: format!("Menyiapkan data batch periode {}...", period.code),
+        updated_at_epoch: chrono::Utc::now().timestamp(),
+    });
+
+    let spawned_key = key.clone();
+    laravel::task::spawn(async move {
+        let _guard = PeriodScoringGuard {
+            period_id,
+            progress_key: spawned_key.clone(),
+        };
+        if let Err(err) = calculate_period_with_progress(period_id, actor_id, &reason, None, Some(&spawned_key)).await {
+            let prev = get_scoring_progress(&spawned_key);
+            update_scoring_progress(ScoringProgressSnapshot {
+                progress_key: spawned_key,
+                total: prev.as_ref().map(|p| p.total).unwrap_or(0),
+                processed: prev.as_ref().map(|p| p.processed).unwrap_or(0),
+                complete: prev.as_ref().map(|p| p.complete).unwrap_or(0),
+                pending: prev.as_ref().map(|p| p.pending).unwrap_or(0),
+                percent: prev.as_ref().map(|p| p.percent).unwrap_or(0),
+                current_employee: prev.and_then(|p| p.current_employee),
+                status: "error".to_string(),
+                message: format!("Kalkulasi gagal: {err}"),
+                updated_at_epoch: chrono::Utc::now().timestamp(),
+            });
+        }
+    });
+
+    Ok((key, false))
 }
 
 fn in_flight_keys() -> &'static Mutex<HashSet<String>> {
@@ -277,6 +379,56 @@ pub async fn calculate_period(
     calculate_period_with_progress(period_id, actor_id, reason, request, None).await
 }
 
+struct BatchEvalCache {
+    smv_enabled: bool,
+    assignments: HashMap<i64, (i64, Option<i64>, i64)>,
+    profiles: HashMap<i64, Option<ResolvedProfile>>,
+    weights_by_profile: HashMap<Option<i64>, HashMap<&'static str, ResolvedWeightRow>>,
+    hrd_evals: HashMap<i64, HrdEvaluation>,
+    hrd_formulas_by_profile: HashMap<i64, Vec<(String, Value)>>,
+}
+
+async fn load_hrd_formulas_for_profile(profile_id: i64, end_str: &str) -> laravel::Result<Vec<(String, Value)>> {
+    let hrd_inds = db::query!(
+        "SELECT id, code, name FROM assessment_indicators
+         WHERE assessment_profile_id = {profile_id} AND source_module = 'hrd' AND is_active = true
+         ORDER BY id ASC"
+    )
+    .select()
+    .await?;
+    let mut out = Vec::with_capacity(hrd_inds.len());
+    for r in hrd_inds {
+        let ind_id: i64 = r.try_get("id")?;
+        let code: String = r.try_get("code")?;
+        let ind_name: String = r.try_get("name")?;
+        let f_row = db::query!(
+            "SELECT version, formula_type, formula_expression,
+                    TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff_str
+             FROM assessment_formulas
+             WHERE assessment_indicator_id = {ind_id}
+               AND effective_date <= CAST({end_str} AS date)
+             ORDER BY effective_date DESC, version DESC, id DESC
+             LIMIT 1"
+        )
+        .select_one()
+        .await?;
+        if let Some(fr) = f_row {
+            out.push((
+                code,
+                json!({
+                    "indicator_name": ind_name,
+                    "source_module": "hrd",
+                    "version": fr.try_get::<i32>("version")?,
+                    "formula_type": fr.try_get::<String>("formula_type")?,
+                    "formula_expression": fr.try_get::<String>("formula_expression")?,
+                    "effective_date": fr.try_get::<String>("eff_str")?,
+                }),
+            ));
+        }
+    }
+    Ok(out)
+}
+
 pub async fn calculate_period_with_progress(
     period_id: i64,
     actor_id: Option<i64>,
@@ -304,7 +456,8 @@ pub async fn calculate_period_with_progress(
 
     let end_str = period.end_date.format("%Y-%m-%d").to_string();
     let emp_rows = db::query!(
-        "SELECT id, employee_code, full_name FROM employees
+        "SELECT id, employee_code, full_name, department_id, section_id, position_id
+         FROM employees
          WHERE deleted_at IS NULL
            AND employment_status IN ('active', 'probation')
            AND join_date <= CAST({end_str} AS date)
@@ -325,12 +478,85 @@ pub async fn calculate_period_with_progress(
             current_employee: None,
             status: "running".to_string(),
             message: format!(
-                "Memulai kalkulasi {total_emps} karyawan aktif periode {}...",
+                "Menyiapkan data HRD, penugasan & profil KPI untuk {total_emps} karyawan periode {}...",
                 period.code
             ),
             updated_at_epoch: chrono::Utc::now().timestamp(),
         });
     }
+
+    // Batch pre-load: eliminates ~25,000+ redundant per-employee SQL queries across 1,000+ staff.
+    let mut emp_ids = Vec::with_capacity(total_emps);
+    let mut assignments: HashMap<i64, (i64, Option<i64>, i64)> = HashMap::with_capacity(total_emps);
+    for er in &emp_rows {
+        let eid: i64 = er.try_get("id")?;
+        emp_ids.push(eid);
+        assignments.insert(
+            eid,
+            (
+                er.try_get("department_id")?,
+                er.try_get("section_id")?,
+                er.try_get("position_id")?,
+            ),
+        );
+    }
+
+    if !emp_ids.is_empty() {
+        let ids_json = serde_json::to_string(&emp_ids)?;
+        let mov_rows = db::query!(
+            "SELECT DISTINCT ON (employee_id)
+                    employee_id, to_department_id, to_section_id, to_position_id
+             FROM employee_movements
+             WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
+               AND effective_date <= CAST({end_str} AS date)
+               AND (end_date IS NULL OR end_date >= CAST({end_str} AS date))
+             ORDER BY employee_id, effective_date DESC, id DESC"
+        )
+        .select()
+        .await?;
+        for mr in mov_rows {
+            let eid: i64 = mr.try_get("employee_id")?;
+            assignments.insert(
+                eid,
+                (
+                    mr.try_get("to_department_id")?,
+                    mr.try_get("to_section_id")?,
+                    mr.try_get("to_position_id")?,
+                ),
+            );
+        }
+    }
+
+    let (smv_enabled, profiles, hrd_evals) = tokio::try_join!(
+        governance::is_smv_enabled(),
+        resolve_employee_profiles_at_batch(&emp_ids, period.end_date),
+        hrd_scoring::evaluate_employees_batch(&emp_ids, period.start_date, period.end_date),
+    )?;
+
+    let mut weights_by_profile: HashMap<Option<i64>, HashMap<&'static str, ResolvedWeightRow>> = HashMap::new();
+    let mut hrd_formulas_by_profile: HashMap<i64, Vec<(String, Value)>> = HashMap::new();
+    let mut unique_profiles: HashMap<Option<i64>, Option<ResolvedProfile>> = HashMap::new();
+    for prof_opt in profiles.values() {
+        let pid_opt = prof_opt.as_ref().map(|p| p.id);
+        unique_profiles.entry(pid_opt).or_insert_with(|| prof_opt.clone());
+    }
+    for (pid_opt, prof_opt) in unique_profiles {
+        let w_map = resolve_weights_map(prof_opt.as_ref(), period.end_date).await?;
+        weights_by_profile.insert(pid_opt, w_map);
+        if let Some(pid) = pid_opt {
+            let formulas = load_hrd_formulas_for_profile(pid, &end_str).await?;
+            hrd_formulas_by_profile.insert(pid, formulas);
+        }
+    }
+
+    let batch_cache = BatchEvalCache {
+        smv_enabled,
+        assignments,
+        profiles,
+        weights_by_profile,
+        hrd_evals,
+        hrd_formulas_by_profile,
+    };
 
     let mut complete_count = 0usize;
     let mut pending_count = 0usize;
@@ -348,6 +574,7 @@ pub async fn calculate_period_with_progress(
             false,
             "Kalkulasi otomatis batch periode EPMS",
             None,
+            Some(&batch_cache),
         )
         .await;
 
@@ -433,7 +660,9 @@ pub async fn calculate_period_with_progress(
             percent: 100,
             current_employee: None,
             status: "done".to_string(),
-            message: format!("Selesai! {complete_count} lengkap, {pending_count} pending."),
+            message: format!(
+                "Kalkulasi selesai ({complete_count} Complete, {pending_count} Pending Assessment · Run {run_id})."
+            ),
             updated_at_epoch: chrono::Utc::now().timestamp(),
         });
     }
@@ -464,7 +693,17 @@ pub async fn calculate_employee_for_period(
         );
     }
     let run_id = generate_run_id("RUN");
-    calculate_employee_with_period(employee_id, &period, &run_id, actor_id, write_audit, reason, request).await
+    calculate_employee_with_period(
+        employee_id,
+        &period,
+        &run_id,
+        actor_id,
+        write_audit,
+        reason,
+        request,
+        None,
+    )
+    .await
 }
 
 struct NormalizedModuleEval {
@@ -476,6 +715,7 @@ struct NormalizedModuleEval {
     executed_formulas: BTreeMap<String, Value>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn calculate_employee_with_period(
     employee_id: i64,
     period: &PeriodInfo,
@@ -484,29 +724,58 @@ async fn calculate_employee_with_period(
     write_audit: bool,
     reason: &str,
     request: Option<&Request>,
+    batch_cache: Option<&BatchEvalCache>,
 ) -> laravel::Result<CalculatedResultSummary> {
-    let emp_row =
-        db::query!("SELECT department_id, section_id, position_id FROM employees WHERE id = {employee_id} LIMIT 1")
-            .select_one()
-            .await?
-            .ok_or_else(|| laravel::abort(404))?;
-
-    let (dept_at_period, sec_at_period, pos_at_period) = resolve_assignment_at(
-        employee_id,
-        period.end_date,
-        emp_row.try_get("department_id")?,
-        emp_row.try_get("section_id")?,
-        emp_row.try_get("position_id")?,
-    )
-    .await?;
-
-    let profile = resolve_profile_for_employee(employee_id, period.end_date).await?;
-    let weights_map = resolve_weights_map(profile.as_ref(), period.end_date).await?;
-
-    // Evaluate all 6 operational sources concurrently within the module logic
-    let hrd_opt = hrd_scoring::evaluate_employee(employee_id, period.start_date, period.end_date)
+    let (dept_at_period, sec_at_period, pos_at_period) = if let Some(cached) =
+        batch_cache.and_then(|c| c.assignments.get(&employee_id).copied())
+    {
+        cached
+    } else {
+        let emp_row =
+            db::query!("SELECT department_id, section_id, position_id FROM employees WHERE id = {employee_id} LIMIT 1")
+                .select_one()
+                .await?
+                .ok_or_else(|| laravel::abort(404))?;
+        resolve_assignment_at(
+            employee_id,
+            period.end_date,
+            emp_row.try_get("department_id")?,
+            emp_row.try_get("section_id")?,
+            emp_row.try_get("position_id")?,
+        )
         .await?
-        .ok_or_else(|| laravel::abort(404))?;
+    };
+
+    let profile: Option<ResolvedProfile> = if let Some(cached) = batch_cache.and_then(|c| c.profiles.get(&employee_id))
+    {
+        cached.clone()
+    } else {
+        resolve_profile_for_employee(employee_id, period.end_date).await?
+    };
+
+    let weights_map =
+        if let Some(cached) = batch_cache.and_then(|c| c.weights_by_profile.get(&profile.as_ref().map(|p| p.id))) {
+            cached.clone()
+        } else {
+            resolve_weights_map(profile.as_ref(), period.end_date).await?
+        };
+
+    // Evaluate HRD (from batch cache when available) and all 5 operational sources concurrently.
+    let hrd_opt = if let Some(cached) = batch_cache.and_then(|c| c.hrd_evals.get(&employee_id)) {
+        cached.clone()
+    } else {
+        hrd_scoring::evaluate_employee(employee_id, period.start_date, period.end_date)
+            .await?
+            .ok_or_else(|| laravel::abort(404))?
+    };
+
+    let (prod_ev, qc_ev, ie_ev, hse_ev, five_s_ev) = tokio::try_join!(
+        production::evaluate(employee_id, period.start_date, period.end_date),
+        qc::evaluate(employee_id, period.start_date, period.end_date),
+        ie::evaluate(employee_id, period.start_date, period.end_date),
+        hse::evaluate(employee_id, period.start_date, period.end_date),
+        five_s::evaluate(employee_id, period.start_date, period.end_date),
+    )?;
 
     let mut evals: HashMap<&'static str, NormalizedModuleEval> = HashMap::new();
     evals.insert(
@@ -544,31 +813,11 @@ async fn calculate_employee_with_period(
             );
         };
 
-    insert_op_eval(
-        &mut evals,
-        "production",
-        production::evaluate(employee_id, period.start_date, period.end_date).await?,
-    );
-    insert_op_eval(
-        &mut evals,
-        "qc",
-        qc::evaluate(employee_id, period.start_date, period.end_date).await?,
-    );
-    insert_op_eval(
-        &mut evals,
-        "ie",
-        ie::evaluate(employee_id, period.start_date, period.end_date).await?,
-    );
-    insert_op_eval(
-        &mut evals,
-        "hse",
-        hse::evaluate(employee_id, period.start_date, period.end_date).await?,
-    );
-    insert_op_eval(
-        &mut evals,
-        "five_s",
-        five_s::evaluate(employee_id, period.start_date, period.end_date).await?,
-    );
+    insert_op_eval(&mut evals, "production", prod_ev);
+    insert_op_eval(&mut evals, "qc", qc_ev);
+    insert_op_eval(&mut evals, "ie", ie_ev);
+    insert_op_eval(&mut evals, "hse", hse_ev);
+    insert_op_eval(&mut evals, "five_s", five_s_ev);
 
     // 4. Strict Data Completeness & Weight Configuration Gate
     let mut missing_sources: Vec<Value> = Vec::new();
@@ -618,7 +867,7 @@ async fn calculate_employee_with_period(
             None
         };
 
-        if w.is_required && !ev.is_complete {
+        if w.is_required && has_positive_weight && !ev.is_complete {
             missing_sources.push(json!({
                 "source": key,
                 "label": src.label(),
@@ -671,7 +920,10 @@ async fn calculate_employee_with_period(
     };
 
     // 5. Capture exact EXECUTED formula versions & HRD indicator formulas
-    let smv_enabled = governance::is_smv_enabled().await?;
+    let smv_enabled = match batch_cache {
+        Some(c) => c.smv_enabled,
+        None => governance::is_smv_enabled().await?,
+    };
     let mut formula_versions = serde_json::Map::new();
     formula_versions.insert(
         "_meta".to_string(),
@@ -699,41 +951,14 @@ async fn calculate_employee_with_period(
 
     if let Some(ref prof) = profile {
         let pid = prof.id;
-        let end_str = period.end_date.format("%Y-%m-%d").to_string();
-        let hrd_inds = db::query!(
-            "SELECT id, code, name FROM assessment_indicators
-             WHERE assessment_profile_id = {pid} AND source_module = 'hrd' AND is_active = true
-             ORDER BY id ASC"
-        )
-        .select()
-        .await?;
-        for r in hrd_inds {
-            let ind_id: i64 = r.try_get("id")?;
-            let code: String = r.try_get("code")?;
-            let ind_name: String = r.try_get("name")?;
-            let f_row = db::query!(
-                "SELECT version, formula_type, formula_expression,
-                        TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff_str
-                 FROM assessment_formulas
-                 WHERE assessment_indicator_id = {ind_id}
-                   AND effective_date <= CAST({end_str} AS date)
-                 ORDER BY effective_date DESC, version DESC, id DESC
-                 LIMIT 1"
-            )
-            .select_one()
-            .await?;
-            if let Some(fr) = f_row {
-                formula_versions.insert(
-                    code,
-                    json!({
-                        "indicator_name": ind_name,
-                        "source_module": "hrd",
-                        "version": fr.try_get::<i32>("version")?,
-                        "formula_type": fr.try_get::<String>("formula_type")?,
-                        "formula_expression": fr.try_get::<String>("formula_expression")?,
-                        "effective_date": fr.try_get::<String>("eff_str")?,
-                    }),
-                );
+        if let Some(cached_formulas) = batch_cache.and_then(|c| c.hrd_formulas_by_profile.get(&pid)) {
+            for (code, val) in cached_formulas {
+                formula_versions.insert(code.clone(), val.clone());
+            }
+        } else {
+            let end_str = period.end_date.format("%Y-%m-%d").to_string();
+            for (code, val) in load_hrd_formulas_for_profile(pid, &end_str).await? {
+                formula_versions.insert(code, val);
             }
         }
     }
@@ -1529,7 +1754,7 @@ async fn reweight_archived_result_with_period(
             None
         };
 
-        if w.is_required && !is_src_complete {
+        if w.is_required && has_positive_weight && !is_src_complete {
             missing_sources.push(json!({
                 "source": key,
                 "label": src.label(),
@@ -1901,7 +2126,8 @@ async fn execute_targeted_weight_recalculation(
                     )
                     .await
                 } else {
-                    calculate_employee_with_period(eid, period, &run_id, actor_id, false, &approval_reason, None).await
+                    calculate_employee_with_period(eid, period, &run_id, actor_id, false, &approval_reason, None, None)
+                        .await
                 };
 
                 match step {

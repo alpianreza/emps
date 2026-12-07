@@ -13,8 +13,8 @@ use crate::hrd::scoring::{format_e2, parse_e2, parse_e4, round2_from_e4};
 use crate::http::handlers::op_common::{OP_PER_PAGE, fetch_org_options, parse_ymd};
 use crate::models::User;
 use crate::scoring::engine::{
-    ScoringProgressSnapshot, calculate_employee_for_period, calculate_period_with_progress, get_scoring_progress,
-    verify_snapshot_row,
+    ScoringProgressSnapshot, calculate_employee_for_period, calculate_period_with_progress,
+    get_active_period_progress_key, get_scoring_progress, start_period_calculation_async, verify_snapshot_row,
 };
 use crate::scoring::permanent::{
     PermanentRecSummary, RankFilters, evaluate_employee_for_period, generate_for_period, load_recommendation_by_id,
@@ -93,6 +93,7 @@ pub struct CalculatePeriodInput {
     #[validate(required, min_length(5), max_length(500))]
     reason: String,
     progress_key: Option<String>,
+    async_mode: Option<bool>,
 }
 
 #[laravel::input]
@@ -454,6 +455,7 @@ pub async fn scoring_index(
             detailMissingSources => detail_missing_sources,
             detailSnapshots => detail_snapshots,
             selectedSnapshotId => query.snapshot_id,
+            activeProgressKey => selected_period_id.and_then(get_active_period_progress_key),
         },
     ))
 }
@@ -494,6 +496,17 @@ pub async fn calculate_period_action(
 ) -> laravel::Result<Redirect> {
     user.require_permission("scoring.run").await?;
     let form: CalculatePeriodInput = request.validate().await?;
+    if form.async_mode.unwrap_or(false) {
+        let (job_key, _already_running) = start_period_calculation_async(
+            form.period_id,
+            Some(user.id),
+            form.reason,
+            form.progress_key.unwrap_or_default(),
+        )
+        .await?;
+        inertia::flash("scoringJobKey", job_key)?;
+        return Ok(Redirect::back());
+    }
     let summary = calculate_period_with_progress(
         form.period_id,
         Some(user.id),

@@ -115,6 +115,7 @@ interface PageProps {
     detailMissingSources?: MissingSourceItem[];
     detailSnapshots: SnapshotDetailRow[];
     selectedSnapshotId: number | null;
+    activeProgressKey?: string | null;
     errors?: Record<string, string>;
 }
 
@@ -148,6 +149,9 @@ export default function Engine(props: PageProps) {
     const [runningCalc, setRunningCalc] = useState(false);
     const [runningSingleName, setRunningSingleName] = useState<string | null>(null);
     const [progressState, setProgressState] = useState<ScoringProgressPayload | null>(null);
+    const [asyncBanner, setAsyncBanner] = useState<{ tone: 'success' | 'error'; text: string } | null>(
+        null,
+    );
     const pollRef = useRef<number | null>(null);
 
     const [perCode, setPerCode] = useState('PER-2026-12');
@@ -160,13 +164,87 @@ export default function Engine(props: PageProps) {
         setSearch(props.filters.search);
     }, [props.filters.search]);
 
-    useEffect(() => {
-        return () => {
-            if (pollRef.current !== null) {
-                window.clearInterval(pollRef.current);
+    const stopPolling = () => {
+        if (pollRef.current !== null) {
+            window.clearInterval(pollRef.current);
+            pollRef.current = null;
+        }
+    };
+
+    const startPolling = (jobKey: string) => {
+        stopPolling();
+        setRunningCalc(true);
+        setRunningSingleName(null);
+        setProgressState((prev) =>
+            prev && prev.progress_key === jobKey
+                ? prev
+                : {
+                      progress_key: jobKey,
+                      total: 0,
+                      processed: 0,
+                      complete: 0,
+                      pending: 0,
+                      percent: 0,
+                      current_employee: null,
+                      status: 'running',
+                      message: 'Menyiapkan data HRD, penugasan & profil KPI periode...',
+                  },
+        );
+
+        let missedPolls = 0;
+        const pollOnce = async () => {
+            try {
+                const resp = await fetch(`/scoring/progress/${encodeURIComponent(jobKey)}`, {
+                    headers: { Accept: 'application/json' },
+                    credentials: 'same-origin',
+                });
+                if (!resp.ok) return;
+                const data = (await resp.json()) as ScoringProgressPayload | null;
+                if (!data) {
+                    missedPolls += 1;
+                    if (missedPolls >= 20) {
+                        stopPolling();
+                        setRunningCalc(false);
+                        setProgressState(null);
+                    }
+                    return;
+                }
+                missedPolls = 0;
+                setProgressState(data);
+                if (data.status === 'done') {
+                    stopPolling();
+                    window.setTimeout(() => {
+                        setRunningCalc(false);
+                        setProgressState(null);
+                        setAsyncBanner({ tone: 'success', text: data.message });
+                        router.reload();
+                    }, 350);
+                } else if (data.status === 'error') {
+                    stopPolling();
+                    setRunningCalc(false);
+                    setProgressState(null);
+                    setAsyncBanner({ tone: 'error', text: data.message });
+                }
+            } catch {
+                // ignore transient network poll errors while background job runs
             }
         };
-    }, []);
+
+        void pollOnce();
+        pollRef.current = window.setInterval(() => {
+            void pollOnce();
+        }, 300);
+    };
+
+    useEffect(() => {
+        if (props.activeProgressKey && pollRef.current === null) {
+            startPolling(props.activeProgressKey);
+        }
+        return () => {
+            stopPolling();
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [props.activeProgressKey]);
 
     const activeSnap = props.selectedSnapshotId
         ? props.detailSnapshots.find((s) => s.id === props.selectedSnapshotId) ?? props.detailSnapshots[0]
@@ -191,13 +269,6 @@ export default function Engine(props: PageProps) {
     useLiveSearch(search, props.filters.search, (next) => {
         reload({ search: next.trim() || undefined, page: 1 }, true);
     });
-
-    const stopPolling = () => {
-        if (pollRef.current !== null) {
-            window.clearInterval(pollRef.current);
-            pollRef.current = null;
-        }
-    };
 
     const submitCreatePeriod = (e: FormEvent) => {
         e.preventDefault();
@@ -224,6 +295,7 @@ export default function Engine(props: PageProps) {
         if (!props.selectedPeriodId || runningCalc) return;
 
         const key = `SC-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        setAsyncBanner(null);
         setRunningCalc(true);
         setRunningSingleName(null);
         setProgressState({
@@ -235,33 +307,29 @@ export default function Engine(props: PageProps) {
             percent: 0,
             current_employee: null,
             status: 'running',
-            message: 'Menyiapkan data karyawan & profil KPI periode...',
+            message: 'Memulai eksekusi batch mesin skor...',
         });
-
-        stopPolling();
-        pollRef.current = window.setInterval(async () => {
-            try {
-                const resp = await fetch(`/scoring/progress/${encodeURIComponent(key)}`, {
-                    headers: { Accept: 'application/json' },
-                    credentials: 'same-origin',
-                });
-                if (!resp.ok) return;
-                const data = (await resp.json()) as ScoringProgressPayload | null;
-                if (data) {
-                    setProgressState(data);
-                }
-            } catch {
-                // ignore transient network poll errors while POST completes
-            }
-        }, 250);
 
         router.post(
             '/scoring/calculate',
-            { period_id: props.selectedPeriodId, reason: calcReason, progress_key: key },
+            {
+                period_id: props.selectedPeriodId,
+                reason: calcReason,
+                progress_key: key,
+                async_mode: true,
+            },
             {
                 preserveScroll: true,
-                onSuccess: () => setShowCalcForm(false),
-                onFinish: () => {
+                onSuccess: (nextPage) => {
+                    setShowCalcForm(false);
+                    const nextFlash = (nextPage.flash ?? {}) as Record<string, unknown>;
+                    const activeKey =
+                        typeof nextFlash.scoringJobKey === 'string' && nextFlash.scoringJobKey
+                            ? nextFlash.scoringJobKey
+                            : key;
+                    startPolling(activeKey);
+                },
+                onError: () => {
                     stopPolling();
                     setRunningCalc(false);
                     setProgressState(null);
@@ -419,6 +487,17 @@ export default function Engine(props: PageProps) {
                         </div>
                     </div>
 
+                    {asyncBanner && (
+                        <div
+                            className={`rounded-xl border px-4 py-3 text-xs font-medium ${
+                                asyncBanner.tone === 'success'
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                    : 'border-rose-200 bg-rose-50 text-rose-800'
+                            }`}
+                        >
+                            {asyncBanner.text}
+                        </div>
+                    )}
                     {toast && (
                         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
                             {toast}

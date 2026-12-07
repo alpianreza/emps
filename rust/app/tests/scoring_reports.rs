@@ -1784,3 +1784,224 @@ async fn scoring_progress_dept_scoped_stats_empty_dept_omission_and_reports_filt
 
     Ok(())
 }
+
+#[laravel::test]
+async fn zero_weight_hse_and_five_s_completes_scoring_and_async_batch_executes_without_timeout(
+    app: Application,
+) -> laravel::Result<()> {
+    seed_org_master().await?;
+    seed_employee(
+        5201,
+        "YHS55201",
+        "3205000000005201",
+        "Siti Sewing Zero HSE5R",
+        "2024-01-10",
+    )
+    .await?;
+
+    let admin = User::factory().create().await?;
+    grant_permissions(&admin, &["scoring.view", "scoring.run"]).await?;
+
+    let eff = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+    let prof_id = save_profile(
+        ProfilePayload {
+            id: None,
+            code: "KPI-SEW-ZERO-H5".into(),
+            name: "Profil Sewing Tanpa HSE & 5R".into(),
+            department_id: Some(1),
+            section_id: None,
+            position_id: None,
+            job_family: "sewing".into(),
+            description: None,
+            effective_date: eff,
+            is_active: true,
+        },
+        "Profil Sewing 0% HSE & 5R",
+        Some(admin.id),
+        None,
+    )
+    .await?;
+
+    // Set HRD 30%, Production 35%, QC 20%, IE 15%, HSE 0%, 5R 0% (even passing is_required=true for 0% MUST normalize to false!).
+    let mut weights = HashMap::new();
+    weights.insert(
+        AssessmentSource::Hrd,
+        SourceWeightInput {
+            weight_pct: "30.00".into(),
+            is_required: true,
+        },
+    );
+    weights.insert(
+        AssessmentSource::Production,
+        SourceWeightInput {
+            weight_pct: "35.00".into(),
+            is_required: true,
+        },
+    );
+    weights.insert(
+        AssessmentSource::Qc,
+        SourceWeightInput {
+            weight_pct: "20.00".into(),
+            is_required: true,
+        },
+    );
+    weights.insert(
+        AssessmentSource::Ie,
+        SourceWeightInput {
+            weight_pct: "15.00".into(),
+            is_required: true,
+        },
+    );
+    weights.insert(
+        AssessmentSource::Hse,
+        SourceWeightInput {
+            weight_pct: "0.00".into(),
+            is_required: true,
+        },
+    );
+    weights.insert(
+        AssessmentSource::FiveS,
+        SourceWeightInput {
+            weight_pct: "0.00".into(),
+            is_required: true,
+        },
+    );
+    update_source_weights(prof_id, &weights, eff, "Nolkan bobot HSE & 5R", Some(admin.id), None).await?;
+
+    // Seed ONLY HRD, Production, QC, and IE — intentionally ZERO HSE and ZERO 5R data!
+    let d05 = NaiveDate::from_ymd_opt(2026, 11, 5).unwrap();
+    let d06 = NaiveDate::from_ymd_opt(2026, 11, 6).unwrap();
+    seed_perfect_hrd(5201, "2024-01-10").await?;
+    production::record_line_production(
+        RecordLineProductionPayload {
+            department_id: 1,
+            section_id: Some(1),
+            production_order_id: None,
+            style_code: Some("ST-ZH5".into()),
+            record_date: d05,
+            target_output: 1000,
+            actual_output: 1000,
+            standard_manpower: 20,
+            actual_manpower: 20,
+            standard_working_minutes: 480,
+            actual_working_minutes: 480,
+            rework_qty: 0,
+            notes: None,
+        },
+        admin.id,
+        None,
+    )
+    .await?;
+    qc::record_line_qc_inspection(
+        RecordLineQcPayload {
+            department_id: 1,
+            section_id: Some(1),
+            production_order_id: None,
+            style_code: Some("ST-ZH5".into()),
+            inspection_date: d05,
+            stage: "final_aql".into(),
+            inspection_qty: 500,
+            defect_qty: 0,
+            rework_qty: 0,
+            defect_category_id: None,
+            notes: None,
+        },
+        admin.id,
+        None,
+    )
+    .await?;
+    let cat_id = ie::save_skill_category(
+        SkillCategoryPayload {
+            id: None,
+            code: "SK-ZH5".into(),
+            name: "Single Needle".into(),
+            skill_type: "machine".into(),
+            department_id: Some(1),
+            section_id: None,
+            description: None,
+            is_active: true,
+            notes: None,
+        },
+        admin.id,
+        None,
+    )
+    .await?;
+    let sa_id = ie::record_skill_assessment(
+        RecordSkillAssessmentPayload {
+            employee_id: 5201,
+            skill_category_id: cat_id,
+            assessment_date: d06,
+            new_level: 4,
+            evidence_notes: Some("Verified L4".into()),
+            verification_notes: None,
+            notes: None,
+            auto_verify: false,
+            evidence: None,
+        },
+        admin.id,
+        None,
+    )
+    .await?;
+    ie::verify_skill_assessment(sa_id, "verified", "OK", admin.id, None).await?;
+
+    let period_id = create_period(
+        "PER-2026-11",
+        "November 2026",
+        "monthly",
+        NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+        Some(admin.id),
+        None,
+    )
+    .await?;
+
+    // Trigger non-blocking async batch execution (never times out with 503!)
+    let progress_key = "async-zero-h5-2026-11";
+    app.post("/scoring/calculate")
+        .json(json!({
+            "period_id": period_id,
+            "reason": "Uji async batch dengan HSE 0% dan 5R 0%",
+            "progress_key": progress_key,
+            "async_mode": true,
+        }))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+
+    // Poll until background Tokio task finishes
+    let mut final_prog: Option<Value> = None;
+    for _ in 0..80 {
+        let p: Value = app
+            .get(format!("/scoring/progress/{progress_key}"))
+            .acting_as(&admin)
+            .await
+            .assert_ok()
+            .json();
+        if p.get("status").and_then(|s| s.as_str()) == Some("done") {
+            final_prog = Some(p);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let done = final_prog.expect("async scoring job should reach done status");
+    assert_eq!(done["percent"], 100);
+    assert_eq!(done["total"], 1);
+    assert_eq!(done["complete"], 1);
+    assert_eq!(done["pending"], 0);
+
+    // Verify stored result is COMPLETE with non-null final_score despite missing HSE & 5R!
+    let row = db::query!(
+        "SELECT completeness_status, CAST(final_score AS text) AS fs
+         FROM assessment_results
+         WHERE employee_id = 5201 AND assessment_period_id = {period_id}
+         LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .expect("result row");
+    assert_eq!(row.try_get::<String>("completeness_status")?, "complete");
+    assert!(row.try_get::<Option<String>>("fs")?.is_some());
+
+    Ok(())
+}
