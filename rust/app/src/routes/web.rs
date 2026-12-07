@@ -36,6 +36,9 @@ pub fn routes(route: &mut Router) {
             .post("/scoring/calculate", scoring::calculate_period_action)
             .middleware(Timeout::after(10.minutes()));
         route
+            .post("/scoring/apply-latest-weights", scoring::apply_latest_weights_action)
+            .middleware(Timeout::after(10.minutes()));
+        route
             .post("/scoring/recalculate/{id}", scoring::recalculate_result_action)
             .middleware(Timeout::after(5.minutes()));
         route.post("/scoring/lock", scoring::lock_period_action);

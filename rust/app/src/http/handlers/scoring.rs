@@ -11,10 +11,12 @@ use serde_json::{Value, json};
 use crate::governance;
 use crate::hrd::scoring::{format_e2, parse_e2, parse_e4, round2_from_e4};
 use crate::http::handlers::op_common::{OP_PER_PAGE, fetch_org_options, parse_ymd};
+use crate::kpi::{AssessmentSource, SourceWeightInput, update_source_weights};
 use crate::models::User;
 use crate::scoring::engine::{
     ScoringProgressSnapshot, calculate_employee_for_period, calculate_period_with_progress,
-    get_active_period_progress_key, get_scoring_progress, start_period_calculation_async, verify_snapshot_row,
+    get_active_period_progress_key, get_scoring_progress, resolve_effective_weight_version,
+    start_period_calculation_async, verify_snapshot_row,
 };
 use crate::scoring::permanent::{
     PermanentRecSummary, RankFilters, evaluate_employee_for_period, generate_for_period, load_recommendation_by_id,
@@ -98,6 +100,17 @@ pub struct CalculatePeriodInput {
 
 #[laravel::input]
 #[validate(authenticated)]
+pub struct ApplyLatestWeightsInput {
+    #[validate(required, min_value(1))]
+    period_id: i64,
+    #[validate(required, min_value(1))]
+    profile_id: i64,
+    progress_key: Option<String>,
+    async_mode: Option<bool>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
 pub struct LockPeriodInput {
     #[validate(required, min_value(1))]
     period_id: i64,
@@ -167,6 +180,20 @@ struct AssessmentResultListRow {
     latest_snapshot_hash: Option<String>,
     missing_sources: Value,
     source_weights: Value,
+    applied_weight_version: Option<i32>,
+}
+
+#[derive(Serialize)]
+struct PendingEffectiveWeightNotice {
+    profile_id: i64,
+    profile_code: String,
+    profile_name: String,
+    latest_version: i32,
+    latest_effective_date: String,
+    applied_version: Option<i32>,
+    latest_summary: String,
+    applied_summary: String,
+    affected_results_count: i64,
 }
 
 #[derive(Serialize)]
@@ -213,23 +240,145 @@ async fn load_periods() -> laravel::Result<Vec<PeriodRow>> {
     Ok(out)
 }
 
+async fn load_weight_version_map(profile_id: i64, version: i32) -> laravel::Result<HashMap<String, i128>> {
+    let rows = db::query!(
+        "SELECT source_module, CAST(weight_pct AS text) AS wp_str
+         FROM assessment_weights
+         WHERE assessment_profile_id = {profile_id} AND version = {version}"
+    )
+    .select()
+    .await?;
+    let mut map = HashMap::new();
+    for r in rows {
+        let src: String = r.try_get("source_module")?;
+        let wp: String = r.try_get("wp_str")?;
+        map.insert(src, parse_e2(&wp));
+    }
+    Ok(map)
+}
+
+fn format_weights_summary(map: &HashMap<String, i128>) -> String {
+    let labels = [
+        ("hrd", "HRD"),
+        ("production", "Prod"),
+        ("qc", "QC"),
+        ("ie", "IE"),
+        ("hse", "HSE"),
+        ("five_s", "5R"),
+    ];
+    labels
+        .iter()
+        .map(|(k, lbl)| {
+            let e2 = map.get(*k).copied().unwrap_or(0);
+            if e2 % 100 == 0 {
+                format!("{lbl} {}%", e2 / 100)
+            } else {
+                format!("{lbl} {}%", format_e2(e2))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+async fn load_pending_effective_weights(
+    period_id: i64,
+    period_end_date_str: &str,
+) -> laravel::Result<Vec<PendingEffectiveWeightNotice>> {
+    let Ok(period_end) = chrono::NaiveDate::parse_from_str(period_end_date_str, "%Y-%m-%d") else {
+        return Ok(Vec::new());
+    };
+    let end_str = period_end.format("%Y-%m-%d").to_string();
+
+    let candidates = db::query!(
+        "SELECT p.id, p.code, p.name,
+                w.version AS latest_ver,
+                TO_CHAR(w.effective_date, 'YYYY-MM-DD') AS latest_eff,
+                (SELECT COUNT(*) FROM assessment_results r
+                 WHERE r.assessment_period_id = {period_id} AND r.assessment_profile_id = p.id) AS res_cnt
+         FROM assessment_profiles p
+         INNER JOIN LATERAL (
+             SELECT version, effective_date
+             FROM assessment_weights
+             WHERE assessment_profile_id = p.id
+             ORDER BY version DESC
+             LIMIT 1
+         ) w ON TRUE
+         WHERE p.is_active = true
+           AND w.effective_date > CAST({end_str} AS date)
+         ORDER BY res_cnt DESC, p.code ASC"
+    )
+    .select()
+    .await?;
+
+    let mut out = Vec::new();
+    for c in candidates {
+        let pid: i64 = c.try_get("id")?;
+        let latest_ver: i32 = c.try_get("latest_ver")?;
+        let latest_eff: String = c.try_get("latest_eff")?;
+        let res_cnt: i64 = c.try_get("res_cnt")?;
+
+        let applied_ver = resolve_effective_weight_version(pid, period_end).await?;
+        let latest_map = load_weight_version_map(pid, latest_ver).await?;
+        let applied_map = if let Some(av) = applied_ver {
+            load_weight_version_map(pid, av).await?
+        } else {
+            HashMap::new()
+        };
+
+        // Only warn if the weights actually differ from what applies on this period's end_date
+        let differs = ["hrd", "production", "qc", "ie", "hse", "five_s"]
+            .iter()
+            .any(|k| latest_map.get(*k).copied().unwrap_or(0) != applied_map.get(*k).copied().unwrap_or(-1));
+        if !differs {
+            continue;
+        }
+
+        out.push(PendingEffectiveWeightNotice {
+            profile_id: pid,
+            profile_code: c.try_get("code")?,
+            profile_name: c.try_get("name")?,
+            latest_version: latest_ver,
+            latest_effective_date: latest_eff,
+            applied_version: applied_ver,
+            latest_summary: format_weights_summary(&latest_map),
+            applied_summary: if applied_ver.is_some() {
+                format_weights_summary(&applied_map)
+            } else {
+                "Standar bawaan sistem".to_string()
+            },
+            affected_results_count: res_cnt,
+        });
+    }
+    Ok(out)
+}
+
 pub async fn scoring_index(
     Authenticated(user): Authenticated<User>,
     Query(query): Query<ScoringQuery>,
 ) -> laravel::Result<Page> {
     user.require_permission("scoring.view").await?;
     let can_run = user.can("scoring.run").await?;
+    let can_manage_kpi = user.can("kpi.manage").await?;
     let can_manage_periods = user.can("periods.manage").await?;
     let can_lock = user.can("periods.lock").await?;
     let can_unlock = user.can("periods.unlock").await?;
 
     let periods = load_periods().await?;
     let selected_idx = query.period_id.and_then(|pid| periods.iter().position(|p| p.id == pid));
-    let selected_period_id = selected_idx
-        .and_then(|i| periods.get(i).map(|p| p.id))
-        .or_else(|| periods.first().map(|p| p.id));
-    let selected_period_status =
-        selected_period_id.and_then(|id| periods.iter().find(|p| p.id == id).map(|p| p.status.clone()));
+    let selected_period = selected_idx.and_then(|i| periods.get(i)).or_else(|| periods.first());
+    let selected_period_id = selected_period.map(|p| p.id);
+    let selected_period_status = selected_period.map(|p| p.status.clone());
+    let selected_period_code = selected_period.map(|p| p.code.clone());
+    let selected_period_start_date = selected_period.map(|p| p.start_date.clone());
+    let selected_period_end_date = selected_period.map(|p| p.end_date.clone());
+
+    let pending_effective_weights = if let Some(sp) = selected_period
+        && sp.status != "locked"
+    {
+        load_pending_effective_weights(sp.id, &sp.end_date).await?
+    } else {
+        Vec::new()
+    };
 
     let (departments, _, _) = fetch_org_options().await?;
     let search_lower = query.search.as_deref().unwrap_or("").trim().to_ascii_lowercase();
@@ -331,13 +480,17 @@ pub async fn scoring_index(
             let weights_raw: Value =
                 serde_json::from_str(&r.try_get::<String>("weights_json")?).unwrap_or_else(|_| json!({}));
             let mut source_weights_map = serde_json::Map::new();
+            let mut applied_weight_version: Option<i32> = None;
             for k in ["hrd", "production", "qc", "ie", "hse", "five_s"] {
-                if let Some(wp) = weights_raw
-                    .get(k)
-                    .and_then(|o| o.get("weight_pct"))
-                    .and_then(|v| v.as_str())
-                {
-                    source_weights_map.insert(k.to_string(), Value::String(wp.to_string()));
+                if let Some(obj) = weights_raw.get(k) {
+                    if let Some(wp) = obj.get("weight_pct").and_then(|v| v.as_str()) {
+                        source_weights_map.insert(k.to_string(), Value::String(wp.to_string()));
+                    }
+                    if applied_weight_version.is_none()
+                        && let Some(ver) = obj.get("version").and_then(|v| v.as_i64())
+                    {
+                        applied_weight_version = Some(ver as i32);
+                    }
                 }
             }
 
@@ -363,6 +516,7 @@ pub async fn scoring_index(
                 latest_snapshot_hash: r.try_get("snap_hash")?,
                 missing_sources: missing_v,
                 source_weights: Value::Object(source_weights_map),
+                applied_weight_version,
             });
         }
     }
@@ -447,12 +601,17 @@ pub async fn scoring_index(
         "Scoring/Engine",
         props! {
             canRun => can_run,
+            canManageKpi => can_manage_kpi,
             canManagePeriods => can_manage_periods,
             canLock => can_lock,
             canUnlock => can_unlock,
             periods => periods,
             selectedPeriodId => selected_period_id,
             selectedPeriodStatus => selected_period_status,
+            selectedPeriodCode => selected_period_code,
+            selectedPeriodStartDate => selected_period_start_date,
+            selectedPeriodEndDate => selected_period_end_date,
+            pendingEffectiveWeights => pending_effective_weights,
             departments => departments,
             filters => json!({
                 "department_id": query.department_id,
@@ -546,6 +705,125 @@ pub async fn calculate_period_action(
         format!(
             "Kalkulasi selesai ({} Complete, {} Pending Assessment · Run {}).",
             summary.complete_count, summary.pending_count, summary.run_id
+        ),
+    )?;
+    Ok(Redirect::back())
+}
+
+/// Governance-safe 1-click bridge when a profile's latest KPI source weights have an
+/// `effective_date` after the selected open period's `end_date`: publishes an immutable
+/// new weight version effective on `period.start_date` copying the exact latest weights,
+/// then recalculates the period.
+pub async fn apply_latest_weights_action(
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("kpi.manage").await?;
+    user.require_permission("scoring.run").await?;
+    let form: ApplyLatestWeightsInput = request.validate().await?;
+
+    let period_row = db::query!(
+        "SELECT id, code, TO_CHAR(start_date, 'YYYY-MM-DD') AS s_str, status
+         FROM assessment_periods
+         WHERE id = {form.period_id}
+         LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let period_code: String = period_row.try_get("code")?;
+    let period_status: String = period_row.try_get("status")?;
+    let period_start_str: String = period_row.try_get("s_str")?;
+    if period_status == "locked" {
+        invalid!(period_id => "Periode terkunci tidak dapat diubah. Buka kembali periode terlebih dahulu.");
+    }
+    let period_start = parse_ymd(&period_start_str, "start_date")?;
+
+    let prof_row = db::query!("SELECT id, code FROM assessment_profiles WHERE id = {form.profile_id} LIMIT 1")
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+    let profile_code: String = prof_row.try_get("code")?;
+
+    let latest_ver: i32 = db::query!(
+        "SELECT COALESCE(MAX(version), 0) FROM assessment_weights WHERE assessment_profile_id = {form.profile_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if latest_ver <= 0 {
+        invalid!(profile_id => "Profil KPI belum memiliki versi bobot.");
+    }
+
+    let w_rows = db::query!(
+        "SELECT source_module, CAST(weight_pct AS text) AS wp_str, is_required
+         FROM assessment_weights
+         WHERE assessment_profile_id = {form.profile_id} AND version = {latest_ver}"
+    )
+    .select()
+    .await?;
+
+    let mut weights_input: HashMap<AssessmentSource, SourceWeightInput> = HashMap::new();
+    for r in w_rows {
+        let src_str: String = r.try_get("source_module")?;
+        let Some(src) = AssessmentSource::from_db(&src_str) else {
+            continue;
+        };
+        let wp_str: String = r.try_get("wp_str")?;
+        let is_req: bool = r.try_get("is_required")?;
+        weights_input.insert(
+            src,
+            SourceWeightInput {
+                weight_pct: format_e2(parse_e2(&wp_str)),
+                is_required: is_req,
+            },
+        );
+    }
+
+    let change_notes = format!(
+        "Menerapkan bobot terbaru {} v{} agar berlaku mulai {} untuk periode {}.",
+        profile_code, latest_ver, period_start_str, period_code
+    );
+    let new_ver = update_source_weights(
+        form.profile_id,
+        &weights_input,
+        period_start,
+        &change_notes,
+        Some(user.id),
+        Some(&request),
+    )
+    .await?;
+
+    let calc_reason = format!(
+        "Rekalkulasi periode {} menggunakan bobot {} v{} (efektif {}).",
+        period_code, profile_code, new_ver, period_start_str
+    );
+
+    if form.async_mode.unwrap_or(false) {
+        let (job_key, _already_running) = start_period_calculation_async(
+            form.period_id,
+            Some(user.id),
+            calc_reason,
+            form.progress_key.unwrap_or_default(),
+        )
+        .await?;
+        inertia::flash("scoringJobKey", job_key)?;
+        return Ok(Redirect::back());
+    }
+
+    let summary = calculate_period_with_progress(
+        form.period_id,
+        Some(user.id),
+        &calc_reason,
+        Some(&request),
+        form.progress_key.as_deref(),
+    )
+    .await?;
+    inertia::flash(
+        "toast",
+        format!(
+            "Bobot {} v{} diterapkan mulai {} & kalkulasi selesai ({} Complete, {} Pending · Run {}).",
+            profile_code, new_ver, period_start_str, summary.complete_count, summary.pending_count, summary.run_id
         ),
     )?;
     Ok(Redirect::back())

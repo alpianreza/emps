@@ -2084,3 +2084,232 @@ async fn zero_weight_hse_and_five_s_completes_scoring_and_async_batch_executes_w
 
     Ok(())
 }
+
+#[laravel::test]
+async fn scoring_detects_future_effective_weights_and_one_click_apply_recalculates_period(
+    app: Application,
+) -> laravel::Result<()> {
+    seed_org_master().await?;
+    seed_employee(5211, "YHS55211", "3205000000005211", "Basri Sewing Nov", "2024-01-10").await?;
+
+    let admin = User::factory().create().await?;
+    grant_permissions(&admin, &["scoring.view", "scoring.run", "kpi.manage"]).await?;
+
+    // v1 (effective 2023-01-01): HSE 10% & 5R 10% (required)
+    let prof_id = save_profile(
+        ProfilePayload {
+            id: None,
+            code: "KPI-SEW-FUTURE".into(),
+            name: "Profil Sewing Future v2".into(),
+            department_id: Some(1),
+            section_id: None,
+            position_id: None,
+            job_family: "production_sewing".into(),
+            description: None,
+            effective_date: NaiveDate::from_ymd_opt(2023, 1, 1).unwrap(),
+            is_active: true,
+        },
+        "v1 default",
+        Some(admin.id),
+        None,
+    )
+    .await?;
+
+    // v2 (effective 2026-12-04 — AFTER November end_date 2026-11-30): HSE 0% & 5R 0%
+    let mut w_v2 = HashMap::new();
+    w_v2.insert(
+        AssessmentSource::Hrd,
+        SourceWeightInput {
+            weight_pct: "30.00".into(),
+            is_required: true,
+        },
+    );
+    w_v2.insert(
+        AssessmentSource::Production,
+        SourceWeightInput {
+            weight_pct: "35.00".into(),
+            is_required: true,
+        },
+    );
+    w_v2.insert(
+        AssessmentSource::Qc,
+        SourceWeightInput {
+            weight_pct: "20.00".into(),
+            is_required: true,
+        },
+    );
+    w_v2.insert(
+        AssessmentSource::Ie,
+        SourceWeightInput {
+            weight_pct: "15.00".into(),
+            is_required: true,
+        },
+    );
+    w_v2.insert(
+        AssessmentSource::Hse,
+        SourceWeightInput {
+            weight_pct: "0.00".into(),
+            is_required: false,
+        },
+    );
+    w_v2.insert(
+        AssessmentSource::FiveS,
+        SourceWeightInput {
+            weight_pct: "0.00".into(),
+            is_required: false,
+        },
+    );
+    let v2 = update_source_weights(
+        prof_id,
+        &w_v2,
+        NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+        "Nolkan HSE & 5R dengan tanggal efektif default Desember",
+        Some(admin.id),
+        None,
+    )
+    .await?;
+    assert_eq!(v2, 2);
+
+    // Seed HRD + Prod + QC + IE complete for November 2026 (NO HSE, NO 5R)
+    db::query!(
+        "INSERT INTO attendance_schedules (employee_id, work_date, scheduled_minutes, break_minutes, is_working_day)
+         VALUES (5211, '2026-11-05', 480, 60, true)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO attendance_records (employee_id, attendance_date, clock_in, clock_out, late_minutes, actual_work_minutes, status)
+         VALUES (5211, '2026-11-05', '07:20:00', '16:30:00', 0, 480, 'present')"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO employee_documents (employee_id, document_type, title)
+         VALUES (5211, 'ktp', 'KTP'), (5211, 'kk', 'KK'), (5211, 'ijazah', 'Ijazah'), (5211, 'pkwt', 'PKWT')"
+    )
+    .insert()
+    .await?;
+    let d05 = NaiveDate::from_ymd_opt(2026, 11, 5).unwrap();
+    production::record_line_production(
+        RecordLineProductionPayload {
+            department_id: 1,
+            section_id: Some(1),
+            production_order_id: None,
+            style_code: Some("ST-FUT".into()),
+            record_date: d05,
+            target_output: 1000,
+            actual_output: 1000,
+            standard_manpower: 20,
+            actual_manpower: 20,
+            standard_working_minutes: 480,
+            actual_working_minutes: 480,
+            rework_qty: 0,
+            notes: None,
+        },
+        admin.id,
+        None,
+    )
+    .await?;
+    qc::record_line_qc_inspection(
+        RecordLineQcPayload {
+            department_id: 1,
+            section_id: Some(1),
+            production_order_id: None,
+            style_code: Some("ST-FUT".into()),
+            inspection_date: d05,
+            stage: "final_aql".into(),
+            inspection_qty: 500,
+            defect_qty: 0,
+            rework_qty: 0,
+            defect_category_id: None,
+            notes: None,
+        },
+        admin.id,
+        None,
+    )
+    .await?;
+    let cat_id = ie::save_skill_category(
+        SkillCategoryPayload {
+            id: None,
+            code: "SK-FUT".into(),
+            name: "Single Needle".into(),
+            skill_type: "machine".into(),
+            department_id: Some(1),
+            section_id: None,
+            description: None,
+            is_active: true,
+            notes: None,
+        },
+        admin.id,
+        None,
+    )
+    .await?;
+    let sa_id = ie::record_skill_assessment(
+        RecordSkillAssessmentPayload {
+            employee_id: 5211,
+            skill_category_id: cat_id,
+            assessment_date: d05,
+            new_level: 4,
+            evidence_notes: None,
+            verification_notes: None,
+            notes: None,
+            auto_verify: true,
+            evidence: None,
+        },
+        admin.id,
+        None,
+    )
+    .await?;
+    let _ = sa_id;
+
+    let nov_pid = create_period(
+        "PER-2026-11",
+        "November 2026",
+        "monthly",
+        NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+        Some(admin.id),
+        None,
+    )
+    .await?;
+
+    // Initial calculation uses v1 (effective 2023-01-01) -> PENDING because HSE & 5R missing
+    calculate_period(nov_pid, Some(admin.id), "Kalkulasi awal v1", None).await?;
+    app.get(format!("/scoring?period_id={nov_pid}"))
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Scoring/Engine")
+        .equals("rows.0.completeness_status", "pending_assessment")
+        .equals("rows.0.applied_weight_version", 1)
+        .equals("pendingEffectiveWeights.0.profile_code", "KPI-SEW-FUTURE")
+        .equals("pendingEffectiveWeights.0.latest_version", 2)
+        .equals("pendingEffectiveWeights.0.applied_version", 1);
+
+    // 1-click apply latest weights (publishes immutable v3 effective 2026-11-01 + recalculates)
+    app.post("/scoring/apply-latest-weights")
+        .json(json!({
+            "period_id": nov_pid,
+            "profile_id": prof_id,
+            "async_mode": false,
+        }))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+
+    // Now period is COMPLETE with v3, HSE & 5R = 0.00% (NULL scores), and warning banner disappears!
+    app.get(format!("/scoring?period_id={nov_pid}"))
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Scoring/Engine")
+        .equals("rows.0.completeness_status", "complete")
+        .equals("rows.0.applied_weight_version", 3)
+        .equals("rows.0.source_weights.hse", "0.00")
+        .equals("rows.0.source_weights.five_s", "0.00")
+        .missing("pendingEffectiveWeights.0");
+
+    Ok(())
+}

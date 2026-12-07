@@ -1,5 +1,5 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { CalendarRange, Pencil, Search, Trash2, X } from 'lucide-react';
+import { AlertTriangle, CalendarRange, Pencil, Search, Trash2, X } from 'lucide-react';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
 import CircularProgressOverlay from '../../components/CircularProgressOverlay';
@@ -53,6 +53,19 @@ interface ResultRow {
     latest_snapshot_hash: string | null;
     missing_sources: MissingSourceItem[];
     source_weights?: Record<string, string>;
+    applied_weight_version?: number | null;
+}
+
+interface PendingEffectiveWeightNotice {
+    profile_id: number;
+    profile_code: string;
+    profile_name: string;
+    latest_version: number;
+    latest_effective_date: string;
+    applied_version: number | null;
+    latest_summary: string;
+    applied_summary: string;
+    affected_results_count: number;
 }
 
 interface SnapshotDetailRow {
@@ -93,12 +106,17 @@ interface ScoringProgressPayload {
 
 interface PageProps {
     canRun: boolean;
+    canManageKpi?: boolean;
     canManagePeriods: boolean;
     canLock: boolean;
     canUnlock: boolean;
     periods: PeriodRow[];
     selectedPeriodId: number | null;
     selectedPeriodStatus: string | null;
+    selectedPeriodCode?: string | null;
+    selectedPeriodStartDate?: string | null;
+    selectedPeriodEndDate?: string | null;
+    pendingEffectiveWeights?: PendingEffectiveWeightNotice[];
     departments: DeptOption[];
     filters: {
         department_id: number | null;
@@ -351,6 +369,51 @@ export default function Engine(props: PageProps) {
         );
     };
 
+    const applyLatestWeightsForPeriod = (notice: PendingEffectiveWeightNotice) => {
+        if (!props.selectedPeriodId || runningCalc) return;
+        const key = `SCW-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        setAsyncBanner(null);
+        setRunningCalc(true);
+        setRunningSingleName(null);
+        setProgressState({
+            progress_key: key,
+            total: 0,
+            processed: 0,
+            complete: 0,
+            pending: 0,
+            percent: 0,
+            current_employee: null,
+            status: 'running',
+            message: `Menerapkan bobot ${notice.profile_code} v${notice.latest_version} & menghitung ulang...`,
+        });
+
+        router.post(
+            '/scoring/apply-latest-weights',
+            {
+                period_id: props.selectedPeriodId,
+                profile_id: notice.profile_id,
+                progress_key: key,
+                async_mode: true,
+            },
+            {
+                preserveScroll: true,
+                onSuccess: (nextPage) => {
+                    const nextFlash = (nextPage.flash ?? {}) as Record<string, unknown>;
+                    const activeKey =
+                        typeof nextFlash.scoringJobKey === 'string' && nextFlash.scoringJobKey
+                            ? nextFlash.scoringJobKey
+                            : key;
+                    startPolling(activeKey);
+                },
+                onError: () => {
+                    stopPolling();
+                    setRunningCalc(false);
+                    setProgressState(null);
+                },
+            },
+        );
+    };
+
     const recalcSingle = (row: ResultRow) => {
         if (runningCalc) return;
         setRunningCalc(true);
@@ -534,6 +597,104 @@ export default function Engine(props: PageProps) {
                             ))}
                         </div>
                     )}
+
+                    {(props.pendingEffectiveWeights ?? []).length > 0 &&
+                        props.selectedPeriodStatus !== 'locked' && (
+                            <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-4 space-y-3">
+                                <div className="flex items-start gap-2.5">
+                                    <AlertTriangle
+                                        className="h-4 w-4 shrink-0 text-amber-600 mt-0.5"
+                                        aria-hidden="true"
+                                    />
+                                    <div className="space-y-1 text-xs text-amber-950">
+                                        <p className="font-semibold">
+                                            Perubahan Bobot KPI Terbaru Belum Berlaku pada Periode{' '}
+                                            <span className="font-mono">{props.selectedPeriodCode}</span>{' '}
+                                            (akhir{' '}
+                                            {props.selectedPeriodEndDate
+                                                ? formatDateId(props.selectedPeriodEndDate)
+                                                : '—'}
+                                            )
+                                        </p>
+                                        <p className="text-[11px] text-amber-900">
+                                            Sistem hanya menerapkan versi bobot dengan{' '}
+                                            <strong>Tanggal Efektif ≤ Akhir Periode</strong>. Karena tanggal
+                                            efektif bobot baru masih melewati akhir periode ini, mesin skor
+                                            masih memakai versi bobot lama. Klik tombol di bawah untuk
+                                            menerapkan bobot terbaru mulai{' '}
+                                            <strong>
+                                                {props.selectedPeriodStartDate
+                                                    ? formatDateId(props.selectedPeriodStartDate)
+                                                    : 'awal periode'}
+                                            </strong>{' '}
+                                            dan langsung menghitung ulang periode ini:
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <div className="space-y-2">
+                                    {(props.pendingEffectiveWeights ?? []).map((n) => (
+                                        <div
+                                            key={n.profile_id}
+                                            className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 rounded-lg border border-amber-200 bg-white px-3.5 py-2.5 text-xs"
+                                        >
+                                            <div className="space-y-1">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span className="font-mono font-bold text-slate-900">
+                                                        {n.profile_code}
+                                                    </span>
+                                                    <span className="text-slate-600">{n.profile_name}</span>
+                                                    {n.affected_results_count > 0 && (
+                                                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                                                            {n.affected_results_count} karyawan pada periode ini
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <p className="text-[11px] text-slate-500">
+                                                    <span className="font-semibold text-slate-700">
+                                                        Dipakai periode ini (
+                                                        {n.applied_version ? `v${n.applied_version}` : 'default'}
+                                                        ):
+                                                    </span>{' '}
+                                                    {n.applied_summary}
+                                                </p>
+                                                <p className="text-[11px] text-emerald-800">
+                                                    <span className="font-semibold">
+                                                        Bobot terbaru (v{n.latest_version} · efektif{' '}
+                                                        {formatDateId(n.latest_effective_date)}):
+                                                    </span>{' '}
+                                                    {n.latest_summary}
+                                                </p>
+                                            </div>
+
+                                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                                {props.canManageKpi && props.canRun ? (
+                                                    <button
+                                                        type="button"
+                                                        disabled={runningCalc}
+                                                        onClick={() => applyLatestWeightsForPeriod(n)}
+                                                        className="rounded-lg bg-[#1E4D8C] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
+                                                    >
+                                                        Terapkan v{n.latest_version} Mulai{' '}
+                                                        {props.selectedPeriodStartDate
+                                                            ? formatDateId(props.selectedPeriodStartDate)
+                                                            : 'Awal Periode'}{' '}
+                                                        &amp; Hitung Ulang
+                                                    </button>
+                                                ) : (
+                                                    <Link
+                                                        href={`/kpi?profile_id=${n.profile_id}`}
+                                                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                                                    >
+                                                        Lihat di Pengaturan KPI
+                                                    </Link>
+                                                )}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
 
                     {showNewPeriod && (
                         <form
@@ -910,6 +1071,11 @@ export default function Engine(props: PageProps) {
                                             <p className="text-slate-800">{r.department_name}</p>
                                             <p className="text-[11px] text-slate-500">
                                                 {r.position_name} · {r.profile_code}
+                                                {r.applied_weight_version ? (
+                                                    <span className="ml-1 font-mono text-[10px] text-slate-400">
+                                                        (bobot v{r.applied_weight_version})
+                                                    </span>
+                                                ) : null}
                                             </p>
                                         </td>
                                         <td className="px-2 py-2.5 text-right font-mono">

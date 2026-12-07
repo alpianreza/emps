@@ -1807,10 +1807,18 @@ async fn reweight_archived_result_with_period(
     for src in AssessmentSource::ALL {
         let key = src.as_str();
         let w = &weights_map[key];
-        let raw_opt = stored_scores.get(key).cloned().flatten();
-        let sc_opt_4dp = raw_opt.as_deref().map(|s| format_e4(parse_e4(s)));
-        let is_src_complete = sc_opt_4dp.is_some();
         let has_positive_weight = w.weight_e2 > 0;
+        let raw_opt = if has_positive_weight {
+            stored_scores.get(key).cloned().flatten()
+        } else {
+            None
+        };
+        let sc_opt_4dp = raw_opt.as_deref().map(|s| format_e4(parse_e4(s)));
+        let is_src_complete = if has_positive_weight {
+            sc_opt_4dp.is_some()
+        } else {
+            true
+        };
 
         let contrib_str = if let Some(ref sc_str) = sc_opt_4dp
             && has_positive_weight
@@ -1850,6 +1858,7 @@ async fn reweight_archived_result_with_period(
                 "source_score": sc_opt_4dp,
                 "weighted_contribution": contrib_str,
                 "is_complete": is_src_complete,
+                "not_evaluated": !has_positive_weight,
             }),
         );
     }
