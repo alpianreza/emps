@@ -873,8 +873,16 @@ pub async fn fetch_line_profile(
          ),
          qc_st AS (
              SELECT UPPER(TRIM(style_code)) AS st,
-                    COUNT(*) AS qc_inspections,
-                    COALESCE(SUM(defect_qty), 0)::bigint AS qc_defects
+                    CASE
+                        WHEN COUNT(*) FILTER (WHERE stage = 'finishing') > 0
+                            THEN COUNT(*) FILTER (WHERE stage = 'finishing')
+                        ELSE COUNT(*)
+                    END AS qc_inspections,
+                    CASE
+                        WHEN COUNT(*) FILTER (WHERE stage = 'finishing') > 0
+                            THEN COALESCE(SUM(defect_qty) FILTER (WHERE stage = 'finishing'), 0)::bigint
+                        ELSE COALESCE(SUM(defect_qty), 0)::bigint
+                    END AS qc_defects
              FROM line_qc_inspections
              WHERE department_id = {dept_id}
                AND inspection_date >= CAST({start_str} AS date)
@@ -936,9 +944,21 @@ pub async fn fetch_line_profile(
 
         let qm_rows = db::query!(
             "SELECT EXTRACT(MONTH FROM inspection_date)::int AS m,
-                    COUNT(*) AS insp_cnt,
-                    COALESCE(SUM(inspection_qty), 0)::bigint AS insp_sum,
-                    COALESCE(SUM(defect_qty), 0)::bigint AS def_sum
+                    CASE
+                        WHEN COUNT(*) FILTER (WHERE stage = 'finishing') > 0
+                            THEN COUNT(*) FILTER (WHERE stage = 'finishing')
+                        ELSE COUNT(*)
+                    END AS insp_cnt,
+                    CASE
+                        WHEN COUNT(*) FILTER (WHERE stage = 'finishing') > 0
+                            THEN COALESCE(SUM(inspection_qty) FILTER (WHERE stage = 'finishing'), 0)::bigint
+                        ELSE COALESCE(SUM(inspection_qty), 0)::bigint
+                    END AS insp_sum,
+                    CASE
+                        WHEN COUNT(*) FILTER (WHERE stage = 'finishing') > 0
+                            THEN COALESCE(SUM(defect_qty) FILTER (WHERE stage = 'finishing'), 0)::bigint
+                        ELSE COALESCE(SUM(defect_qty), 0)::bigint
+                    END AS def_sum
              FROM line_qc_inspections
              WHERE department_id = {dept_id}
                AND inspection_date >= CAST({start_str} AS date)
@@ -1025,6 +1045,9 @@ struct LineProfileProdLog {
     style_code: Option<String>,
     target_output: i32,
     actual_output: i32,
+    target_per_slot: Option<i32>,
+    time_slots: Option<i16>,
+    output_source: Option<String>,
     standard_manpower: i16,
     actual_manpower: i16,
     standard_working_minutes: i16,
@@ -1049,6 +1072,7 @@ struct LineProfileQcLog {
     rework_qty: i32,
     defect_category_id: Option<i64>,
     defect_category_name: Option<String>,
+    defect_breakdown_json: Option<serde_json::Value>,
     notes: Option<String>,
 }
 
@@ -1107,6 +1131,7 @@ pub async fn render_line_profile(
     let p_rows = db::query!(
         "SELECT l.id, l.department_id, TO_CHAR(l.record_date, 'YYYY-MM-DD') AS d, d.name AS dept_name,
                 l.style_code, l.target_output, l.actual_output,
+                l.target_per_slot, l.time_slots, l.output_source,
                 l.standard_manpower, l.actual_manpower,
                 l.standard_working_minutes, l.actual_working_minutes,
                 l.rework_qty, l.notes
@@ -1130,6 +1155,9 @@ pub async fn render_line_profile(
             style_code: r.try_get("style_code")?,
             target_output: r.try_get("target_output")?,
             actual_output: r.try_get("actual_output")?,
+            target_per_slot: r.try_get("target_per_slot")?,
+            time_slots: r.try_get("time_slots")?,
+            output_source: r.try_get("output_source")?,
             standard_manpower: r.try_get("standard_manpower")?,
             actual_manpower: r.try_get("actual_manpower")?,
             standard_working_minutes: r.try_get("standard_working_minutes")?,
@@ -1143,7 +1171,8 @@ pub async fn render_line_profile(
         "SELECT l.id, l.department_id, l.employee_id, e.employee_code, e.full_name AS emp_name,
                 TO_CHAR(l.inspection_date, 'YYYY-MM-DD') AS d,
                 d.name AS dept_name, l.stage, l.style_code, l.inspection_qty,
-                l.defect_qty, l.rework_qty, l.defect_category_id, dc.name AS def_name, l.notes
+                l.defect_qty, l.rework_qty, l.defect_category_id, dc.name AS def_name,
+                l.defect_breakdown_json, l.notes
          FROM line_qc_inspections l
          INNER JOIN departments d ON d.id = l.department_id
          LEFT JOIN employees e ON e.id = l.employee_id
@@ -1173,6 +1202,7 @@ pub async fn render_line_profile(
             rework_qty: r.try_get("rework_qty")?,
             defect_category_id: r.try_get("defect_category_id")?,
             defect_category_name: r.try_get("def_name")?,
+            defect_breakdown_json: r.try_get("defect_breakdown_json")?,
             notes: r.try_get("notes")?,
         });
     }

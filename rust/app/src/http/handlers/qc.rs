@@ -1,6 +1,7 @@
 use chrono::Duration;
 use laravel::auth::Authenticated;
 use laravel::db;
+use laravel::http::UploadedFile;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -89,6 +90,16 @@ pub struct InvestigateDefectInput {
     investigation_notes: String,
 }
 
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ImportQcDefectInput {
+    #[validate(required, extensions("xlsx", "xls"), max_kilobytes(25600))]
+    qc_file: UploadedFile,
+    stage_override: Option<String>,
+    filter_month: Option<String>,
+    progress_key: Option<String>,
+}
+
 #[derive(Serialize)]
 struct LineQcSummaryRow {
     department_id: i64,
@@ -115,6 +126,7 @@ struct LineQcLogRow {
     rework_qty: i32,
     defect_category_id: Option<i64>,
     defect_category_name: Option<String>,
+    defect_breakdown_json: Option<serde_json::Value>,
     notes: Option<String>,
 }
 
@@ -262,11 +274,16 @@ pub async fn index(
             }
         }
         line_summaries.sort_by(|a, b| {
-            (!a.summary.has_data, !a.department_code.starts_with("SEW-"), &a.department_code).cmp(&(
-                !b.summary.has_data,
-                !b.department_code.starts_with("SEW-"),
-                &b.department_code,
-            ))
+            (
+                !a.summary.has_data,
+                !a.department_code.starts_with("SEW-"),
+                &a.department_code,
+            )
+                .cmp(&(
+                    !b.summary.has_data,
+                    !b.department_code.starts_with("SEW-"),
+                    &b.department_code,
+                ))
         });
     }
 
@@ -274,7 +291,8 @@ pub async fn index(
         "SELECT l.id, l.department_id, l.employee_id, e.employee_code, e.full_name AS emp_name,
                 TO_CHAR(l.inspection_date, 'YYYY-MM-DD') AS d,
                 d.name AS dept_name, l.stage, l.style_code, l.inspection_qty,
-                l.defect_qty, l.rework_qty, l.defect_category_id, dc.name AS def_name, l.notes
+                l.defect_qty, l.rework_qty, l.defect_category_id, dc.name AS def_name,
+                l.defect_breakdown_json, l.notes
          FROM line_qc_inspections l
          INNER JOIN departments d ON d.id = l.department_id
          LEFT JOIN employees e ON e.id = l.employee_id
@@ -303,6 +321,7 @@ pub async fn index(
             rework_qty: r.try_get("rework_qty")?,
             defect_category_id: r.try_get("defect_category_id")?,
             defect_category_name: r.try_get("def_name")?,
+            defect_breakdown_json: r.try_get("defect_breakdown_json")?,
             notes: r.try_get("notes")?,
         });
     }
@@ -569,12 +588,7 @@ pub async fn store_inspection(Authenticated(user): Authenticated<User>, request:
     // Resolve existing production order or inline-create one from new_style_code (matching Blade)
     let order_id = if let Some(oid) = form.production_order_id.filter(|&id| id > 0) {
         oid
-    } else if let Some(raw_code) = form
-        .new_style_code
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    } else if let Some(raw_code) = form.new_style_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let clean_code = raw_code.to_ascii_uppercase();
         if let Some(existing_id) =
             db::query!("SELECT id FROM production_orders WHERE UPPER(style_code) = {clean_code} LIMIT 1")
@@ -687,6 +701,59 @@ pub async fn investigate_defect(
     )
     .await?;
     inertia::flash("toast", "Hasil investigasi RCA defect berhasil disimpan.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn import_daily_defect(
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("qc.manage").await?;
+    let form: ImportQcDefectInput = request.validate().await?;
+    let bytes = form.qc_file.bytes().await?;
+    let orig_name = form.qc_file.client_name().to_string();
+
+    let stage_ov = form
+        .stage_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
+
+    let report = crate::operations::excel_importers::import_qc_defect_bytes_with_progress(
+        &bytes,
+        &orig_name,
+        stage_ov,
+        form.filter_month.as_deref(),
+        user.id,
+        Some(&request),
+        form.progress_key.as_deref(),
+    )
+    .await?;
+
+    let stage_label = if report.stage == "finishing" {
+        "QC Finishing"
+    } else {
+        "QC Endline"
+    };
+    let mut toast = format!(
+        "Impor {stage_label} selesai: {} inspeksi ({} sheet harian, {} line) tersimpan",
+        report.inspections_saved,
+        report.daily_sheets_imported,
+        report.lines_imported.len()
+    );
+    if report.production_synced > 0 {
+        toast.push_str(&format!(
+            ", {} output produksi tersinkronisasi",
+            report.production_synced
+        ));
+    }
+    if report.skipped_locked_dates > 0 {
+        toast.push_str(&format!(", {} tanggal terkunci dilewati", report.skipped_locked_dates));
+    }
+    toast.push('.');
+
+    inertia::flash("toast", toast)?;
+    inertia::flash("qcDefectImportReport", &report)?;
     Ok(Redirect::back())
 }
 

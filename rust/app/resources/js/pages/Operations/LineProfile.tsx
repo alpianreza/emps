@@ -107,6 +107,14 @@ interface LineProductionSummary {
     avg_standard_manpower: string;
 }
 
+interface DefectBreakdownItem {
+    code: string;
+    group: string;
+    label: string;
+    qty: number;
+    pct: string;
+}
+
 interface LineQcSummary {
     has_data: boolean;
     inspections_count: number;
@@ -118,6 +126,14 @@ interface LineQcSummary {
     fpy_pct: string | null;
     rework_rate_pct: string | null;
     total_score: string | null;
+    primary_stage?: string | null;
+    finishing_checked_qty?: number;
+    finishing_defect_qty?: number;
+    finishing_defect_pct?: string | null;
+    endline_checked_qty?: number;
+    endline_defect_qty?: number;
+    endline_defect_pct?: string | null;
+    endline_finishing_gap_qty?: number;
 }
 
 interface ProdLogRow {
@@ -128,6 +144,9 @@ interface ProdLogRow {
     style_code: string | null;
     target_output: number;
     actual_output: number;
+    target_per_slot?: number | null;
+    time_slots?: number | null;
+    output_source?: string | null;
     standard_manpower: number;
     actual_manpower: number;
     standard_working_minutes: number;
@@ -151,6 +170,7 @@ interface QcLogRow {
     rework_qty: number;
     defect_category_id: number | null;
     defect_category_name: string | null;
+    defect_breakdown_json?: DefectBreakdownItem[] | null;
     notes: string | null;
 }
 
@@ -224,6 +244,36 @@ function pctBarWidth(val: string | null | undefined): string {
     const num = Number(val ?? 0);
     if (!Number.isFinite(num) || num <= 0) return '0%';
     return `${Math.min(100, Math.max(0, num)).toFixed(1)}%`;
+}
+
+function qcStageBadge(stage: string): { label: string; cls: string } {
+    switch (stage) {
+        case 'finishing':
+            return {
+                label: 'QC Finishing',
+                cls: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+            };
+        case 'endline':
+            return {
+                label: 'QC Endline',
+                cls: 'border-indigo-200 bg-indigo-50 text-indigo-800',
+            };
+        case 'inline':
+            return {
+                label: 'QC Inline',
+                cls: 'border-sky-200 bg-sky-50 text-sky-800',
+            };
+        case 'final_aql':
+            return {
+                label: 'Final AQL',
+                cls: 'border-amber-200 bg-amber-50 text-amber-800',
+            };
+        default:
+            return {
+                label: stage,
+                cls: 'border-slate-200 bg-slate-50 text-slate-700',
+            };
+    }
 }
 
 function roleBadgeStyle(group: string): string {
@@ -350,9 +400,10 @@ export default function LineProfilePage({
 
     // Member roster search + role filter
     const [memberSearch, setMemberSearch] = useState('');
-    const [qcStageFilter, setQcStageFilter] = useState<'all' | 'inline' | 'endline' | 'final_aql'>(
-        'all',
-    );
+    const [qcStageFilter, setQcStageFilter] = useState<
+        'all' | 'finishing' | 'endline' | 'inline' | 'final_aql'
+    >('all');
+    const [defectDetailTarget, setDefectDetailTarget] = useState<QcLogRow | null>(null);
 
     const filteredMembers = useMemo(() => {
         const q = memberSearch.trim().toLowerCase();
@@ -980,10 +1031,26 @@ export default function LineProfilePage({
                                     pcs · {qcSummary.inspections_count} log
                                 </p>
                                 <p className="text-[10px] font-mono text-slate-500">
-                                    Defect: {qcSummary.actual_defect_qty} (
+                                    Defect: {qcSummary.actual_defect_qty.toLocaleString('id-ID')} (
                                     {qcSummary.defect_rate_pct ?? '0'}%) · FPY:{' '}
                                     {qcSummary.fpy_pct ?? '0'}%
                                 </p>
+                                {((qcSummary.finishing_checked_qty ?? 0) > 0 ||
+                                    (qcSummary.endline_checked_qty ?? 0) > 0) && (
+                                    <p className="text-[10px] font-mono text-slate-500">
+                                        Fin:{' '}
+                                        {(qcSummary.finishing_checked_qty ?? 0).toLocaleString(
+                                            'id-ID',
+                                        )}{' '}
+                                        · End:{' '}
+                                        {(qcSummary.endline_checked_qty ?? 0).toLocaleString(
+                                            'id-ID',
+                                        )}
+                                        {(qcSummary.endline_finishing_gap_qty ?? 0) !== 0
+                                            ? ` · WIP ${(qcSummary.endline_finishing_gap_qty ?? 0) > 0 ? '+' : ''}${(qcSummary.endline_finishing_gap_qty ?? 0).toLocaleString('id-ID')}`
+                                            : ''}
+                                    </p>
+                                )}
                             </>
                         ) : (
                             <p className="text-[11px] text-slate-400">
@@ -1208,6 +1275,65 @@ export default function LineProfilePage({
                                     ))}
                                 </div>
                             )}
+
+                            {((qcSummary.finishing_checked_qty ?? 0) > 0 ||
+                                (qcSummary.endline_checked_qty ?? 0) > 0) && (
+                                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 pt-1">
+                                    <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2">
+                                        <p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-800">
+                                            QC Finishing (Output Bersih)
+                                        </p>
+                                        <p className="mt-0.5 font-mono text-sm font-bold text-emerald-950">
+                                            {(qcSummary.finishing_checked_qty ?? 0).toLocaleString(
+                                                'id-ID',
+                                            )}{' '}
+                                            pcs
+                                        </p>
+                                        <p className="text-[10px] font-mono text-emerald-700">
+                                            Defect:{' '}
+                                            {(qcSummary.finishing_defect_qty ?? 0).toLocaleString(
+                                                'id-ID',
+                                            )}{' '}
+                                            pcs ({qcSummary.finishing_defect_pct ?? '0.00'}%)
+                                        </p>
+                                    </div>
+                                    <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 px-3 py-2">
+                                        <p className="text-[10px] font-semibold uppercase tracking-wide text-indigo-800">
+                                            QC Endline (Akhir Line)
+                                        </p>
+                                        <p className="mt-0.5 font-mono text-sm font-bold text-indigo-950">
+                                            {(qcSummary.endline_checked_qty ?? 0).toLocaleString(
+                                                'id-ID',
+                                            )}{' '}
+                                            pcs
+                                        </p>
+                                        <p className="text-[10px] font-mono text-indigo-700">
+                                            Defect:{' '}
+                                            {(qcSummary.endline_defect_qty ?? 0).toLocaleString(
+                                                'id-ID',
+                                            )}{' '}
+                                            pcs ({qcSummary.endline_defect_pct ?? '0.00'}%)
+                                        </p>
+                                    </div>
+                                    <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2">
+                                        <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-800">
+                                            Selisih Endline – Finishing (WIP / Ironing)
+                                        </p>
+                                        <p className="mt-0.5 font-mono text-sm font-bold text-amber-950">
+                                            {(qcSummary.endline_finishing_gap_qty ?? 0) > 0
+                                                ? '+'
+                                                : ''}
+                                            {(
+                                                qcSummary.endline_finishing_gap_qty ?? 0
+                                            ).toLocaleString('id-ID')}{' '}
+                                            pcs
+                                        </p>
+                                        <p className="text-[10px] text-amber-800">
+                                            Barang masih di ironing / belum masuk cek Finishing
+                                        </p>
+                                    </div>
+                                </div>
+                            )}
                         </div>
 
                         {/* Monthly Breakdown Table when viewing Tahunan */}
@@ -1342,8 +1468,32 @@ export default function LineProfilePage({
                                                             {formatDateId(l.record_date)}
                                                         </td>
                                                         <td className="px-4 py-2.5 font-mono">
-                                                            <strong>{l.actual_output}</strong> /{' '}
-                                                            {l.target_output} pcs
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                <span>
+                                                                    <strong>
+                                                                        {l.actual_output.toLocaleString(
+                                                                            'id-ID',
+                                                                        )}
+                                                                    </strong>{' '}
+                                                                    /{' '}
+                                                                    {l.target_output.toLocaleString(
+                                                                        'id-ID',
+                                                                    )}{' '}
+                                                                    pcs
+                                                                </span>
+                                                                {l.output_source ===
+                                                                    'qc_finishing' && (
+                                                                    <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-emerald-800">
+                                                                        QC Finishing
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            {l.target_per_slot && l.time_slots ? (
+                                                                <p className="text-[10px] text-slate-500">
+                                                                    Target: {l.target_per_slot} ×{' '}
+                                                                    {l.time_slots} slot
+                                                                </p>
+                                                            ) : null}
                                                         </td>
                                                         <td className="px-4 py-2.5 font-mono">
                                                             {l.actual_manpower} /{' '}
@@ -1416,8 +1566,9 @@ export default function LineProfilePage({
                                         {(
                                             [
                                                 ['all', 'Semua Stage'],
-                                                ['inline', 'Inline'],
-                                                ['endline', 'Endline'],
+                                                ['finishing', 'QC Finishing'],
+                                                ['endline', 'QC Endline'],
+                                                ['inline', 'QC Inline'],
                                                 ['final_aql', 'Final AQL'],
                                             ] as const
                                         ).map(([k, lbl]) => (
@@ -1471,17 +1622,34 @@ export default function LineProfilePage({
                                                     </td>
                                                 </tr>
                                             ) : (
-                                                filteredQcLogs.map((l) => (
+                                                filteredQcLogs.map((l) => {
+                                                    const stBadge = qcStageBadge(l.stage);
+                                                    const breakdown = Array.isArray(
+                                                        l.defect_breakdown_json,
+                                                    )
+                                                        ? l.defect_breakdown_json
+                                                        : [];
+                                                    const defPct =
+                                                        l.inspection_qty > 0
+                                                            ? (
+                                                                  (l.defect_qty /
+                                                                      l.inspection_qty) *
+                                                                  100
+                                                              ).toFixed(2)
+                                                            : '0.00';
+                                                    return (
                                                     <tr key={l.id} className="hover:bg-slate-50/70">
                                                         <td className="px-4 py-2.5 font-mono whitespace-nowrap">
                                                             {formatDateId(l.inspection_date)}
                                                         </td>
                                                         <td className="px-4 py-2.5">
-                                                            <span className="font-medium text-slate-800">
-                                                                {l.stage}
+                                                            <span
+                                                                className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-semibold ${stBadge.cls}`}
+                                                            >
+                                                                {stBadge.label}
                                                             </span>
                                                             {l.employee_name && (
-                                                                <p className="text-[11px] font-medium text-[#1E4D8C]">
+                                                                <p className="mt-0.5 text-[11px] font-medium text-[#1E4D8C]">
                                                                     {l.employee_name}
                                                                     {l.employee_code
                                                                         ? ` (${l.employee_code})`
@@ -1490,10 +1658,26 @@ export default function LineProfilePage({
                                                             )}
                                                         </td>
                                                         <td className="px-4 py-2.5 font-mono">
-                                                            {l.inspection_qty}
+                                                            {l.inspection_qty.toLocaleString(
+                                                                'id-ID',
+                                                            )}
                                                         </td>
                                                         <td className="px-4 py-2.5 font-mono">
-                                                            {l.defect_qty} def / {l.rework_qty} rwk
+                                                            <div>
+                                                                <strong>{l.defect_qty}</strong> def (
+                                                                {defPct}%) · {l.rework_qty} rwk
+                                                            </div>
+                                                            {breakdown.length > 0 && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        setDefectDetailTarget(l)
+                                                                    }
+                                                                    className="mt-1 inline-flex items-center rounded border border-[#C7DCF5] bg-[#EEF4FC] px-2 py-0.5 font-sans text-[10px] font-semibold text-[#1E4D8C] hover:bg-[#DCEAF9] cursor-pointer"
+                                                                >
+                                                                    Detail Defect ({breakdown.length})
+                                                                </button>
+                                                            )}
                                                         </td>
                                                         <td className="px-4 py-2.5 text-slate-600">
                                                             {l.style_code ? (
@@ -1540,7 +1724,8 @@ export default function LineProfilePage({
                                                             </td>
                                                         )}
                                                     </tr>
-                                                ))
+                                                    );
+                                                })
                                             )}
                                         </tbody>
                                     </table>
@@ -1742,7 +1927,29 @@ export default function LineProfilePage({
                                                         {formatDateId(l.record_date)}
                                                     </td>
                                                     <td className="px-4 py-2.5 font-mono">
-                                                        {l.actual_output} / {l.target_output} pcs
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            <span>
+                                                                {l.actual_output.toLocaleString(
+                                                                    'id-ID',
+                                                                )}{' '}
+                                                                /{' '}
+                                                                {l.target_output.toLocaleString(
+                                                                    'id-ID',
+                                                                )}{' '}
+                                                                pcs
+                                                            </span>
+                                                            {l.output_source === 'qc_finishing' && (
+                                                                <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-emerald-800">
+                                                                    QC Finishing
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        {l.target_per_slot && l.time_slots ? (
+                                                            <p className="text-[10px] text-slate-500">
+                                                                Target: {l.target_per_slot} ×{' '}
+                                                                {l.time_slots} slot
+                                                            </p>
+                                                        ) : null}
                                                     </td>
                                                     <td className="px-4 py-2.5 font-mono">
                                                         {l.actual_manpower} / {l.standard_manpower}{' '}
@@ -1781,22 +1988,54 @@ export default function LineProfilePage({
                                                 </td>
                                             </tr>
                                         ) : (
-                                            qcLogs.map((l) => (
+                                            qcLogs.map((l) => {
+                                                const stBadge = qcStageBadge(l.stage);
+                                                const breakdown = Array.isArray(
+                                                    l.defect_breakdown_json,
+                                                )
+                                                    ? l.defect_breakdown_json
+                                                    : [];
+                                                const defPct =
+                                                    l.inspection_qty > 0
+                                                        ? (
+                                                              (l.defect_qty / l.inspection_qty) *
+                                                              100
+                                                          ).toFixed(2)
+                                                        : '0.00';
+                                                return (
                                                 <tr key={l.id}>
                                                     <td className="px-4 py-2.5 font-mono">
                                                         {formatDateId(l.inspection_date)}
                                                     </td>
                                                     <td className="px-4 py-2.5">
-                                                        {l.stage}
+                                                        <span
+                                                            className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-semibold ${stBadge.cls}`}
+                                                        >
+                                                            {stBadge.label}
+                                                        </span>
                                                         {l.employee_name
                                                             ? ` · ${l.employee_name}`
                                                             : ''}
                                                     </td>
                                                     <td className="px-4 py-2.5 font-mono">
-                                                        {l.inspection_qty}
+                                                        {l.inspection_qty.toLocaleString('id-ID')}
                                                     </td>
                                                     <td className="px-4 py-2.5 font-mono">
-                                                        {l.defect_qty} def / {l.rework_qty} rwk
+                                                        <div>
+                                                            {l.defect_qty} def ({defPct}%) /{' '}
+                                                            {l.rework_qty} rwk
+                                                        </div>
+                                                        {breakdown.length > 0 && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    setDefectDetailTarget(l)
+                                                                }
+                                                                className="mt-1 inline-flex items-center rounded border border-[#C7DCF5] bg-[#EEF4FC] px-2 py-0.5 font-sans text-[10px] font-semibold text-[#1E4D8C] hover:bg-[#DCEAF9] cursor-pointer"
+                                                            >
+                                                                Detail Defect ({breakdown.length})
+                                                            </button>
+                                                        )}
                                                     </td>
                                                     <td className="px-4 py-2.5 font-mono">
                                                         {l.style_code ?? '—'}
@@ -1805,7 +2044,8 @@ export default function LineProfilePage({
                                                             : ''}
                                                     </td>
                                                 </tr>
-                                            ))
+                                                );
+                                            })
                                         )}
                                     </tbody>
                                 </table>
@@ -2074,6 +2314,7 @@ export default function LineProfilePage({
                                 onChange={(e) => setQcForm({ ...qcForm, stage: e.target.value })}
                                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
                             >
+                                <option value="finishing">QC Finishing (Output Bersih — Per Line)</option>
                                 <option value="endline">Endline (Akhir Line — Per Line)</option>
                                 <option value="inline">Inline (Proses Line — Per Karyawan)</option>
                                 <option value="final_aql">Final / AQL</option>
@@ -2269,6 +2510,97 @@ export default function LineProfilePage({
                         )}
                     </div>
                 </form>
+            </Modal>
+
+            {/* Detail Defect Breakdown Modal */}
+            <Modal
+                open={defectDetailTarget !== null}
+                onClose={() => setDefectDetailTarget(null)}
+                size="lg"
+                title={
+                    defectDetailTarget
+                        ? `Rincian Kode Defect — ${profile.department_name} (${formatDateId(defectDetailTarget.inspection_date)})`
+                        : 'Rincian Kode Defect'
+                }
+                subtitle={
+                    defectDetailTarget
+                        ? `${qcStageBadge(defectDetailTarget.stage).label}${defectDetailTarget.style_code ? ` · Style ${defectDetailTarget.style_code}` : ''}`
+                        : undefined
+                }
+            >
+                {defectDetailTarget && (
+                    <div className="space-y-4 text-xs">
+                        <div className="grid grid-cols-3 gap-2.5">
+                            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                                <p className="text-[10px] uppercase text-slate-500">
+                                    Total Checked Qty
+                                </p>
+                                <p className="font-mono text-sm font-bold text-slate-900">
+                                    {defectDetailTarget.inspection_qty.toLocaleString('id-ID')} pcs
+                                </p>
+                            </div>
+                            <div className="rounded-lg border border-red-200 bg-red-50/70 px-3 py-2">
+                                <p className="text-[10px] uppercase text-red-700">Total Defect</p>
+                                <p className="font-mono text-sm font-bold text-red-800">
+                                    {defectDetailTarget.defect_qty.toLocaleString('id-ID')} pcs
+                                </p>
+                            </div>
+                            <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2">
+                                <p className="text-[10px] uppercase text-amber-800">% Defect</p>
+                                <p className="font-mono text-sm font-bold text-amber-900">
+                                    {defectDetailTarget.inspection_qty > 0
+                                        ? `${((defectDetailTarget.defect_qty / defectDetailTarget.inspection_qty) * 100).toFixed(2)}%`
+                                        : '0.00%'}
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="max-h-80 overflow-y-auto rounded-lg border border-slate-200">
+                            <table className="w-full text-left text-xs">
+                                <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500">
+                                    <tr>
+                                        <th className="px-3 py-2">Kode</th>
+                                        <th className="px-3 py-2">Kategori</th>
+                                        <th className="px-3 py-2">Keterangan Defect</th>
+                                        <th className="px-3 py-2 text-right">Qty</th>
+                                        <th className="px-3 py-2 text-right">%</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                    {(defectDetailTarget.defect_breakdown_json ?? []).map((item) => (
+                                        <tr key={item.code} className="hover:bg-slate-50/70">
+                                            <td className="px-3 py-2 font-mono font-bold text-[#1E4D8C]">
+                                                {item.code}
+                                            </td>
+                                            <td className="px-3 py-2 text-[11px] font-medium text-slate-600">
+                                                {item.group}
+                                            </td>
+                                            <td className="px-3 py-2 text-slate-800">
+                                                {item.label}
+                                            </td>
+                                            <td className="px-3 py-2 text-right font-mono font-semibold">
+                                                {item.qty.toLocaleString('id-ID')}
+                                            </td>
+                                            <td className="px-3 py-2 text-right font-mono text-red-700">
+                                                {item.pct}%
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <div className="epms-modal-footer">
+                            <button
+                                type="button"
+                                onClick={() => setDefectDetailTarget(null)}
+                                className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
+                            >
+                                Tutup
+                            </button>
+                        </div>
+                    </div>
+                )}
             </Modal>
 
             <ConfirmDeleteModal target={deleteTarget} onClose={() => setDeleteTarget(null)} />

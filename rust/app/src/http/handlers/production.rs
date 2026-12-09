@@ -1,5 +1,6 @@
 use laravel::auth::Authenticated;
 use laravel::db;
+use laravel::http::UploadedFile;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::Serialize;
@@ -166,6 +167,15 @@ pub struct StoreWorkingHourInput {
     notes: Option<String>,
 }
 
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ImportWeeklyTargetInput {
+    #[validate(required, extensions("xlsx", "xls"), max_kilobytes(20480))]
+    target_file: UploadedFile,
+    filter_month: Option<String>,
+    progress_key: Option<String>,
+}
+
 #[derive(Serialize)]
 struct LineSummaryRow {
     department_id: i64,
@@ -185,6 +195,9 @@ struct LineOutputLogRow {
     style_code: Option<String>,
     target_output: i32,
     actual_output: i32,
+    target_per_slot: Option<i32>,
+    time_slots: Option<i16>,
+    output_source: Option<String>,
     standard_manpower: i16,
     actual_manpower: i16,
     standard_working_minutes: i16,
@@ -326,17 +339,23 @@ pub async fn index(
             }
         }
         line_summaries.sort_by(|a, b| {
-            (!a.summary.has_data, !a.department_code.starts_with("SEW-"), &a.department_code).cmp(&(
-                !b.summary.has_data,
-                !b.department_code.starts_with("SEW-"),
-                &b.department_code,
-            ))
+            (
+                !a.summary.has_data,
+                !a.department_code.starts_with("SEW-"),
+                &a.department_code,
+            )
+                .cmp(&(
+                    !b.summary.has_data,
+                    !b.department_code.starts_with("SEW-"),
+                    &b.department_code,
+                ))
         });
     }
 
     let l_rows = db::query!(
         "SELECT l.id, l.department_id, TO_CHAR(l.record_date, 'YYYY-MM-DD') AS d, d.name AS dept_name,
                 l.style_code, l.target_output, l.actual_output,
+                l.target_per_slot, l.time_slots, l.output_source,
                 l.standard_manpower, l.actual_manpower,
                 l.standard_working_minutes, l.actual_working_minutes,
                 l.rework_qty, l.notes
@@ -359,6 +378,9 @@ pub async fn index(
             style_code: r.try_get("style_code")?,
             target_output: r.try_get("target_output")?,
             actual_output: r.try_get("actual_output")?,
+            target_per_slot: r.try_get("target_per_slot")?,
+            time_slots: r.try_get("time_slots")?,
+            output_source: r.try_get("output_source")?,
             standard_manpower: r.try_get("standard_manpower")?,
             actual_manpower: r.try_get("actual_manpower")?,
             standard_working_minutes: r.try_get("standard_working_minutes")?,
@@ -557,12 +579,12 @@ pub async fn store_line_output(
     // Sync actual manpower automatically with HRD daily attendance (`present` + `late`)
     // unless SPV explicitly sets manual override (e.g. borrowed cross-line operator).
     let snap = production::resolve_line_manpower(form.department_id, d).await?;
-    let resolved_actual_mp =
-        if snap.has_attendance_data && snap.attended_manpower > 0 && !form.manual_manpower_override {
-            snap.attended_manpower.min(i64::from(i16::MAX)) as i16
-        } else {
-            form.actual_manpower
-        };
+    let resolved_actual_mp = if snap.has_attendance_data && snap.attended_manpower > 0 && !form.manual_manpower_override
+    {
+        snap.attended_manpower.min(i64::from(i16::MAX)) as i16
+    } else {
+        form.actual_manpower
+    };
 
     production::record_line_production(
         RecordLineProductionPayload {
@@ -598,12 +620,12 @@ pub async fn update_line_output(
     let d = parse_ymd(&form.record_date, "record_date")?;
 
     let snap = production::resolve_line_manpower(form.department_id, d).await?;
-    let resolved_actual_mp =
-        if snap.has_attendance_data && snap.attended_manpower > 0 && !form.manual_manpower_override {
-            snap.attended_manpower.min(i64::from(i16::MAX)) as i16
-        } else {
-            form.actual_manpower
-        };
+    let resolved_actual_mp = if snap.has_attendance_data && snap.attended_manpower > 0 && !form.manual_manpower_override
+    {
+        snap.attended_manpower.min(i64::from(i16::MAX)) as i16
+    } else {
+        form.actual_manpower
+    };
 
     production::update_line_production(
         id,
@@ -762,6 +784,44 @@ pub async fn store_working_hour(
     )
     .await?;
     inertia::flash("toast", "Jam kerja efektif produksi berhasil dicatat.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn import_weekly_target(
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("production.manage").await?;
+    let form: ImportWeeklyTargetInput = request.validate().await?;
+    let bytes = form.target_file.bytes().await?;
+    let orig_name = form.target_file.client_name().to_string();
+
+    let report = crate::operations::excel_importers::import_weekly_target_bytes_with_progress(
+        &bytes,
+        &orig_name,
+        form.filter_month.as_deref(),
+        user.id,
+        Some(&request),
+        form.progress_key.as_deref(),
+    )
+    .await?;
+
+    let mut toast = format!(
+        "Impor Weekly Target selesai: {} target harian ({} line) tersimpan",
+        report.targets_saved,
+        report.lines_imported.len()
+    );
+    let synced = report.production_records_updated + report.production_records_created_from_finishing;
+    if synced > 0 {
+        toast.push_str(&format!(", {synced} baris output produksi tersinkronisasi"));
+    }
+    if report.skipped_locked_dates > 0 {
+        toast.push_str(&format!(", {} tanggal terkunci dilewati", report.skipped_locked_dates));
+    }
+    toast.push('.');
+
+    inertia::flash("toast", toast)?;
+    inertia::flash("weeklyTargetImportReport", &report)?;
     Ok(Redirect::back())
 }
 

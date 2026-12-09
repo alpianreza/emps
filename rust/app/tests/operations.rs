@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use laravel::db;
 use laravel::http::client::Attachment;
 use laravel::testing::prelude::*;
@@ -2852,4 +2852,620 @@ async fn ie_skill_matrix_excludes_inactive_categories_and_reports_import_progres
     assert_eq!(ev.total_score.as_deref(), Some("100.00"));
 
     Ok(())
+}
+
+fn excel_serial(d: NaiveDate) -> f64 {
+    let epoch = NaiveDate::from_ymd_opt(1899, 12, 30).unwrap();
+    (d - epoch).num_days() as f64
+}
+
+fn build_synthetic_weekly_target_xlsx() -> Vec<u8> {
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.set_name("Sheet1").unwrap();
+
+    let d_nov02 = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+    let d_nov03 = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+    let d_dec05 = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+    let d_jan01_2027 = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+    let d_jan02_typo = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+
+    // Line 2 block (rows 8..12 -> 1-based R09..R13)
+    ws.write_string(8, 0, "line").unwrap();
+    ws.write_string(8, 1, "tgl").unwrap();
+    ws.write_number(8, 2, excel_serial(d_nov02)).unwrap();
+    ws.write_number(8, 3, excel_serial(d_nov03)).unwrap();
+    ws.write_string(8, 4, "ttl").unwrap();
+    ws.write_number(8, 5, excel_serial(d_dec05)).unwrap();
+    ws.write_number(8, 6, excel_serial(d_jan01_2027)).unwrap();
+    ws.write_number(8, 7, excel_serial(d_jan02_typo)).unwrap();
+
+    ws.write_string(9, 1, "hari").unwrap();
+    ws.write_string(9, 2, "senin").unwrap();
+    ws.write_string(9, 3, "selasa").unwrap();
+
+    ws.write_string(10, 0, "2").unwrap();
+    ws.write_string(10, 1, "target ").unwrap();
+    ws.write_number(10, 2, 50.0).unwrap();
+    ws.write_number(10, 3, 60.0).unwrap();
+    ws.write_number(10, 5, 55.0).unwrap();
+    ws.write_number(10, 6, 70.0).unwrap();
+    ws.write_number(10, 7, 70.0).unwrap();
+
+    ws.write_string(11, 1, "jam (7)").unwrap();
+    ws.write_number(11, 2, 24.0).unwrap();
+    ws.write_number(11, 3, 24.0).unwrap();
+    ws.write_number(11, 5, 24.0).unwrap();
+    ws.write_number(11, 6, 24.0).unwrap();
+    ws.write_number(11, 7, 24.0).unwrap();
+
+    ws.write_string(12, 1, "hasil").unwrap();
+    ws.write_number(12, 2, 1200.0).unwrap();
+    ws.write_string(12, 3, "s#981").unwrap();
+    ws.write_number(12, 5, 1320.0).unwrap();
+    ws.write_number(12, 6, 1680.0).unwrap();
+    ws.write_number(12, 7, 1680.0).unwrap();
+
+    // Line 3 block (rows 14..18)
+    ws.write_string(14, 0, "line").unwrap();
+    ws.write_string(14, 1, "tgl").unwrap();
+    ws.write_number(14, 2, excel_serial(d_nov02)).unwrap();
+    ws.write_string(15, 1, "hari").unwrap();
+    ws.write_string(16, 0, "3").unwrap();
+    ws.write_string(16, 1, "target").unwrap();
+    ws.write_number(16, 2, 75.0).unwrap();
+    ws.write_string(17, 1, "jam (7)").unwrap();
+    ws.write_number(17, 2, 24.0).unwrap();
+    ws.write_string(18, 1, "hasil").unwrap();
+    ws.write_number(18, 2, 1800.0).unwrap();
+
+    wb.save_to_buffer().unwrap()
+}
+
+fn write_qc_sheet_header(ws: &mut rust_xlsxwriter::Worksheet, title: &str, b2_date: NaiveDate, with_wash_iron: bool) {
+    ws.write_string(0, 0, title).unwrap();
+    ws.write_string(1, 0, "DATE : 27-10-2025").unwrap();
+    ws.write_number(1, 1, excel_serial(b2_date)).unwrap();
+    ws.write_string(3, 0, "LINE").unwrap();
+    ws.write_string(3, 1, "STYLE /\nBUYER").unwrap();
+    ws.write_string(3, 2, "TOTAL\nCHECKED\nQ'TY").unwrap();
+
+    let mut c = 3u16;
+    if with_wash_iron {
+        ws.write_string(3, c, "WASH/IRON").unwrap();
+        ws.write_string(4, c, "E01").unwrap();
+        ws.write_string(5, c, "BERUBAH WARNA").unwrap();
+        ws.write_string(4, c + 1, "E02").unwrap();
+        ws.write_string(5, c + 1, "WASHING TIDAK RATA").unwrap();
+        c += 2;
+    }
+    ws.write_string(3, c, "FABRIC").unwrap();
+    ws.write_string(4, c, "F01").unwrap();
+    ws.write_string(5, c, "SLUB / KNOT").unwrap();
+    ws.write_string(4, c + 1, "F05").unwrap();
+    ws.write_string(5, c + 1, "OIL, KOTOR, NODA").unwrap();
+    c += 2;
+    ws.write_string(3, c, "THREAD").unwrap();
+    ws.write_string(4, c, "H01").unwrap();
+    ws.write_string(5, c, "BUANG BENANG TIDAK BERSIH").unwrap();
+    c += 1;
+    ws.write_string(3, c, "TOTAL DEFECT").unwrap();
+}
+
+fn build_synthetic_qc_finishing_xlsx(include_line3: bool) -> Vec<u8> {
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let d_nov02 = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+    let d_nov27_typo = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
+
+    // Sheet 02: Line 2 (+ optionally Line 3)
+    {
+        let ws = wb.add_worksheet();
+        ws.set_name("02").unwrap();
+        write_qc_sheet_header(ws, "DAILY DEFECT QC FINISHING (ACTUAL)", d_nov02, true);
+        // Cols: 0=LINE, 1=STYLE, 2=QTY, 3=E01, 4=E02, 5=F01, 6=F05, 7=H01, 8=TOTAL DEFECT
+        ws.write_string(7, 0, "2").unwrap();
+        ws.write_string(7, 1, "SN18078491412  (LAYOUT)").unwrap();
+        ws.write_number(7, 2, 1100.0).unwrap();
+        ws.write_number(7, 3, 12.0).unwrap(); // E01
+        ws.write_number(7, 6, 8.0).unwrap(); // F05
+        ws.write_number(7, 7, 15.0).unwrap(); // H01
+        ws.write_number(7, 8, 35.0).unwrap(); // TOTAL DEFECT
+
+        if include_line3 {
+            ws.write_string(8, 0, "3").unwrap();
+            ws.write_string(8, 1, "HQ272842").unwrap();
+            ws.write_number(8, 2, 1600.0).unwrap();
+            ws.write_number(8, 7, 32.0).unwrap();
+            ws.write_number(8, 8, 32.0).unwrap();
+        }
+        ws.write_string(10, 0, "TOTAL CHECKING").unwrap();
+        ws.write_number(10, 2, if include_line3 { 2700.0 } else { 1100.0 })
+            .unwrap();
+    }
+
+    // Sheet 30: B2 has typo 2026-11-27 -> must auto-correct to 2026-11-30!
+    {
+        let ws = wb.add_worksheet();
+        ws.set_name("30").unwrap();
+        write_qc_sheet_header(ws, "DAILY DEFECT QC FINISHING (ACTUAL)", d_nov27_typo, true);
+        ws.write_string(7, 0, "2").unwrap();
+        ws.write_string(7, 1, "HQ271906").unwrap();
+        ws.write_number(7, 2, 900.0).unwrap();
+        ws.write_number(7, 4, 10.0).unwrap(); // E02
+        ws.write_number(7, 8, 10.0).unwrap();
+    }
+
+    // Summary sheet WEEKLY 1 -> must be skipped
+    {
+        let ws = wb.add_worksheet();
+        ws.set_name("WEEKLY 1").unwrap();
+        write_qc_sheet_header(ws, "WEEKLY DEFECT QC FINISHING (ACTUAL)", d_nov02, true);
+        ws.write_string(7, 0, "2").unwrap();
+        ws.write_number(7, 2, 99999.0).unwrap();
+        ws.write_number(7, 8, 999.0).unwrap();
+    }
+
+    // Empty template sheet 26bebas -> must be skipped
+    {
+        let ws = wb.add_worksheet();
+        ws.set_name("26bebas").unwrap();
+        write_qc_sheet_header(ws, "DAILY DEFECT QC FINISHING (ACTUAL)", d_nov02, true);
+    }
+
+    wb.save_to_buffer().unwrap()
+}
+
+fn build_synthetic_qc_endline_xlsx() -> Vec<u8> {
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let d_nov02 = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+    let d_nov03_typo = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+
+    // Sheet 02: Line 2 checked=1250, defect=50
+    {
+        let ws = wb.add_worksheet();
+        ws.set_name("02").unwrap();
+        write_qc_sheet_header(ws, "DAILY DEFECT QC ENDLINE (ACTUAL)", d_nov02, false);
+        // Cols: 0=LINE, 1=STYLE, 2=QTY, 3=F01, 4=F05, 5=H01, 6=TOTAL DEFECT
+        ws.write_string(7, 0, "2").unwrap();
+        ws.write_string(7, 1, "SN18078491412 (LAYOUT)").unwrap();
+        ws.write_number(7, 2, 1250.0).unwrap();
+        ws.write_number(7, 3, 10.0).unwrap();
+        ws.write_number(7, 5, 40.0).unwrap();
+        ws.write_number(7, 6, 50.0).unwrap();
+    }
+
+    // Sheet 05: B2 typo 2026-11-03 -> must auto-correct to 2026-11-05!
+    {
+        let ws = wb.add_worksheet();
+        ws.set_name("05").unwrap();
+        write_qc_sheet_header(ws, "DAILY DEFECT QC ENDLINE (ACTUAL)", d_nov03_typo, false);
+        ws.write_string(7, 0, "2").unwrap();
+        ws.write_string(7, 1, "SN18078491412").unwrap();
+        ws.write_number(7, 2, 1300.0).unwrap();
+        ws.write_number(7, 5, 26.0).unwrap();
+        ws.write_number(7, 6, 26.0).unwrap();
+    }
+
+    // WEEKLY 2 with stale DAILY title -> MUST STILL be skipped by sheet name
+    {
+        let ws = wb.add_worksheet();
+        ws.set_name("WEEKLY 2").unwrap();
+        write_qc_sheet_header(ws, "DAILY DEFECT QC ENDLINE (ACTUAL)", d_nov02, false);
+        ws.write_string(7, 0, "2").unwrap();
+        ws.write_number(7, 2, 88888.0).unwrap();
+        ws.write_number(7, 6, 888.0).unwrap();
+    }
+
+    wb.save_to_buffer().unwrap()
+}
+
+#[laravel::test]
+async fn weekly_target_qc_finishing_and_endline_excel_importers_bidirectional_sync_and_http(
+    app: Application,
+) -> laravel::Result<()> {
+    let actor = User::factory().create().await?;
+    grant_permissions(
+        &actor,
+        &["production.view", "production.manage", "qc.view", "qc.manage"],
+    )
+    .await?;
+    seed_core_org().await?;
+
+    // Seed SEW-L02, SEW-L03, and SEW-A02 so we verify bare "2" resolves to SEW-L02 (never SEW-A02).
+    db::query!(
+        "INSERT INTO departments (id, code, name, is_active, created_at, updated_at) VALUES
+            (20, 'SEW-L02', 'Sewing L02', true, NOW(), NOW()),
+            (21, 'SEW-L03', 'Sewing L03', true, NOW(), NOW()),
+            (22, 'SEW-A02', 'Sewing A02', true, NOW(), NOW())
+         ON CONFLICT (id) DO NOTHING"
+    )
+    .insert()
+    .await?;
+
+    seed_employee(701, "YHS40701", "3204000000000701", "Siti L02 A", 20, None).await?;
+    seed_employee(702, "YHS40702", "3204000000000702", "Rina L02 B", 20, None).await?;
+    seed_employee(703, "YHS40703", "3204000000000703", "Budi L03", 21, None).await?;
+    for (eid, dt) in [
+        (701, "2026-11-02"),
+        (702, "2026-11-02"),
+        (701, "2026-11-05"),
+        (701, "2026-11-30"),
+        (703, "2026-11-02"),
+    ] {
+        db::query!(
+            "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, actual_work_minutes)
+             VALUES ({eid}, CAST({dt} AS date), 'present', 0, 480)"
+        )
+        .insert()
+        .await?;
+    }
+
+    // Lock Dec 2026 so Weekly Target's 2026-12-05 entry must be skipped cleanly!
+    let dec_period_id = create_period(
+        "PER-2026-12-LOCKED",
+        "Desember 2026",
+        "monthly",
+        NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+        Some(actor.id),
+        None,
+    )
+    .await?;
+    db::query!("UPDATE assessment_periods SET status = 'locked', locked_at = NOW() WHERE id = {dec_period_id}")
+        .update()
+        .await?;
+
+    // 1) ORDER A — Finishing FIRST (Line 2 only) via HTTP POST /qc/import-daily-defect
+    let fin_bytes_1 = build_synthetic_qc_finishing_xlsx(false);
+    let fin_prog_key = "test-qc-fin-prog-01";
+    app.post("/qc/import-daily-defect")
+        .acting_as(&actor)
+        .form([("progress_key", fin_prog_key)])
+        .attach(
+            "qc_file",
+            Attachment::from_data(fin_bytes_1, "Daily Defect Finishing (ACTUAL) QC November 2026.xlsx"),
+        )
+        .await
+        .assert_redirect();
+
+    let prog_fin: serde_json::Value = app
+        .get(format!("/jobs/progress/{fin_prog_key}"))
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(prog_fin["percent"], 100);
+    assert_eq!(prog_fin["status"], "done");
+
+    // Verify Finishing rows saved on SEW-L02 (id=20), sheet 30 date auto-corrected to 2026-11-30,
+    // normalized style SN18078491412, and defect_breakdown_json sorted by qty DESC (H01=15, E01=12, F05=8)
+    let qc_fin_row = db::query!(
+        "SELECT stage, style_code, inspection_qty, defect_qty, defect_breakdown_json
+         FROM line_qc_inspections
+         WHERE department_id = 20 AND inspection_date = DATE '2026-11-02' AND stage = 'finishing'
+         LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .expect("finishing row for 2026-11-02");
+    assert_eq!(
+        qc_fin_row.try_get::<Option<String>>("style_code")?.as_deref(),
+        Some("SN18078491412")
+    );
+    assert_eq!(qc_fin_row.try_get::<i32>("inspection_qty")?, 1100);
+    assert_eq!(qc_fin_row.try_get::<i32>("defect_qty")?, 35);
+    let bd: serde_json::Value = qc_fin_row.try_get("defect_breakdown_json")?;
+    assert_eq!(bd.as_array().unwrap().len(), 3);
+    assert_eq!(bd[0]["code"], "H01");
+    assert_eq!(bd[0]["qty"], 15);
+    assert_eq!(bd[1]["code"], "E01");
+    assert_eq!(bd[1]["group"], "WASH/IRON");
+    assert_eq!(bd[2]["code"], "F05");
+
+    let nov30_fin_qty: Option<i32> = db::query!(
+        "SELECT inspection_qty FROM line_qc_inspections
+         WHERE department_id = 20 AND inspection_date = DATE '2026-11-30' AND stage = 'finishing' LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(nov30_fin_qty, Some(900));
+
+    // Verify Production row auto-created from Finishing with HRD-synced manpower (2 attended on 2026-11-02)
+    let prod_before_wt = db::query!(
+        "SELECT actual_output, target_output, output_source, standard_manpower, actual_manpower, style_code
+         FROM line_production_records
+         WHERE department_id = 20 AND record_date = DATE '2026-11-02' LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .expect("auto-created production row");
+    assert_eq!(prod_before_wt.try_get::<i32>("actual_output")?, 1100);
+    assert_eq!(
+        prod_before_wt.try_get::<Option<String>>("output_source")?.as_deref(),
+        Some("qc_finishing")
+    );
+    assert_eq!(prod_before_wt.try_get::<i16>("standard_manpower")?, 2);
+    assert_eq!(prod_before_wt.try_get::<i16>("actual_manpower")?, 2);
+    assert_eq!(
+        prod_before_wt.try_get::<Option<String>>("style_code")?.as_deref(),
+        Some("SN18078491412")
+    );
+
+    // 2) Weekly Target SECOND via HTTP POST /production/import-weekly-target
+    let wt_bytes = build_synthetic_weekly_target_xlsx();
+    let wt_prog_key = "test-wt-prog-01";
+    app.post("/production/import-weekly-target")
+        .acting_as(&actor)
+        .form([("progress_key", wt_prog_key)])
+        .attach(
+            "target_file",
+            Attachment::from_data(wt_bytes.clone(), "weekly target sewing.xlsx"),
+        )
+        .await
+        .assert_redirect();
+
+    let prog_wt: serde_json::Value = app
+        .get(format!("/jobs/progress/{wt_prog_key}"))
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(prog_wt["percent"], 100);
+    assert_eq!(prog_wt["status"], "done");
+
+    // Verify locked date 2026-12-05 was skipped, Jan drag-down 2026-01-02 fixed to 2027-01-02,
+    // and changeover note "s#981" preserved with daily_target_output = 60 * 24 = 1440
+    let locked_cnt: i64 = db::query!(
+        "SELECT COUNT(*) FROM line_production_targets WHERE department_id = 20 AND target_date = DATE '2026-12-05'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(locked_cnt, 0);
+
+    let jan02_fixed: Option<i32> = db::query!(
+        "SELECT daily_target_output FROM line_production_targets
+         WHERE department_id = 20 AND target_date = DATE '2027-01-02' LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(jan02_fixed, Some(1680));
+
+    let nov03_t = db::query!(
+        "SELECT target_per_slot, time_slots, daily_target_output, style_note
+         FROM line_production_targets
+         WHERE department_id = 20 AND target_date = DATE '2026-11-03' LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .expect("nov03 target");
+    assert_eq!(nov03_t.try_get::<i32>("target_per_slot")?, 60);
+    assert_eq!(nov03_t.try_get::<i16>("time_slots")?, 24);
+    assert_eq!(nov03_t.try_get::<i32>("daily_target_output")?, 1440);
+    assert_eq!(
+        nov03_t.try_get::<Option<String>>("style_note")?.as_deref(),
+        Some("s#981")
+    );
+
+    // Verify existing Line 2 2026-11-02 production row got synced to target=1200 (50x24) while keeping actual=1100!
+    let prod_after_wt = db::query!(
+        "SELECT actual_output, target_output, target_per_slot, time_slots, output_source
+         FROM line_production_records
+         WHERE department_id = 20 AND record_date = DATE '2026-11-02' LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .expect("synced prod row");
+    assert_eq!(prod_after_wt.try_get::<i32>("actual_output")?, 1100);
+    assert_eq!(prod_after_wt.try_get::<i32>("target_output")?, 1200);
+    assert_eq!(prod_after_wt.try_get::<Option<i32>>("target_per_slot")?, Some(50));
+    assert_eq!(prod_after_wt.try_get::<Option<i16>>("time_slots")?, Some(24));
+    assert_eq!(
+        prod_after_wt.try_get::<Option<String>>("output_source")?.as_deref(),
+        Some("qc_finishing")
+    );
+
+    // 3) ORDER B — Target FIRST (Line 3 already has 75x24=1800 in line_production_targets) -> Finishing SECOND!
+    let fin_bytes_2 = build_synthetic_qc_finishing_xlsx(true);
+    let rep_fin2 = app::operations::excel_importers::import_qc_defect_bytes_with_progress(
+        &fin_bytes_2,
+        "Daily Defect Finishing (ACTUAL) QC November 2026.xlsx",
+        None,
+        None,
+        actor.id,
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(rep_fin2.stage, "finishing");
+    assert_eq!(rep_fin2.daily_sheets_imported, 2);
+    assert_eq!(rep_fin2.inspections_saved, 3);
+
+    let l3_prod = db::query!(
+        "SELECT actual_output, target_output, target_per_slot, time_slots, style_code, output_source
+         FROM line_production_records
+         WHERE department_id = 21 AND record_date = DATE '2026-11-02' LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .expect("line 3 synced prod row");
+    assert_eq!(l3_prod.try_get::<i32>("actual_output")?, 1600);
+    assert_eq!(l3_prod.try_get::<i32>("target_output")?, 1800);
+    assert_eq!(l3_prod.try_get::<Option<i32>>("target_per_slot")?, Some(75));
+    assert_eq!(l3_prod.try_get::<Option<i16>>("time_slots")?, Some(24));
+    assert_eq!(
+        l3_prod.try_get::<Option<String>>("style_code")?.as_deref(),
+        Some("HQ272842")
+    );
+    assert_eq!(
+        l3_prod.try_get::<Option<String>>("output_source")?.as_deref(),
+        Some("qc_finishing")
+    );
+
+    // 4) QC Endline import — stores endline separately, corrects sheet 05 B2 typo -> 2026-11-05,
+    //    NEVER overwrites line_production_records.actual_output, and computes WIP gap cleanly!
+    let end_bytes = build_synthetic_qc_endline_xlsx();
+    let rep_end = app::operations::excel_importers::import_qc_defect_bytes_with_progress(
+        &end_bytes,
+        "Daily Defect Endline (ACTUAL) QC November 2026.xlsx",
+        None,
+        None,
+        actor.id,
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(rep_end.stage, "endline");
+    assert_eq!(rep_end.daily_sheets_imported, 2);
+    assert_eq!(rep_end.inspections_saved, 2);
+    assert_eq!(rep_end.production_synced, 0);
+    assert!(rep_end.warnings.iter().any(|w| w.contains("2026-11-05")));
+
+    // Line 2 actual_output on 2026-11-02 MUST remain 1100 (NOT 1250 from Endline!)
+    let l2_act_still: i32 = db::query!(
+        "SELECT actual_output FROM line_production_records WHERE department_id = 20 AND record_date = DATE '2026-11-02' LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .unwrap();
+    assert_eq!(l2_act_still, 1100);
+
+    // Verify LineQcSummary uses Finishing as primary (no double-counting!) and exposes Endline + WIP gap
+    let start = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+    let end = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+    let qc_sum = qc::evaluate_line_summary(20, start, end).await?;
+    assert!(qc_sum.has_data);
+    assert_eq!(qc_sum.primary_stage.as_deref(), Some("finishing"));
+    assert_eq!(qc_sum.total_inspected_qty, 2000); // 1100 + 900 Finishing only!
+    assert_eq!(qc_sum.actual_defect_qty, 45); // 35 + 10 Finishing only!
+    assert_eq!(qc_sum.finishing_checked_qty, 2000);
+    assert_eq!(qc_sum.finishing_defect_qty, 45);
+    assert_eq!(qc_sum.endline_checked_qty, 2550); // 1250 + 1300
+    assert_eq!(qc_sum.endline_defect_qty, 76); // 50 + 26
+    assert_eq!(qc_sum.endline_finishing_gap_qty, 550); // 2550 - 2000
+
+    // Verify LineProfile Inertia endpoints expose new target formula, output_source, defect_breakdown_json & gap
+    app.get("/production/lines/20?month=2026-11")
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Operations/LineProfile")
+        .equals("qcSummary.finishing_checked_qty", 2000)
+        .equals("qcSummary.endline_checked_qty", 2550)
+        .equals("qcSummary.endline_finishing_gap_qty", 550);
+
+    app.get("/qc/lines/20?month=2026-11")
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Operations/LineProfile")
+        .equals("qcSummary.primary_stage", "finishing")
+        .equals("qcSummary.total_inspected_qty", 2000);
+
+    // 5) Idempotency: re-importing Finishing produces exact same 2 rows on Line 2 (no duplicates)
+    app::operations::excel_importers::import_qc_defect_bytes_with_progress(
+        &fin_bytes_2,
+        "Daily Defect Finishing (ACTUAL) QC November 2026.xlsx",
+        None,
+        None,
+        actor.id,
+        None,
+        None,
+    )
+    .await?;
+    let fin_cnt: i64 =
+        db::query!("SELECT COUNT(*) FROM line_qc_inspections WHERE department_id = 20 AND stage = 'finishing'")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+    assert_eq!(fin_cnt, 2);
+    let end_cnt: i64 =
+        db::query!("SELECT COUNT(*) FROM line_qc_inspections WHERE department_id = 20 AND stage = 'endline'")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+    assert_eq!(end_cnt, 2);
+
+    Ok(())
+}
+
+#[test]
+fn real_downloads_excel_files_parse_cleanly_if_present() {
+    let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) else {
+        return;
+    };
+    let dl = std::path::PathBuf::from(home).join("Downloads");
+    let fin_path = dl.join("Daily Defect Finishing (ACTUAL) QC November 2026 (002).xlsx");
+    let end_path = dl.join("Daily Defect Endline  (ACTUAL) QC November 2026_ (002).xlsx");
+    let wt_path = dl.join("weekly target sewing (62) (004).xlsx");
+
+    if fin_path.exists() {
+        let bytes = std::fs::read(&fin_path).unwrap();
+        let parsed = app::operations::excel_importers::parse_qc_defect_bytes(
+            &bytes,
+            fin_path.file_name().unwrap().to_str().unwrap(),
+            None,
+            None,
+        )
+        .expect("Finishing real xlsx should parse");
+        assert_eq!(parsed.detected_stage, "finishing");
+        assert_eq!(parsed.daily_sheets_imported, 20);
+        assert_eq!(parsed.entries.len(), 258);
+        assert!(
+            parsed
+                .entries
+                .iter()
+                .any(|e| e.sheet_name == "30" && e.inspection_date == NaiveDate::from_ymd_opt(2026, 11, 30).unwrap()),
+            "Sheet 30 B2 date typo should be auto-corrected to 2026-11-30"
+        );
+    }
+
+    if end_path.exists() {
+        let bytes = std::fs::read(&end_path).unwrap();
+        let parsed = app::operations::excel_importers::parse_qc_defect_bytes(
+            &bytes,
+            end_path.file_name().unwrap().to_str().unwrap(),
+            None,
+            None,
+        )
+        .expect("Endline real xlsx should parse");
+        assert_eq!(parsed.detected_stage, "endline");
+        assert_eq!(parsed.daily_sheets_imported, 20);
+        assert_eq!(parsed.entries.len(), 258);
+        assert!(
+            parsed
+                .entries
+                .iter()
+                .any(|e| e.sheet_name == "05" && e.inspection_date == NaiveDate::from_ymd_opt(2026, 11, 5).unwrap()),
+            "Sheet 05 B2 date typo should be auto-corrected to 2026-11-05"
+        );
+    }
+
+    if wt_path.exists() {
+        let bytes = std::fs::read(&wt_path).unwrap();
+        let parsed = app::operations::excel_importers::parse_weekly_target_bytes(
+            &bytes,
+            wt_path.file_name().unwrap().to_str().unwrap(),
+            None,
+        )
+        .expect("Weekly target real xlsx should parse");
+        let l2_nov02 = parsed
+            .entries
+            .iter()
+            .find(|e| e.line_raw == "2" && e.target_date == NaiveDate::from_ymd_opt(2026, 11, 2).unwrap())
+            .expect("Line 2 on 2026-11-02");
+        assert_eq!(l2_nov02.target_per_slot, 50);
+        assert_eq!(l2_nov02.time_slots, 24);
+        assert_eq!(l2_nov02.daily_target_output, 1200);
+        assert!(
+            parsed.entries.iter().any(|e| e.style_note.as_deref() == Some("s#981")),
+            "Changeover note s#981 should be captured"
+        );
+        assert!(
+            parsed.entries.iter().any(|e| e.target_date.year() == 2027),
+            "Jan 2026 drag-down typo should be auto-corrected to 2027"
+        );
+    }
 }

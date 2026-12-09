@@ -558,7 +558,7 @@ pub async fn record_line_qc_inspection_with_employee(
         invalid!(department_id => "Departemen / line tidak ditemukan.");
     };
 
-    let stage = if matches!(payload.stage.as_str(), "inline" | "endline" | "final_aql") {
+    let stage = if matches!(payload.stage.as_str(), "inline" | "endline" | "finishing" | "final_aql") {
         payload.stage.clone()
     } else {
         "endline".to_string()
@@ -752,7 +752,7 @@ pub async fn update_line_qc_inspection_with_employee(
         "notes": existing.try_get::<Option<String>>("notes")?,
     });
 
-    let stage = if matches!(payload.stage.as_str(), "inline" | "endline" | "final_aql") {
+    let stage = if matches!(payload.stage.as_str(), "inline" | "endline" | "finishing" | "final_aql") {
         payload.stage.clone()
     } else {
         "endline".to_string()
@@ -850,6 +850,14 @@ pub struct LineQcSummary {
     pub fpy_score: Option<String>,
     pub rework_score: Option<String>,
     pub total_score: Option<String>,
+    pub primary_stage: Option<String>,
+    pub finishing_checked_qty: i64,
+    pub finishing_defect_qty: i64,
+    pub finishing_defect_pct: Option<String>,
+    pub endline_checked_qty: i64,
+    pub endline_defect_qty: i64,
+    pub endline_defect_pct: Option<String>,
+    pub endline_finishing_gap_qty: i64,
 }
 
 pub async fn evaluate_line_summary(
@@ -862,7 +870,7 @@ pub async fn evaluate_line_summary(
 
     let rows = db::query!(
         "SELECT TO_CHAR(inspection_date, 'YYYY-MM-DD') AS idate_str,
-                inspection_qty, defect_qty, rework_qty
+                stage, inspection_qty, defect_qty, rework_qty
          FROM line_qc_inspections
          WHERE department_id = {department_id}
            AND inspection_date >= CAST({start_str} AS date)
@@ -871,20 +879,77 @@ pub async fn evaluate_line_summary(
     .select()
     .await?;
 
+    struct StageRow {
+        date: String,
+        stage: String,
+        iqty: i64,
+        dqty: i64,
+        rqty: i64,
+    }
+    let mut parsed_rows = Vec::with_capacity(rows.len());
+    let mut fin_checked: i64 = 0;
+    let mut fin_defect: i64 = 0;
+    let mut end_checked: i64 = 0;
+    let mut end_defect: i64 = 0;
+
+    for r in &rows {
+        let stage: String = r.try_get("stage")?;
+        let iqty = i64::from(r.try_get::<i32>("inspection_qty")?);
+        let dqty = i64::from(r.try_get::<i32>("defect_qty")?);
+        let rqty = i64::from(r.try_get::<i32>("rework_qty")?);
+        if stage == "finishing" {
+            fin_checked += iqty;
+            fin_defect += dqty;
+        } else if stage == "endline" {
+            end_checked += iqty;
+            end_defect += dqty;
+        }
+        parsed_rows.push(StageRow {
+            date: r.try_get("idate_str")?,
+            stage,
+            iqty,
+            dqty,
+            rqty,
+        });
+    }
+
+    let use_finishing_primary = fin_checked > 0;
     let mut total_iqty: i64 = 0;
     let mut total_dqty: i64 = 0;
     let mut total_rqty: i64 = 0;
     let mut days: HashSet<String> = HashSet::new();
+    let mut counted_rows = 0usize;
 
-    for r in &rows {
-        let d: String = r.try_get("idate_str")?;
-        days.insert(d);
-        total_iqty += i64::from(r.try_get::<i32>("inspection_qty")?);
-        total_dqty += i64::from(r.try_get::<i32>("defect_qty")?);
-        total_rqty += i64::from(r.try_get::<i32>("rework_qty")?);
+    for pr in &parsed_rows {
+        if use_finishing_primary && pr.stage != "finishing" {
+            continue;
+        }
+        days.insert(pr.date.clone());
+        total_iqty += pr.iqty;
+        total_dqty += pr.dqty;
+        total_rqty += pr.rqty;
+        counted_rows += 1;
     }
 
-    if rows.is_empty() || total_iqty <= 0 {
+    let finishing_defect_pct = if fin_checked > 0 {
+        let raw_e6 = (i128::from(fin_defect) * 100_000_000) / i128::from(fin_checked);
+        Some(format_e2(round2_from_e6(raw_e6)))
+    } else {
+        None
+    };
+    let endline_defect_pct = if end_checked > 0 {
+        let raw_e6 = (i128::from(end_defect) * 100_000_000) / i128::from(end_checked);
+        Some(format_e2(round2_from_e6(raw_e6)))
+    } else {
+        None
+    };
+    let endline_finishing_gap_qty = if fin_checked > 0 && end_checked > 0 {
+        end_checked - fin_checked
+    } else {
+        0
+    };
+
+    if parsed_rows.is_empty() || total_iqty <= 0 {
         return Ok(LineQcSummary {
             has_data: false,
             inspections_count: 0,
@@ -899,6 +964,14 @@ pub async fn evaluate_line_summary(
             fpy_score: None,
             rework_score: None,
             total_score: None,
+            primary_stage: None,
+            finishing_checked_qty: 0,
+            finishing_defect_qty: 0,
+            finishing_defect_pct: None,
+            endline_checked_qty: 0,
+            endline_defect_qty: 0,
+            endline_defect_pct: None,
+            endline_finishing_gap_qty: 0,
         });
     }
 
@@ -920,7 +993,7 @@ pub async fn evaluate_line_summary(
 
     Ok(LineQcSummary {
         has_data: true,
-        inspections_count: rows.len(),
+        inspections_count: counted_rows,
         inspected_days_count: days.len(),
         total_inspected_qty: total_iqty,
         actual_defect_qty: total_dqty,
@@ -932,6 +1005,18 @@ pub async fn evaluate_line_summary(
         fpy_score: Some(format_e2(round2_from_e6(fpy_raw_e6))),
         rework_score: Some(format_e2(round2_from_e6(rwk_raw_e6))),
         total_score: Some(format_e2(crate::operations::round2_from_e4_local(weighted_e4))),
+        primary_stage: Some(if use_finishing_primary {
+            "finishing".to_string()
+        } else {
+            "all".to_string()
+        }),
+        finishing_checked_qty: fin_checked,
+        finishing_defect_qty: fin_defect,
+        finishing_defect_pct,
+        endline_checked_qty: end_checked,
+        endline_defect_qty: end_defect,
+        endline_defect_pct,
+        endline_finishing_gap_qty,
     })
 }
 
@@ -1152,7 +1237,7 @@ async fn evaluate_line_non_smv(
     let end_str = end.format("%Y-%m-%d").to_string();
 
     let rows = db::query!(
-        "SELECT department_id, TO_CHAR(inspection_date, 'YYYY-MM-DD') AS idate_str,
+        "SELECT department_id, employee_id, stage, TO_CHAR(inspection_date, 'YYYY-MM-DD') AS idate_str,
                 inspection_qty, defect_qty, rework_qty
          FROM line_qc_inspections
          WHERE inspection_date >= CAST({start_str} AS date)
@@ -1165,19 +1250,23 @@ async fn evaluate_line_non_smv(
 
     struct MatchedLineQc {
         dept_id: i64,
+        employee_id: Option<i64>,
+        stage: String,
         date: String,
         iqty: i64,
         dqty: i64,
         rqty: i64,
     }
 
-    let mut matched = Vec::new();
+    let mut all_matched = Vec::new();
     for r in rows {
         let did: i64 = r.try_get("department_id")?;
         let d: String = r.try_get("idate_str")?;
         if att.date_to_department.get(&d) == Some(&did) {
-            matched.push(MatchedLineQc {
+            all_matched.push(MatchedLineQc {
                 dept_id: did,
+                employee_id: r.try_get("employee_id")?,
+                stage: r.try_get("stage")?,
                 date: d,
                 iqty: i64::from(r.try_get::<i32>("inspection_qty")?),
                 dqty: i64::from(r.try_get::<i32>("defect_qty")?),
@@ -1185,6 +1274,36 @@ async fn evaluate_line_non_smv(
             });
         }
     }
+
+    let fin_checked: i64 = all_matched
+        .iter()
+        .filter(|m| m.stage == "finishing")
+        .map(|m| m.iqty)
+        .sum();
+    let fin_defect: i64 = all_matched
+        .iter()
+        .filter(|m| m.stage == "finishing")
+        .map(|m| m.dqty)
+        .sum();
+    let end_checked: i64 = all_matched
+        .iter()
+        .filter(|m| m.stage == "endline")
+        .map(|m| m.iqty)
+        .sum();
+    let end_defect: i64 = all_matched
+        .iter()
+        .filter(|m| m.stage == "endline")
+        .map(|m| m.dqty)
+        .sum();
+    let use_finishing_primary = fin_checked > 0;
+    let matched: Vec<MatchedLineQc> = if use_finishing_primary {
+        all_matched
+            .into_iter()
+            .filter(|m| m.stage == "finishing" || m.employee_id.is_some())
+            .collect()
+    } else {
+        all_matched
+    };
 
     let total_iqty: i64 = matched.iter().map(|m| m.iqty).sum();
     if matched.is_empty() || total_iqty <= 0 {
@@ -1298,6 +1417,16 @@ async fn evaluate_line_non_smv(
             "actual_rework_qty": total_rqty,
             "actual_rework_rate_pct": rwk_pct_disp,
             "actual_fpy_qty": clean_fpy,
+            "primary_stage": if use_finishing_primary { "finishing" } else { "all" },
+            "finishing_checked_qty": fin_checked,
+            "finishing_defect_qty": fin_defect,
+            "endline_checked_qty": end_checked,
+            "endline_defect_qty": end_defect,
+            "endline_finishing_gap_qty": if fin_checked > 0 && end_checked > 0 {
+                end_checked - fin_checked
+            } else {
+                0
+            },
             "line_breakdown": breakdown,
             "attribution_excluded_from_score": true,
         }),

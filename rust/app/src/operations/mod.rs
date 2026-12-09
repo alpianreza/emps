@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::hrd::scoring::{format_e2, round2_from_e6};
 use crate::kpi::runtime::{ResolvedIndicatorDef, ResolvedModuleConfig};
 
+pub mod excel_importers;
 pub mod five_s;
 pub mod hse;
 pub mod ie;

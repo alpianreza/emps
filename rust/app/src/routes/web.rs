@@ -105,6 +105,9 @@ pub fn routes(route: &mut Router) {
         route.post("/production/line-outputs", production::store_line_output);
         route.post("/production/line-outputs/{id}", production::update_line_output);
         route.post("/production/line-outputs/{id}/delete", production::delete_line_output);
+        route
+            .post("/production/import-weekly-target", production::import_weekly_target)
+            .middleware((LimitUploads::megabytes(20), Timeout::after(10.minutes())));
         route.post("/production/outputs", production::store_output);
         route.post("/production/outputs/{id}/delete", production::delete_output);
         route.post("/production/orders", production::store_order);
@@ -119,6 +122,9 @@ pub fn routes(route: &mut Router) {
         route.post("/qc/line-inspections", qc::store_line_inspection);
         route.post("/qc/line-inspections/{id}", qc::update_line_inspection);
         route.post("/qc/line-inspections/{id}/delete", qc::delete_line_inspection);
+        route
+            .post("/qc/import-daily-defect", qc::import_daily_defect)
+            .middleware((LimitUploads::megabytes(25), Timeout::after(10.minutes())));
         route.post("/qc/inspections", qc::store_inspection);
         route.post("/qc/inspections/{id}/delete", qc::delete_inspection);
         route.post("/qc/defects/{id}/investigate", qc::investigate_defect);

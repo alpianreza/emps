@@ -1538,6 +1538,34 @@ fn parse_bool(raw: &str) -> bool {
     matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
 }
 
+/// Return all `(start_date, end_date, period_code)` ranges currently in `locked` status.
+/// Used by bulk Excel importers to check locked dates in memory without N+1 queries.
+pub async fn locked_date_ranges() -> laravel::Result<Vec<(NaiveDate, NaiveDate, String)>> {
+    let rows = db::query!(
+        "SELECT code,
+                TO_CHAR(start_date, 'YYYY-MM-DD') AS s_date,
+                TO_CHAR(end_date, 'YYYY-MM-DD') AS e_date
+         FROM assessment_periods
+         WHERE status = 'locked'"
+    )
+    .select()
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let code: String = r.try_get("code")?;
+        let s: String = r.try_get("s_date")?;
+        let e: String = r.try_get("e_date")?;
+        if let (Ok(sd), Ok(ed)) = (
+            NaiveDate::parse_from_str(&s, "%Y-%m-%d"),
+            NaiveDate::parse_from_str(&e, "%Y-%m-%d"),
+        ) {
+            out.push((sd, ed, code));
+        }
+    }
+    Ok(out)
+}
+
 /// Prevent inserting or directly mutating operational source records whose date falls within a
 /// `locked` assessment period. Mirrors PHP `PeriodLockGuard::assertDateNotLocked`.
 pub async fn assert_date_not_locked(date: NaiveDate, field: &str) -> laravel::Result<()> {

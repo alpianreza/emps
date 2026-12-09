@@ -1,7 +1,8 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { Trash2 } from 'lucide-react';
+import { Trash2, Upload } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
+import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import ConfirmDeleteModal, { type DeleteTarget } from '../../components/ConfirmDeleteModal';
 import DateInputDdMmYyyy from '../../components/DateInputDdMmYyyy';
 import EmployeePicker from '../../components/EmployeePicker';
@@ -16,6 +17,7 @@ import OpScoreBoard, {
 import PeriodFilterBar from '../../components/PeriodFilterBar';
 import StyleDropdown from '../../components/StyleDropdown';
 import { formatDateId } from '../../lib/dateFormat';
+import { useImportProgress } from '../../lib/useImportProgress';
 
 interface ProdLineOption {
     id: number;
@@ -42,6 +44,34 @@ interface QcInlineContext {
     total_line_employees: number;
     completed_count: number;
     pending_employees: QcInlineEmployeeOption[];
+}
+
+interface DefectBreakdownItem {
+    code: string;
+    group: string;
+    label: string;
+    qty: number;
+    pct: string;
+}
+
+interface QcDefectImportReport {
+    filename: string;
+    stage: string;
+    sheets_scanned: number;
+    daily_sheets_imported: number;
+    inspections_saved: number;
+    production_synced: number;
+    production_waiting_target: number;
+    styles_saved: number;
+    skipped_locked_dates: number;
+    total_checked_qty: number;
+    total_defect_qty: number;
+    overall_defect_pct: string | null;
+    unmatched_lines: string[];
+    lines_imported: string[];
+    date_min: string | null;
+    date_max: string | null;
+    warnings: string[];
 }
 
 interface PageProps {
@@ -73,6 +103,14 @@ interface PageProps {
             fpy_pct: string | null;
             rework_rate_pct: string | null;
             total_score: string | null;
+            primary_stage?: string | null;
+            finishing_checked_qty?: number;
+            finishing_defect_qty?: number;
+            finishing_defect_pct?: string | null;
+            endline_checked_qty?: number;
+            endline_defect_qty?: number;
+            endline_defect_pct?: string | null;
+            endline_finishing_gap_qty?: number;
         };
     }>;
     lineLogs: Array<{
@@ -90,6 +128,7 @@ interface PageProps {
         rework_qty: number;
         defect_category_id: number | null;
         defect_category_name: string | null;
+        defect_breakdown_json?: DefectBreakdownItem[] | null;
         notes: string | null;
     }>;
     inspections: Array<{
@@ -160,7 +199,59 @@ export default function QcPage({
 }: PageProps) {
     const page = usePage<PageProps>();
     const errors = page.props.errors ?? {};
+    const flash = (page.flash ?? {}) as Record<string, unknown>;
+    const qcDefectImportReport =
+        flash.qcDefectImportReport && typeof flash.qcDefectImportReport === 'object'
+            ? (flash.qcDefectImportReport as QcDefectImportReport)
+            : null;
     const resolvedYear = year ?? (Number(month.slice(0, 4)) || new Date().getFullYear());
+
+    // QC Daily Defect (Finishing / Endline) Excel Importer state
+    const [importQcModal, setImportQcModal] = useState(false);
+    const [importQcFile, setImportQcFile] = useState<File | null>(null);
+    const [importQcStage, setImportQcStage] = useState<'auto' | 'finishing' | 'endline'>('auto');
+    const [importFilterMonthOnly, setImportFilterMonthOnly] = useState(false);
+    const [importingQc, setImportingQc] = useState(false);
+    const importProg = useImportProgress();
+
+    function submitQcDefectImport(e: FormEvent) {
+        e.preventDefault();
+        if (!importQcFile || importingQc) return;
+        setImportingQc(true);
+        const stageTitle =
+            importQcStage === 'finishing'
+                ? 'QC Finishing'
+                : importQcStage === 'endline'
+                  ? 'QC Endline'
+                  : 'QC Finishing / Endline';
+        const progressKey = importProg.start(
+            `Mengimpor Laporan ${stageTitle}`,
+            `Mengunggah ${importQcFile.name}...`,
+        );
+        const fd = new FormData();
+        fd.append('qc_file', importQcFile);
+        if (importQcStage !== 'auto') {
+            fd.append('stage_override', importQcStage);
+        }
+        if (importFilterMonthOnly && month) {
+            fd.append('filter_month', month);
+        }
+        fd.append('progress_key', progressKey);
+
+        router.post('/qc/import-daily-defect', fd, {
+            forceFormData: true,
+            preserveScroll: true,
+            onProgress: importProg.onUploadProgress,
+            onSuccess: () => {
+                setImportQcModal(false);
+                setImportQcFile(null);
+            },
+            onFinish: () => {
+                setImportingQc(false);
+                importProg.finish();
+            },
+        });
+    }
 
     const lineOptions: ProdLineOption[] =
         prodLines.length > 0
@@ -535,13 +626,23 @@ export default function QcPage({
                     {canManage && (
                         <div className="flex flex-wrap gap-2">
                             {!smvEnabled ? (
-                                <button
-                                    type="button"
-                                    onClick={() => openNewLineModal()}
-                                    className="rounded-lg bg-[#1E4D8C] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
-                                >
-                                    + Inspeksi QC Line
-                                </button>
+                                <>
+                                    <button
+                                        type="button"
+                                        onClick={() => openNewLineModal()}
+                                        className="rounded-lg bg-[#1E4D8C] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
+                                    >
+                                        + Inspeksi QC Line
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setImportQcModal(true)}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#C7DCF5] bg-[#EEF4FC] px-3 py-2 text-xs font-semibold text-[#1E4D8C] hover:bg-[#DCEAF9] cursor-pointer"
+                                    >
+                                        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                                        Import QC Finishing / Endline (.xlsx)
+                                    </button>
+                                </>
                             ) : (
                                 <button
                                     type="button"
@@ -562,6 +663,113 @@ export default function QcPage({
                                 <span className="font-mono">{k}</span>: {v}
                             </p>
                         ))}
+                    </div>
+                )}
+
+                {qcDefectImportReport && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3.5 text-xs text-emerald-950 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                        qcDefectImportReport.stage === 'finishing'
+                                            ? 'border-emerald-300 bg-emerald-100 text-emerald-900'
+                                            : 'border-indigo-300 bg-indigo-100 text-indigo-900'
+                                    }`}
+                                >
+                                    {qcDefectImportReport.stage === 'finishing'
+                                        ? 'QC Finishing (Output Bersih)'
+                                        : 'QC Endline'}
+                                </span>
+                                <p className="font-bold text-emerald-900">
+                                    Ringkasan Impor — {qcDefectImportReport.filename}
+                                </p>
+                            </div>
+                            {qcDefectImportReport.date_min && qcDefectImportReport.date_max && (
+                                <span className="rounded-md border border-emerald-200 bg-white px-2 py-0.5 font-mono text-[11px] text-emerald-800">
+                                    {formatDateId(qcDefectImportReport.date_min)} s/d{' '}
+                                    {formatDateId(qcDefectImportReport.date_max)}
+                                </span>
+                            )}
+                        </div>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
+                            <span>
+                                Sheet harian:{' '}
+                                <strong className="font-mono">
+                                    {qcDefectImportReport.daily_sheets_imported}
+                                </strong>
+                            </span>
+                            <span>
+                                Inspeksi tersimpan:{' '}
+                                <strong className="font-mono">
+                                    {qcDefectImportReport.inspections_saved}
+                                </strong>
+                            </span>
+                            <span>
+                                Total Checked:{' '}
+                                <strong className="font-mono">
+                                    {qcDefectImportReport.total_checked_qty.toLocaleString('id-ID')}{' '}
+                                    pcs
+                                </strong>
+                            </span>
+                            <span>
+                                Total Defect:{' '}
+                                <strong className="font-mono">
+                                    {qcDefectImportReport.total_defect_qty.toLocaleString('id-ID')}{' '}
+                                    pcs
+                                </strong>
+                                {qcDefectImportReport.overall_defect_pct
+                                    ? ` (${qcDefectImportReport.overall_defect_pct}%)`
+                                    : ''}
+                            </span>
+                            <span>
+                                Style tersimpan:{' '}
+                                <strong className="font-mono">
+                                    {qcDefectImportReport.styles_saved}
+                                </strong>
+                            </span>
+                            {qcDefectImportReport.production_synced > 0 && (
+                                <span className="text-emerald-800">
+                                    Output Produksi disinkronkan:{' '}
+                                    <strong className="font-mono">
+                                        {qcDefectImportReport.production_synced}
+                                    </strong>{' '}
+                                    baris
+                                </span>
+                            )}
+                            {qcDefectImportReport.production_waiting_target > 0 && (
+                                <span className="text-amber-800">
+                                    Menunggu Weekly Target:{' '}
+                                    <strong className="font-mono">
+                                        {qcDefectImportReport.production_waiting_target}
+                                    </strong>{' '}
+                                    baris
+                                </span>
+                            )}
+                        </div>
+                        {qcDefectImportReport.unmatched_lines.length > 0 && (
+                            <p className="text-[11px] text-amber-800">
+                                Line tidak ditemukan di master departemen:{' '}
+                                <span className="font-mono">
+                                    {qcDefectImportReport.unmatched_lines.join(', ')}
+                                </span>
+                            </p>
+                        )}
+                        {qcDefectImportReport.warnings.length > 0 && (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-900 space-y-0.5">
+                                <p className="font-semibold">
+                                    Catatan &amp; Koreksi Otomatis ({qcDefectImportReport.warnings.length}):
+                                </p>
+                                {qcDefectImportReport.warnings.slice(0, 6).map((w, i) => (
+                                    <p key={i}>• {w}</p>
+                                ))}
+                                {qcDefectImportReport.warnings.length > 6 && (
+                                    <p className="text-amber-700">
+                                        ...dan {qcDefectImportReport.warnings.length - 6} catatan lainnya.
+                                    </p>
+                                )}
+                            </div>
+                        )}
                     </div>
                 )}
 
@@ -695,17 +903,72 @@ export default function QcPage({
                                             )}
 
                                             {ls.summary.has_data ? (
-                                                <p className="text-[11px] text-slate-600">
-                                                    Diperiksa:{' '}
-                                                    <strong className="font-mono text-slate-800">
-                                                        {ls.summary.total_inspected_qty.toLocaleString(
-                                                            'id-ID',
-                                                        )}
-                                                    </strong>{' '}
-                                                    · Defect: {ls.summary.actual_defect_qty} (
-                                                    {ls.summary.defect_rate_pct ?? '0'}%) · FPY:{' '}
-                                                    {ls.summary.fpy_pct ?? '0'}%
-                                                </p>
+                                                <div className="space-y-1">
+                                                    <p className="text-[11px] text-slate-600">
+                                                        {ls.summary.primary_stage === 'finishing'
+                                                            ? 'Output Finishing: '
+                                                            : 'Diperiksa: '}
+                                                        <strong className="font-mono text-slate-800">
+                                                            {ls.summary.total_inspected_qty.toLocaleString(
+                                                                'id-ID',
+                                                            )}
+                                                        </strong>{' '}
+                                                        · Def:{' '}
+                                                        <strong className="font-mono">
+                                                            {ls.summary.actual_defect_qty.toLocaleString(
+                                                                'id-ID',
+                                                            )}
+                                                        </strong>{' '}
+                                                        ({ls.summary.defect_rate_pct ?? '0'}%) · FPY:{' '}
+                                                        {ls.summary.fpy_pct ?? '0'}%
+                                                    </p>
+                                                    {((ls.summary.finishing_checked_qty ?? 0) > 0 ||
+                                                        (ls.summary.endline_checked_qty ?? 0) >
+                                                            0) && (
+                                                        <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono">
+                                                            {(ls.summary.finishing_checked_qty ??
+                                                                0) > 0 && (
+                                                                <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-emerald-800">
+                                                                    Fin{' '}
+                                                                    {(
+                                                                        ls.summary
+                                                                            .finishing_checked_qty ??
+                                                                        0
+                                                                    ).toLocaleString('id-ID')}{' '}
+                                                                    ({ls.summary.finishing_defect_pct ?? '0'}%)
+                                                                </span>
+                                                            )}
+                                                            {(ls.summary.endline_checked_qty ?? 0) >
+                                                                0 && (
+                                                                <span className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-indigo-800">
+                                                                    End{' '}
+                                                                    {(
+                                                                        ls.summary
+                                                                            .endline_checked_qty ??
+                                                                        0
+                                                                    ).toLocaleString('id-ID')}{' '}
+                                                                    ({ls.summary.endline_defect_pct ?? '0'}%)
+                                                                </span>
+                                                            )}
+                                                            {(ls.summary.endline_finishing_gap_qty ??
+                                                                0) !== 0 && (
+                                                                <span className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-amber-800">
+                                                                    WIP{' '}
+                                                                    {(ls.summary
+                                                                        .endline_finishing_gap_qty ??
+                                                                        0) > 0
+                                                                        ? '+'
+                                                                        : ''}
+                                                                    {(
+                                                                        ls.summary
+                                                                            .endline_finishing_gap_qty ??
+                                                                        0
+                                                                    ).toLocaleString('id-ID')}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
                                             ) : (
                                                 <p className="text-[11px] text-slate-400">
                                                     Belum ada inspeksi QC pada {monthLabel}.
@@ -966,6 +1229,7 @@ export default function QcPage({
                                 }
                                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
                             >
+                                <option value="finishing">QC Finishing (Output Bersih — Per Line)</option>
                                 <option value="endline">Endline (Akhir Line — Per Line)</option>
                                 <option value="inline">Inline (Proses Line — Per Karyawan)</option>
                                 <option value="final_aql">Final / AQL</option>
@@ -1695,7 +1959,121 @@ export default function QcPage({
                 )}
             </Modal>
 
+            {/* MODAL: Import Daily Defect QC Finishing / Endline (.xlsx) */}
+            <Modal
+                open={importQcModal}
+                onClose={() => !importingQc && setImportQcModal(false)}
+                size="md"
+                title="Import Laporan Daily Defect QC (.xlsx)"
+                subtitle="Unggah berkas Daily Defect QC Finishing atau QC Endline untuk mengimpor seluruh sheet harian, style, dan rincian kode defect."
+            >
+                <form onSubmit={submitQcDefectImport} className="space-y-4 text-xs">
+                    <div className="rounded-xl border border-[#C7DCF5] bg-[#EEF4FC]/60 p-3.5 text-[11px] text-slate-700 space-y-1.5">
+                        <p className="font-semibold text-[#1E4D8C]">
+                            Aturan Sinkronisasi QC Finishing &amp; QC Endline
+                        </p>
+                        <p>
+                            • <strong>QC Finishing</strong> menjadi patokan{' '}
+                            <strong>Output Bersih Aktual Produksi</strong>: total checked qty dan
+                            kode style otomatis disinkronkan ke modul Produksi (dengan target dari
+                            Weekly Target).
+                        </p>
+                        <p>
+                            • <strong>QC Endline</strong> disimpan terpisah lengkap dengan seluruh
+                            rincian kode defect (<span className="font-mono">F01..H02</span>) tanpa
+                            menimpa output aktual Produksi, sehingga selisih Endline vs Finishing
+                            (WIP/Ironing) tetap terlihat jelas.
+                        </p>
+                        <p>
+                            • Sheet rekap (<span className="font-mono">WEEKLY*</span>,{' '}
+                            <span className="font-mono">MONTHLY</span>) dan template kosong dilewati
+                            otomatis; typo tanggal sel <span className="font-mono">B2</span> yang
+                            berbeda dengan nama sheet harian akan dikoreksi otomatis.
+                        </p>
+                    </div>
+
+                    <div>
+                        <label className="block font-medium mb-1">Tahap / Jenis Laporan QC</label>
+                        <select
+                            value={importQcStage}
+                            onChange={(e) =>
+                                setImportQcStage(
+                                    e.target.value as 'auto' | 'finishing' | 'endline',
+                                )
+                            }
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                        >
+                            <option value="auto">
+                                Otomatis dari judul / nama berkas (Direkomendasikan)
+                            </option>
+                            <option value="finishing">
+                                QC Finishing (Output Bersih + Sinkron Produksi)
+                            </option>
+                            <option value="endline">
+                                QC Endline (Inspeksi Akhir Line Saja)
+                            </option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label className="block font-medium mb-1">
+                            Berkas Excel Daily Defect QC (.xlsx / .xls) *
+                        </label>
+                        <input
+                            type="file"
+                            required
+                            accept=".xlsx,.xls"
+                            onChange={(e) => setImportQcFile(e.target.files?.[0] ?? null)}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs file:mr-3 file:rounded-md file:border-0 file:bg-[#EEF4FC] file:px-3 file:py-1 file:text-xs file:font-semibold file:text-[#1E4D8C]"
+                        />
+                    </div>
+
+                    <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 cursor-pointer">
+                        <input
+                            type="checkbox"
+                            checked={importFilterMonthOnly}
+                            onChange={(e) => setImportFilterMonthOnly(e.target.checked)}
+                            className="mt-0.5"
+                        />
+                        <span className="text-[11px] text-slate-700">
+                            Batasi impor hanya untuk bulan aktif (
+                            <strong className="font-mono">{month}</strong> · {monthLabel}). Kosongkan
+                            centang untuk mengimpor seluruh sheet harian pada file.
+                        </span>
+                    </label>
+
+                    <div className="epms-modal-footer">
+                        <button
+                            type="button"
+                            disabled={importingQc}
+                            onClick={() => setImportQcModal(false)}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                        >
+                            Batal
+                        </button>
+                        <button
+                            type="submit"
+                            disabled={!importQcFile || importingQc}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
+                        >
+                            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                            {importingQc ? 'Memproses...' : 'Impor Daily Defect QC'}
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+
             <ConfirmDeleteModal target={deleteTarget} onClose={() => setDeleteTarget(null)} />
+
+            <CircularProgressOverlay
+                open={importProg.state.open}
+                percent={importProg.state.percent}
+                title={importProg.state.title}
+                subtitle={importProg.state.subtitle}
+                processed={importProg.state.processed}
+                total={importProg.state.total}
+                currentItem={importProg.state.currentItem}
+            />
         </div>
     );
 }
