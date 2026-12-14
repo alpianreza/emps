@@ -1512,6 +1512,18 @@ async fn php_wave5_fractional_parity_verification(_app: Application) -> laravel:
     archive_verified_historical_result(501, p25, &hm25a, "Arsip 2025 A", Some(actor.id)).await?;
     archive_verified_historical_result(502, p25, &hm25b, "Arsip 2025 B", Some(actor.id)).await?;
 
+    // Seed completed certification training (100.00) for 501 & 502 so HRD-TRN = 100.00 under the new 0-baseline policy
+    for eid in [501_i64, 502_i64] {
+        let tcode = format!("TRN-PAR-{eid}");
+        db::query!(
+            "INSERT INTO training_records
+                (employee_id, training_code, training_name, category, training_tier, scheduled_date, completed_date, score, is_mandatory, completion_status)
+             VALUES ({eid}, {tcode}, 'Sertifikasi Parity', 'technical', 'certification', '2026-11-05', '2026-11-05', 100.00, true, 'completed')"
+        )
+        .insert()
+        .await?;
+    }
+
     let r1 = calculate_employee_for_period(501, p26, Some(actor.id), false, "PAR-1", None).await?;
     let r2 = calculate_employee_for_period(502, p26, Some(actor.id), false, "PAR-2", None).await?;
     let r3 = calculate_employee_for_period(503, p26, Some(actor.id), false, "PAR-3", None).await?;

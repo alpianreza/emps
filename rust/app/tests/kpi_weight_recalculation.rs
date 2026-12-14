@@ -229,13 +229,13 @@ async fn seed_deterministic_80_100_90(
         .await?;
     }
 
-    // 5x Coaching (-25 DSP, 0 REG) issued on 2026-01-10 -> DSP = 75.00, REG = 100.00 (idempotent per emp)
+    // 10x Coaching (-50 DSP -> DSP = 50.00 -> -10.00 weighted) + 0 training (-10.00 weighted) => HRD = 80.00
     let existing_disc: i64 = db::query!("SELECT COUNT(*) FROM disciplinary_records WHERE employee_id = {emp_id}")
         .scalar()
         .await?
         .unwrap_or(0);
     if existing_disc == 0 {
-        for i in 1..=5_u32 {
+        for i in 1..=10_u32 {
             let num = format!("COACH-{emp_id}-{i}");
             db::query!(
                 "INSERT INTO disciplinary_records

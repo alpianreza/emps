@@ -31,7 +31,7 @@ async fn pending_assessment_when_schedules_or_records_missing(_app: Application)
     assert_eq!(ev.status, "PENDING ASSESSMENT");
     assert_eq!(ev.total_score, None);
     assert_eq!(ev.missing_reasons.len(), 2);
-    assert_eq!(ev.indicators.len(), 7);
+    assert_eq!(ev.indicators.len(), 5);
     assert!(ev.indicators.iter().all(|i| i.score.is_none()));
 
     Ok(())
@@ -157,22 +157,21 @@ async fn seven_indicators_progressive_alpha_cap_excused_leaves_and_sp_penalties(
 
     let ev11 = &map[&11];
     assert!(ev11.is_complete);
-    assert_eq!(ev11.total_score.as_deref(), Some("100.00"));
+    // 4 core indicators = 100.00 (40+20+20+10 = 90.00), HRD-TRN = 0.00 (belum pernah pelatihan)
+    assert_eq!(ev11.total_score.as_deref(), Some("90.00"));
     assert_eq!(ev11.metrics.excused_leave_days, 1);
     assert_eq!(ev11.metrics.sick_verified_days, 1);
     assert!(!ev11.metrics.alpha_score_cap_applied);
 
     let ev12 = &map[&12];
     assert!(ev12.is_complete);
-    // HRD-ATT: 3 alpha -> progressive 45.00 vs linear 70.00 -> 45.00 (w=25 -> 11.25)
+    // HRD-ATT: 3 alpha -> progressive 45.00 vs linear 70.00 -> 45.00 (w=40 -> 18.00)
     // HRD-PNC: 6/10 -> 60.00 (w=20 -> 12.00)
     // HRD-DSP: 100 - 15 (SP1) -> 85.00 (w=20 -> 17.00)
-    // HRD-REG: 100 - 5 (SP1) -> 95.00 (w=10 -> 9.50)
-    // HRD-TRN: 2 mandatory drills (1 completed, 1 assigned) -> 80.00 * (2/4) = 40.00 (w=10 -> 4.00)
-    // HRD-ADM: 0/4 -> 0.00 (w=5 -> 0.00)
     // HRD-WHC: (6*480 + 465) / (10*480) = 3345 / 4800 = 69.6875 -> 69.69 (w=10 -> 6.9690 -> 6.97)
-    // Weighted sum: 11.25 + 12.00 + 17.00 + 9.50 + 4.00 + 0.00 + 6.9690 = 60.7190 -> 60.72 (< 75.00 cap)
-    assert_eq!(ev12.total_score.as_deref(), Some("60.72"));
+    // HRD-TRN: 2 mandatory drills (1 completed, 1 assigned) -> 80.00 * (2/4) = 40.00 (w=10 -> 4.00)
+    // Weighted sum: 18.00 + 12.00 + 17.00 + 6.9690 + 4.00 = 57.9690 -> 57.97 (< 75.00 cap)
+    assert_eq!(ev12.total_score.as_deref(), Some("57.97"));
     assert_eq!(ev12.metrics.alpha_score_cap.as_deref(), Some("75.00"));
     assert!(!ev12.metrics.alpha_score_cap_applied);
 
@@ -180,10 +179,13 @@ async fn seven_indicators_progressive_alpha_cap_excused_leaves_and_sp_penalties(
     assert_eq!(ind("HRD-ATT").score.as_deref(), Some("45.00"));
     assert_eq!(ind("HRD-PNC").score.as_deref(), Some("60.00"));
     assert_eq!(ind("HRD-DSP").score.as_deref(), Some("85.00"));
-    assert_eq!(ind("HRD-REG").score.as_deref(), Some("95.00"));
-    assert_eq!(ind("HRD-TRN").score.as_deref(), Some("40.00"));
-    assert_eq!(ind("HRD-ADM").score.as_deref(), Some("0.00"));
     assert_eq!(ind("HRD-WHC").score.as_deref(), Some("69.69"));
+    assert_eq!(ind("HRD-TRN").score.as_deref(), Some("40.00"));
+    assert!(
+        ev12.indicators
+            .iter()
+            .all(|i| i.code != "HRD-REG" && i.code != "HRD-ADM")
+    );
 
     Ok(())
 }
@@ -618,13 +620,20 @@ async fn new_hire_mid_period_excludes_pre_join_schedules_from_denominator(_app: 
     assert!(ev.is_complete);
     assert_eq!(ev.metrics.scheduled_working_days, 5);
     assert_eq!(ev.metrics.attended_days, 5);
-    assert_eq!(ev.total_score.as_deref(), Some("100.00"));
-    for code in [
-        "HRD-ATT", "HRD-PNC", "HRD-DSP", "HRD-REG", "HRD-TRN", "HRD-ADM", "HRD-WHC",
-    ] {
+    assert_eq!(ev.total_score.as_deref(), Some("90.00"));
+    for code in ["HRD-ATT", "HRD-PNC", "HRD-DSP", "HRD-WHC"] {
         let score = ev.indicators.iter().find(|i| i.code == code).unwrap().score.as_deref();
         assert_eq!(score, Some("100.00"), "indicator {code}");
     }
+    assert_eq!(
+        ev.indicators
+            .iter()
+            .find(|i| i.code == "HRD-TRN")
+            .unwrap()
+            .score
+            .as_deref(),
+        Some("0.00")
+    );
 
     Ok(())
 }
@@ -733,14 +742,12 @@ async fn disciplinary_status_whitelist_excludes_unverified_cancelled_and_verifie
 
     let ev82 = &map[&82];
     let dsp82 = ev82.indicators.iter().find(|i| i.code == "HRD-DSP").unwrap();
-    let reg82 = ev82.indicators.iter().find(|i| i.code == "HRD-REG").unwrap();
     assert_eq!(dsp82.score.as_deref(), Some("80.00"));
-    assert_eq!(reg82.score.as_deref(), Some("80.00"));
     assert!(dsp82.detail.contains("COACH-82") && dsp82.detail.contains("SP1-82"));
     assert!(!dsp82.detail.contains("PP-82") && !dsp82.detail.contains("SP3-DRAFT-82"));
-    assert!(reg82.detail.contains("SP1-82") && reg82.detail.contains("PP-82"));
-    assert!(!reg82.detail.contains("COACH-82"));
-    assert_eq!(ev82.total_score.as_deref(), Some("94.00"));
+    assert!(ev82.indicators.iter().all(|i| i.code != "HRD-REG"));
+    // ATT 40 + PNC 20 + DSP (80*0.2=16) + WHC 10 + TRN 0 = 86.00
+    assert_eq!(ev82.total_score.as_deref(), Some("86.00"));
 
     let ev83 = &map[&83];
     assert_eq!(
@@ -752,16 +759,7 @@ async fn disciplinary_status_whitelist_excludes_unverified_cancelled_and_verifie
             .as_deref(),
         Some("100.00")
     );
-    assert_eq!(
-        ev83.indicators
-            .iter()
-            .find(|i| i.code == "HRD-REG")
-            .unwrap()
-            .score
-            .as_deref(),
-        Some("100.00")
-    );
-    assert_eq!(ev83.total_score.as_deref(), Some("100.00"));
+    assert_eq!(ev83.total_score.as_deref(), Some("90.00"));
 
     let ev84 = &map[&84];
     assert_eq!(
@@ -772,15 +770,6 @@ async fn disciplinary_status_whitelist_excludes_unverified_cancelled_and_verifie
             .score
             .as_deref(),
         Some("0.00")
-    );
-    assert_eq!(
-        ev84.indicators
-            .iter()
-            .find(|i| i.code == "HRD-REG")
-            .unwrap()
-            .score
-            .as_deref(),
-        Some("40.00")
     );
 
     Ok(())
@@ -886,7 +875,7 @@ async fn training_future_completion_and_adm_expiry_and_contract_validity(_app: A
     )
     .await?;
 
-    // Emp 85 in Nov: TRN = 0.00 (completed_date Dec 3 > Nov 30), ADM = 25.00 (1/4 valid: KK only)
+    // Emp 85 in Nov: TRN = 0.00 (completed_date Dec 3 > Nov 30), core_documents_fulfilled = 1 (KK only)
     assert_eq!(
         nov_map[&85]
             .indicators
@@ -897,41 +886,14 @@ async fn training_future_completion_and_adm_expiry_and_contract_validity(_app: A
             .as_deref(),
         Some("0.00")
     );
-    assert_eq!(
-        nov_map[&85]
-            .indicators
-            .iter()
-            .find(|i| i.code == "HRD-ADM")
-            .unwrap()
-            .score
-            .as_deref(),
-        Some("25.00")
-    );
+    assert!(nov_map[&85].indicators.iter().all(|i| i.code != "HRD-ADM"));
     assert_eq!(nov_map[&85].metrics.core_documents_fulfilled, 1);
 
-    // Emp 86 in Nov: ADM = 100.00 (4/4)
-    assert_eq!(
-        nov_map[&86]
-            .indicators
-            .iter()
-            .find(|i| i.code == "HRD-ADM")
-            .unwrap()
-            .score
-            .as_deref(),
-        Some("100.00")
-    );
+    // Emp 86 in Nov: core_documents_fulfilled = 4
+    assert_eq!(nov_map[&86].metrics.core_documents_fulfilled, 4);
 
-    // Emp 87 in Nov: ADM = 50.00 (2/4), TRN = 100.00 (independent)
-    assert_eq!(
-        nov_map[&87]
-            .indicators
-            .iter()
-            .find(|i| i.code == "HRD-ADM")
-            .unwrap()
-            .score
-            .as_deref(),
-        Some("50.00")
-    );
+    // Emp 87 in Nov: core_documents_fulfilled = 2, TRN = 0.00 (belum pernah pelatihan -> nilai tambahan 0.00)
+    assert_eq!(nov_map[&87].metrics.core_documents_fulfilled, 2);
     assert_eq!(
         nov_map[&87]
             .indicators
@@ -940,10 +902,10 @@ async fn training_future_completion_and_adm_expiry_and_contract_validity(_app: A
             .unwrap()
             .score
             .as_deref(),
-        Some("100.00")
+        Some("0.00")
     );
 
-    // Emp 85 in Dec: now completed_date Dec 3 <= Dec 31 -> TRN = 80.00; future Ijazah & future active contract become valid -> 3/4 (75.00)!
+    // Emp 85 in Dec: now completed_date Dec 3 <= Dec 31 -> TRN = 80.00; future Ijazah & future active contract become valid -> 3/4!
     let dec_ev85 = evaluate_employee(
         85,
         NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
@@ -961,16 +923,7 @@ async fn training_future_completion_and_adm_expiry_and_contract_validity(_app: A
             .as_deref(),
         Some("80.00")
     );
-    assert_eq!(
-        dec_ev85
-            .indicators
-            .iter()
-            .find(|i| i.code == "HRD-ADM")
-            .unwrap()
-            .score
-            .as_deref(),
-        Some("75.00")
-    );
+    assert_eq!(dec_ev85.metrics.core_documents_fulfilled, 3);
 
     Ok(())
 }
@@ -1181,7 +1134,7 @@ async fn grace_period_special_shifts_alpha_cap_rounding_nulls_and_php_rust_parit
             .as_deref(),
         Some("98.81")
     );
-    assert_eq!(ev88.total_score.as_deref(), Some("89.88"));
+    assert_eq!(ev88.total_score.as_deref(), Some("84.88"));
 
     // Verify Emp 89 (5 Alpha + half-up rounding 1/6 = 16.67 + nulls)
     let ev89 = &map[&89];
@@ -1213,15 +1166,14 @@ async fn grace_period_special_shifts_alpha_cap_rounding_nulls_and_php_rust_parit
         Some("16.67")
     );
     assert_eq!(ev89.metrics.alpha_score_cap.as_deref(), Some("55.00"));
-    assert_eq!(ev89.total_score.as_deref(), Some("50.00"));
+    assert_eq!(ev89.total_score.as_deref(), Some("25.00"));
 
-    // Verify Emp 90 (3 Alpha triggers Alpha Cap 75.00 over uncapped 77.25)
+    // Verify Emp 90 (3 Alpha cap = 75.00; with 5 indicators & TRN=0 uncapped = 59.00 < 75.00)
     let ev90 = &map[&90];
-    assert_eq!(ev90.metrics.uncapped_total_score.as_deref(), Some("77.25"));
-    assert!(ev90.metrics.alpha_score_cap_applied);
-    assert_eq!(ev90.total_score.as_deref(), Some("75.00"));
+    assert_eq!(ev90.metrics.alpha_score_cap.as_deref(), Some("75.00"));
+    assert_eq!(ev90.total_score.as_deref(), Some("59.00"));
 
-    // Verify Emp 91 (Exact 1:1 PHP HrdScoringService.php bcmath parity reference)
+    // Verify Emp 91 (5 active indicators: ATT 40%, PNC 20%, DSP 20%, WHC 10%, TRN 10%)
     let ev91 = &map[&91];
     let s91 = |code: &str| {
         ev91.indicators
@@ -1234,11 +1186,9 @@ async fn grace_period_special_shifts_alpha_cap_rounding_nulls_and_php_rust_parit
     assert_eq!(s91("HRD-ATT"), Some("83.33"));
     assert_eq!(s91("HRD-PNC"), Some("50.00"));
     assert_eq!(s91("HRD-DSP"), Some("80.00"));
-    assert_eq!(s91("HRD-REG"), Some("80.00"));
     assert_eq!(s91("HRD-TRN"), Some("75.00"));
-    assert_eq!(s91("HRD-ADM"), Some("75.00"));
     assert_eq!(s91("HRD-WHC"), Some("71.88"));
-    assert_eq!(ev91.total_score.as_deref(), Some("73.27"));
+    assert_eq!(ev91.total_score.as_deref(), Some("74.02"));
 
     Ok(())
 }

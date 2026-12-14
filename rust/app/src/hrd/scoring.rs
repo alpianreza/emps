@@ -6,14 +6,12 @@ use serde::Serialize;
 
 use crate::hrd::{AttendanceStatus, DisciplinaryLetterType, TrainingTier};
 
-const CANONICAL_INDICATORS: [(&str, &str, i128); 7] = [
-    ("HRD-ATT", "Attendance", 2500),
+const CANONICAL_INDICATORS: [(&str, &str, i128); 5] = [
+    ("HRD-ATT", "Attendance", 4000),
     ("HRD-PNC", "Punctuality", 2000),
     ("HRD-DSP", "Disciplinary Record", 2000),
-    ("HRD-REG", "Company Regulation Compliance", 1000),
-    ("HRD-TRN", "Training Completion", 1000),
-    ("HRD-ADM", "Administrative Compliance", 500),
     ("HRD-WHC", "Working Hour Compliance", 1000),
+    ("HRD-TRN", "Training Completion", 1000),
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -245,14 +243,14 @@ struct TrainingScoreSummary {
 fn compute_three_tier_training_score(entries: &[TrainingEntry], cfg: TrainingRuleConfig) -> TrainingScoreSummary {
     if entries.is_empty() {
         return TrainingScoreSummary {
-            score_e2: 10_000,
+            score_e2: 0,
             cert_total: 0,
             cert_completed: 0,
             mandatory_total: 0,
             mandatory_completed: 0,
             routine_total: 0,
             routine_completed: 0,
-            detail: "Tidak ada pelatihan terjadwal pada periode ini".to_string(),
+            detail: "Belum pernah mengikuti pelatihan (nilai tambahan 0.00)".to_string(),
         };
     }
 
@@ -758,7 +756,7 @@ pub async fn evaluate_employees_batch(
             let empty_indicators = weights
                 .iter()
                 .map(|(code, name, w_e2)| IndicatorScore {
-                    code: (*code).to_string(),
+                    code: code.clone(),
                     name: name.clone(),
                     weight_pct: format_e2(*w_e2),
                     score: None,
@@ -1075,7 +1073,7 @@ pub async fn evaluate_employees_batch(
             weight_total_e2 += *w_e2;
 
             indicator_results.push(IndicatorScore {
-                code: (*code).to_string(),
+                code: code.clone(),
                 name: name.clone(),
                 weight_pct: format_e2(*w_e2),
                 score: Some(format_e2(raw_e2)),
@@ -1204,24 +1202,40 @@ pub fn normalize_job_family_alias(job_family: &str) -> Option<&'static str> {
 fn resolve_weights(
     profile_id: Option<i64>,
     overrides_by_profile: &HashMap<i64, Vec<IndicatorOverride>>,
-) -> Vec<(&'static str, String, i128)> {
-    let mut weights: Vec<(&'static str, String, i128)> = CANONICAL_INDICATORS
-        .iter()
-        .map(|&(code, name, w)| (code, name.to_string(), w))
-        .collect();
-
+) -> Vec<(String, String, i128)> {
     if let Some(pid) = profile_id
         && let Some(overrides) = overrides_by_profile.get(&pid)
+        && !overrides.is_empty()
     {
-        for ov in overrides {
-            if let Some(slot) = weights.iter_mut().find(|(code, _, _)| *code == ov.code) {
-                slot.1 = ov.name.clone();
-                slot.2 = ov.weight_e2;
+        // Respect the exact set of active HRD indicators configured on this profile
+        // (never re-injecting deactivated indicators such as HRD-REG / HRD-ADM).
+        let canonical_order = |code: &str| -> usize {
+            match code {
+                "HRD-ATT" => 0,
+                "HRD-PNC" => 1,
+                "HRD-DSP" => 2,
+                "HRD-WHC" => 3,
+                "HRD-TRN" => 4,
+                "HRD-REG" => 5,
+                "HRD-ADM" => 6,
+                _ => 99,
             }
+        };
+        let mut active: Vec<(String, String, i128)> = overrides
+            .iter()
+            .filter(|ov| ov.weight_e2 > 0)
+            .map(|ov| (ov.code.clone(), ov.name.clone(), ov.weight_e2))
+            .collect();
+        active.sort_by_key(|(code, _, _)| canonical_order(code));
+        if !active.is_empty() {
+            return active;
         }
     }
 
-    weights
+    CANONICAL_INDICATORS
+        .iter()
+        .map(|&(code, name, w)| (code.to_string(), name.to_string(), w))
+        .collect()
 }
 
 /// Exact equivalent of PHP `bcmath` `percentage`:

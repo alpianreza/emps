@@ -810,7 +810,7 @@ export default function HrdIndex({
                                 Penilaian HRD (Data-Driven)
                             </h1>
                             <p className="text-xs text-slate-500 mt-0.5">
-                                Periode <span className="font-semibold text-slate-700">{filters.periodLabel}</span> · 7 Indikator
+                                Periode <span className="font-semibold text-slate-700">{filters.periodLabel}</span> · 5 Indikator HRD (Training Tambahan)
                                 Otomatis dari Absensi, Cuti/Sakit Sah, Disiplin SP, Pelatihan 3-Tingkat &amp; Administrasi
                             </p>
                         </div>
@@ -1743,7 +1743,7 @@ export default function HrdIndex({
                         <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-2.5">
                             {(
                                 [
-                                    { id: 'indicators', label: 'Skor 7 Indikator', count: null },
+                                    { id: 'indicators', label: 'Skor Indikator HRD', count: null },
                                     {
                                         id: 'attendance',
                                         label: 'Log Absensi',
@@ -1795,7 +1795,7 @@ export default function HrdIndex({
                             })}
                         </div>
 
-                        {/* Modal Tab 1: 7 Indikator */}
+                        {/* Modal Tab 1: Indikator HRD */}
                         {detailTab === 'indicators' && (
                             <div className="space-y-4">
                                 {detail.evaluation.missing_reasons.length > 0 && (
