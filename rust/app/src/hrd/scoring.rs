@@ -7,11 +7,11 @@ use serde::Serialize;
 use crate::hrd::{AttendanceStatus, DisciplinaryLetterType, TrainingTier};
 
 const CANONICAL_INDICATORS: [(&str, &str, i128); 5] = [
-    ("HRD-ATT", "Attendance", 4000),
-    ("HRD-PNC", "Punctuality", 2000),
-    ("HRD-DSP", "Disciplinary Record", 2000),
-    ("HRD-WHC", "Working Hour Compliance", 1000),
-    ("HRD-TRN", "Training Completion", 1000),
+    ("HRD-ATT", "Kehadiran", 4000),
+    ("HRD-PNC", "Ketepatan Waktu", 2000),
+    ("HRD-DSP", "Catatan Disiplin (SP)", 2000),
+    ("HRD-WHC", "Kepatuhan Jam Kerja", 1000),
+    ("HRD-TRN", "Pelatihan (Tambahan)", 1000),
 ];
 
 #[derive(Clone, Debug, Serialize)]

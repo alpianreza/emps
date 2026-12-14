@@ -6,6 +6,7 @@ import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import ConfirmDeleteModal, { type DeleteTarget } from '../../components/ConfirmDeleteModal';
 import DateInputDdMmYyyy from '../../components/DateInputDdMmYyyy';
 import EmployeePicker from '../../components/EmployeePicker';
+import InfoTooltip from '../../components/InfoTooltip';
 import Modal from '../../components/Modal';
 import OpScoreBoard, {
     type OpScoreBoardData,
@@ -545,14 +546,11 @@ export default function IePage({
 
             <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
+                    <div className="flex items-center gap-2">
                         <h1 className="text-xl font-semibold tracking-[-0.015em] text-slate-900">
-                            Industrial Engineering &amp; Skill Matrix (Grade A–D)
+                            IE &amp; Matriks Keterampilan (Grade A–D)
                         </h1>
-                        <p className="mt-0.5 text-xs text-slate-600">
-                            Standar penilaian: Grade A = Sangat Baik (100%), B = Baik (75%), C =
-                            Cukup (50%), D = Kurang/Helper (25%). Foto/bukti bersifat opsional.
-                        </p>
+                        <InfoTooltip text="Standar nilai: Grade A = Sangat Baik (100%), B = Baik (75%), C = Cukup (50%), D = Kurang/Helper (25%). Foto/bukti bersifat opsional." />
                     </div>
                     {canManage && (
                         <div className="flex flex-wrap gap-2">

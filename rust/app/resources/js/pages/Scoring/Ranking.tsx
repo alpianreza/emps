@@ -2,6 +2,7 @@ import { Head, router } from '@inertiajs/react';
 import { Search, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
+import InfoTooltip from '../../components/InfoTooltip';
 import { useLiveSearch } from '../../lib/useLiveSearch';
 
 interface RankedItem {
@@ -101,11 +102,9 @@ export default function Ranking(props: PageProps) {
                 <AppHeader active="ranking" />
                 <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
                     <div className="bg-white rounded-xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-4">
-                        <div>
-                            <h1 className="text-lg font-semibold text-slate-900">Peringkat Karyawan per Kelompok Sejawat</h1>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                                Kompetisi adil antar peer group. Karyawan berstatus PENDING ASSESSMENT tidak pernah diberi nilai 0 dan dipisah pada daftar non-peringkat.
-                            </p>
+                        <div className="flex items-center gap-2">
+                            <h1 className="text-lg font-semibold text-slate-900">Peringkat Karyawan</h1>
+                            <InfoTooltip text="Peringkat adil antar rekan se-departemen/bagian/jabatan. Karyawan yang datanya belum lengkap dipisahkan tanpa diberi nilai 0." />
                         </div>
                         <div className="flex flex-wrap gap-2">
                             <select

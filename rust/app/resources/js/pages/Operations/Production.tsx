@@ -6,6 +6,7 @@ import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import ConfirmDeleteModal, { type DeleteTarget } from '../../components/ConfirmDeleteModal';
 import DateInputDdMmYyyy from '../../components/DateInputDdMmYyyy';
 import EmployeePicker from '../../components/EmployeePicker';
+import InfoTooltip from '../../components/InfoTooltip';
 import LineSelectWithSearch from '../../components/LineSelectWithSearch';
 import Modal from '../../components/Modal';
 import OpScoreBoard, {
@@ -541,19 +542,20 @@ export default function ProductionPage({
 
             <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
+                    <div className="flex items-center gap-2">
                         <h1 className="text-xl font-semibold tracking-[-0.015em] text-slate-900">
                             Produksi &amp; Operasional Line
                         </h1>
-                        <p className="mt-0.5 text-xs text-slate-600">
-                            Mode aktif:{' '}
-                            <span className="font-semibold text-slate-800">
-                                {smvEnabled
-                                    ? 'SMV Individu (Earned SMV / Jam Kerja)'
-                                    : 'Line Produksi & SPV Non-SMV'}
-                            </span>
-                            . Manpower hadir tersinkron otomatis dari absensi HRD harian; downtime dicatat terpisah (0% penalti).
-                        </p>
+                        <span className="rounded-md border border-[#C7DCF5] bg-[#EEF4FC] px-2 py-0.5 text-[11px] font-semibold text-[#1E4D8C]">
+                            {smvEnabled ? 'Mode SMV Individu' : 'Mode Per Line'}
+                        </span>
+                        <InfoTooltip
+                            text={
+                                smvEnabled
+                                    ? 'Mode SMV Individu: dihitung dari Earned SMV dibanding jam kerja efektif. Downtime dicatat terpisah tanpa penalti ganda.'
+                                    : 'Mode Per Line: tenaga kerja hadir tersinkron otomatis dari absensi HRD harian. Output aktual dapat disinkronkan dari QC Finishing & Target Mingguan.'
+                            }
+                        />
                     </div>
                     {canManage && (
                         <div className="flex flex-wrap gap-2">
@@ -1774,35 +1776,14 @@ export default function ProductionPage({
                 open={importTargetModal}
                 onClose={() => !importingTarget && setImportTargetModal(false)}
                 size="md"
-                title="Import Weekly Target Sewing (.xlsx)"
-                subtitle="Unggah file jadwal target per line untuk menghitung target harian dan menyinkronkan dengan output QC Finishing."
+                title="Impor Target Mingguan (.xlsx)"
+                subtitle="Target per 20 menit dikali 24 slot (8 jam) = target harian. Output aktual otomatis diambil dari laporan QC Finishing tanpa tergantung urutan impor."
             >
                 <form onSubmit={submitWeeklyTargetImport} className="space-y-4 text-xs">
-                    <div className="rounded-xl border border-[#C7DCF5] bg-[#EEF4FC]/60 p-3.5 text-[11px] text-slate-700 space-y-1.5">
-                        <p className="font-semibold text-[#1E4D8C]">
-                            Rumus Target Harian &amp; Sinkronisasi Otomatis
-                        </p>
-                        <p>
-                            • Setiap target per 20 menit dikalikan jumlah slot jam kerja (default{' '}
-                            <strong className="font-mono">24 slot = 8 jam / 20 menit</strong>),
-                            misalnya <strong className="font-mono">50 × 24 = 1.200 pcs/hari</strong>.
-                        </p>
-                        <p>
-                            • Output aktual line diambil otomatis dari laporan{' '}
-                            <strong>QC Finishing</strong> — Anda bebas mengimpor Weekly Target
-                            maupun QC Finishing terlebih dahulu (urutan tidak masalah).
-                        </p>
-                        <p>
-                            • Catatan changeover pada baris <em>hasil</em> (mis.{' '}
-                            <span className="font-mono">s#981</span>,{' '}
-                            <span className="font-mono">mini</span>) dan typo drag-down tahun Excel
-                            ditangani otomatis.
-                        </p>
-                    </div>
-
                     <div>
-                        <label className="block font-medium mb-1">
-                            Berkas Excel Weekly Target (.xlsx / .xls) *
+                        <label className="flex items-center gap-1.5 font-medium mb-1">
+                            <span>Berkas Excel Target Mingguan (.xlsx / .xls) *</span>
+                            <InfoTooltip text="Rumus: target per 20 menit × 24 slot = target harian (contoh: 50 × 24 = 1.200 pcs). Catatan ganti style (s#981, mini) dan typo tahun Excel ditangani otomatis." />
                         </label>
                         <input
                             type="file"

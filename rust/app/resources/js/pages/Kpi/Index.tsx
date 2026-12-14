@@ -23,6 +23,7 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
 import CircularProgressOverlay from '../../components/CircularProgressOverlay';
+import InfoTooltip from '../../components/InfoTooltip';
 import Modal from '../../components/Modal';
 import {
     buildFormulaPreviewLines,
@@ -1251,13 +1252,10 @@ export default function KpiIndex({
                                 Konfigurasi KPI &amp; Aturan Penilaian
                             </h1>
                             <span className="inline-flex items-center rounded-md border border-[#D8E5F8] bg-[#EEF4FC] px-2 py-0.5 text-[11px] font-semibold text-[#1E4D8C] whitespace-nowrap">
-                                {smvEnabled ? 'Mode SMV' : 'Mode Line Non-SMV'}
+                                {smvEnabled ? 'Mode SMV' : 'Mode Per Line'}
                             </span>
+                            <InfoTooltip text="Atur pembagian bobot nilai akhir (total 100%) dan indikator penilaian otomatis untuk setiap departemen." />
                         </div>
-                        <p className="mt-1 text-xs sm:text-sm text-slate-500">
-                            Atur pembagian bobot nilai akhir (total 100%) dan aspek penilaian
-                            otomatis untuk setiap departemen PT YoungHyun Star.
-                        </p>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0 self-start lg:self-center">

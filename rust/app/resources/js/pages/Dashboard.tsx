@@ -1,5 +1,7 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import AppHeader, { type SharedUser } from '../components/AppHeader';
+import InfoTooltip from '../components/InfoTooltip';
+import { statusLabelId } from '../components/OpScoreBoard';
 
 interface PageProps {
     auth: { user: SharedUser | null };
@@ -41,22 +43,22 @@ export default function Dashboard(props: PageProps) {
     const maxDistCount = Math.max(1, ...props.scoreDistribution.map((d) => d.count));
 
     const modules = [
-        { href: '/scoring', title: 'Mesin Skor & Snapshot SHA-256', desc: 'Kalkulasi komposit 6 sumber eksak, inspeksi versi snapshot immutable & kunci periode.', badge: 'Wave 5', show: can('scoring.view') },
-        { href: '/historical-performance', title: 'Histori Multi-Tahun (50/30/20)', desc: 'Akumulasi lintas tahun otomatis, normalisasi <3 tahun & riwayat jabatan.', badge: 'Wave 5', show: can('scoring.view') },
-        { href: '/permanent-recommendations', title: 'Rekomendasi Karyawan Tetap (PKWTT)', desc: 'Gate 6 kriteria kelayakan objektif, keputusan manajemen & konversi kontrak PKWTT.', badge: 'Wave 5', show: can('kartap.view') },
-        { href: '/ranking', title: 'Peringkat Kelompok Sejawat', desc: 'Kompetisi adil per departemen/bagian/jabatan; status PENDING dipisah tanpa 0.', badge: 'Wave 5', show: can('ranking.view') },
-        { href: '/reports', title: 'Pusat Laporan Resmi (PDF & Excel)', desc: '9 paket ekspor resmi RPT-01..RPT-09 dengan metadata & hash SHA-256.', badge: 'Wave 5', show: can('reports.view') },
-        { href: '/hrd', title: 'Penilaian HRD (Data-Driven)', desc: 'Skor 5 indikator (Kehadiran, Ketepatan Waktu, Disiplin, Jam Kerja, Pelatihan tambahan), impor fingerprint CSV & Dry-Run rekap absen Excel.', badge: 'Wave 1', show: can('hrd.view') },
-        { href: '/production', title: 'Penilaian Produksi & Line', desc: 'Pencapaian target & produktivitas manpower Line (Non-SMV) maupun Earned SMV.', badge: 'Wave 4', show: can('production.view') },
-        { href: '/qc', title: 'Quality Control (QC)', desc: 'Defect aktual, First Pass Yield (FPY), & rework oleh Inspektor QC.', badge: 'Wave 4', show: can('qc.view') },
-        { href: '/ie', title: 'IE & Skill Matrix (A–D)', desc: 'Asesmen kompetensi terverifikasi berkala & standar SMV.', badge: 'Wave 4', show: can('ie.view') },
-        { href: '/hse', title: 'K3 / Safety Inspection (HSE)', desc: 'Checklist 6-item, APD, SOP keselamatan, & verifikasi pelanggaran K3.', badge: 'Wave 4', show: can('hse.view') },
-        { href: '/five-s', title: 'Audit 5R (Ringkas–Rajin)', desc: 'Checklist 5 pilar × 4 item objektif serta tindak lanjut temuan.', badge: 'Wave 4', show: can('five-s.view') },
-        { href: '/organization', title: 'Struktur Organisasi', desc: 'Master Departemen, Bagian, Jabatan KPI & Lokasi Kerja.', badge: 'Wave 2', show: can('organization.view') },
-        { href: '/employees', title: 'Master Karyawan & Masterlist', desc: 'Direktori karyawan, pencatatan mutasi & impor Masterlist Excel HRD.', badge: 'Wave 2', show: can('employees.view-any') },
-        { href: '/kpi', title: 'Konfigurasi KPI & Bobot', desc: 'Profil jabatan, bobot modul 100.00%, versi rumus & sakelar SMV.', badge: 'Wave 3', show: can('kpi.view') },
-        { href: '/corrections', title: 'Pengajuan Koreksi Data', desc: 'Koreksi bukti SHA-256 & approval 2-tahap HRD Manager → Manajemen.', badge: 'Wave 3', show: can('corrections.submit') || can('corrections.view-any') || can('corrections.approve') },
-        { href: '/audit-logs', title: 'Audit Log & Pengaturan', desc: 'Jejak audit immutable, manajemen RBAC & periode penilaian.', badge: 'Wave 3', show: can('audit-logs.view') || can('settings.manage') },
+        { href: '/scoring', title: 'Mesin Skor & Penguncian Periode', desc: 'Hitung skor akhir gabungan seluruh modul dan kunci periode penilaian.', show: can('scoring.view') },
+        { href: '/historical-performance', title: 'Histori Kinerja Tahunan', desc: 'Rekap nilai lintas tahun (bobot 50/30/20) dan riwayat jabatan karyawan.', show: can('scoring.view') },
+        { href: '/permanent-recommendations', title: 'Rekomendasi Karyawan Tetap (PKWTT)', desc: 'Seleksi 6 syarat kelayakan karyawan tetap dan keputusan pengangkatan.', show: can('kartap.view') },
+        { href: '/ranking', title: 'Peringkat Karyawan', desc: 'Peringkat adil per departemen, bagian, atau jabatan.', show: can('ranking.view') },
+        { href: '/reports', title: 'Pusat Laporan (PDF & Excel)', desc: 'Unduh 9 jenis laporan resmi dalam format PDF dan Excel.', show: can('reports.view') },
+        { href: '/hrd', title: 'Penilaian HRD', desc: 'Kehadiran, ketepatan waktu, catatan SP, jam kerja, dan pelatihan tambahan.', show: can('hrd.view') },
+        { href: '/production', title: 'Penilaian Produksi', desc: 'Target harian, output per line, dan impor jadwal target mingguan.', show: can('production.view') },
+        { href: '/qc', title: 'Quality Control (QC)', desc: 'Inspeksi QC Finishing, QC Endline, QC Inline, dan rincian cacat produk.', show: can('qc.view') },
+        { href: '/ie', title: 'IE & Matriks Keterampilan (A–D)', desc: 'Penilaian keterampilan mesin/operasi karyawan dengan grade A–D.', show: can('ie.view') },
+        { href: '/hse', title: 'Keselamatan Kerja (K3 / HSE)', desc: 'Inspeksi keselamatan 6 item, APD, dan catatan pelanggaran K3.', show: can('hse.view') },
+        { href: '/five-s', title: 'Audit 5R (Ringkas–Rajin)', desc: 'Audit kebersihan dan kerapian area kerja 5 pilar.', show: can('five-s.view') },
+        { href: '/organization', title: 'Struktur Organisasi', desc: 'Kelola departemen, bagian, jabatan, dan lokasi kerja.', show: can('organization.view') },
+        { href: '/employees', title: 'Master Karyawan', desc: 'Data karyawan, riwayat mutasi, kontrak, dan impor Masterlist Excel.', show: can('employees.view-any') },
+        { href: '/kpi', title: 'Konfigurasi KPI & Bobot', desc: 'Atur profil jabatan, bobot indikator, dan rumus penilaian.', show: can('kpi.view') },
+        { href: '/corrections', title: 'Pengajuan Koreksi Data', desc: 'Pengajuan perubahan data dengan persetujuan berjenjang.', show: can('corrections.submit') || can('corrections.view-any') || can('corrections.approve') },
+        { href: '/audit-logs', title: 'Log Audit & Pengaturan', desc: 'Riwayat aktivitas sistem, hak akses pengguna, dan periode penilaian.', show: can('audit-logs.view') || can('settings.manage') },
     ].filter((m) => m.show);
 
     return (
@@ -72,7 +74,7 @@ export default function Dashboard(props: PageProps) {
                                     Dashboard Eksekutif — {user?.name ?? 'Pengguna'}
                                 </h1>
                                 <span className="inline-flex items-center rounded-md border border-[#D8E5F8] bg-[#EEF4FC] px-2 py-0.5 text-[11px] font-semibold text-[#1E4D8C] whitespace-nowrap">
-                                    {props.smvEnabled ? 'Individual SMV' : 'Line Non-SMV'}
+                                    {props.smvEnabled ? 'Mode SMV Individu' : 'Mode Per Line'}
                                 </span>
                             </div>
                             <p className="mt-1 text-xs text-slate-500">
@@ -93,7 +95,7 @@ export default function Dashboard(props: PageProps) {
                                 className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
                             >
                                 {props.periods.map((p) => (
-                                    <option key={p.id} value={p.id}>{p.code} — {p.name} ({p.status.toUpperCase()})</option>
+                                    <option key={p.id} value={p.id}>{p.code} — {p.name} ({statusLabelId(p.status)})</option>
                                 ))}
                             </select>
                         )}
@@ -114,7 +116,7 @@ export default function Dashboard(props: PageProps) {
                         <div className="bg-white rounded-xl border border-slate-200 p-4">
                             <p className="text-[11px] font-medium text-slate-500 uppercase">Kelengkapan Penilaian</p>
                             <p className="mt-1 text-2xl font-bold text-emerald-700 tabular-nums">{props.scoringCompleteCount} <span className="text-sm font-normal text-slate-500">/ {props.scoringCompleteCount + props.scoringPendingCount}</span></p>
-                            <p className="mt-1 text-[11px] text-amber-700">{props.scoringPendingCount} berstatus Pending Assessment</p>
+                            <p className="mt-1 text-[11px] text-amber-700">{props.scoringPendingCount} menunggu kelengkapan data</p>
                         </div>
                         <div className="bg-white rounded-xl border border-slate-200 p-4">
                             <p className="text-[11px] font-medium text-slate-500 uppercase">Layak Tetap (PKWTT)</p>
@@ -169,12 +171,12 @@ export default function Dashboard(props: PageProps) {
                         <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
                             <h2 className="text-sm font-semibold text-slate-900">Rata-Rata Skor per Departemen &amp; Tren Multi-Tahun</h2>
                             {props.departmentScores.length === 0 ? (
-                                <p className="text-xs text-slate-500">Belum ada skor COMPLETE departemen pada periode aktif.</p>
+                                <p className="text-xs text-slate-500">Belum ada skor lengkap departemen pada periode aktif.</p>
                             ) : (
                                 <div className="space-y-2">
                                     {props.departmentScores.slice(0, 6).map((d) => (
                                         <div key={d.department_name} className="flex items-center justify-between text-xs border-b border-slate-100 pb-1.5">
-                                            <span className="text-slate-700">{d.department_name} ({d.complete_count} COMPLETE)</span>
+                                            <span className="text-slate-700">{d.department_name} ({d.complete_count} lengkap)</span>
                                             <span className="font-mono font-semibold text-slate-900">{d.average_score}</span>
                                         </div>
                                     ))}
@@ -243,19 +245,19 @@ export default function Dashboard(props: PageProps) {
                     {/* Full Module Navigation Grid */}
                     {modules.length > 0 && (
                         <div className="bg-white rounded-xl border border-slate-200 p-5">
-                            <h2 className="text-sm font-semibold text-slate-900 mb-4">Direktori Modul EPMS (Wave 1–5)</h2>
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                            <h2 className="text-sm font-semibold text-slate-900 mb-3">Menu Modul EPMS</h2>
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
                                 {modules.map((m) => (
-                                    <Link key={m.href} href={m.href} className="rounded-xl border border-slate-200 p-4 hover:border-indigo-400 hover:bg-indigo-50/30 transition-colors flex flex-col justify-between gap-2">
-                                        <div>
-                                            <div className="flex items-center justify-between gap-2">
-                                                <p className="text-xs font-semibold text-slate-900">{m.title}</p>
-                                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 shrink-0">{m.badge}</span>
-                                            </div>
-                                            <p className="mt-1 text-[11px] text-slate-500">{m.desc}</p>
-                                        </div>
-                                        <span className="text-[11px] font-semibold text-indigo-600">Buka Modul →</span>
-                                    </Link>
+                                    <div
+                                        key={m.href}
+                                        className="rounded-xl border border-slate-200 p-3.5 hover:border-[#1E4D8C] hover:bg-[#EEF4FC]/30 transition-colors flex items-center justify-between gap-2"
+                                    >
+                                        <Link href={m.href} className="min-w-0 flex-1">
+                                            <p className="text-xs font-semibold text-slate-900 truncate">{m.title}</p>
+                                            <span className="mt-0.5 inline-block text-[11px] font-medium text-[#1E4D8C]">Buka →</span>
+                                        </Link>
+                                        <InfoTooltip text={m.desc} label={`Info ${m.title}`} />
+                                    </div>
                                 ))}
                             </div>
                         </div>

@@ -2,6 +2,7 @@ import { Head, router } from '@inertiajs/react';
 import { Search, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
+import InfoTooltip from '../../components/InfoTooltip';
 import EmployeePicker from '../../components/EmployeePicker';
 
 interface PageProps {
@@ -135,11 +136,9 @@ export default function Center(props: PageProps) {
                 <AppHeader active="reports" />
                 <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
                     <div className="bg-white rounded-xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-4">
-                        <div>
-                            <h1 className="text-lg font-semibold text-slate-900">Pusat Laporan Resmi (PDF &amp; Excel)</h1>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                                Setiap dokumen menyertakan metadata transparansi rumus, periode kalkulasi, sumber data &amp; referensi SHA-256 snapshot.
-                            </p>
+                        <div className="flex items-center gap-2">
+                            <h1 className="text-lg font-semibold text-slate-900">Pusat Laporan (PDF &amp; Excel)</h1>
+                            <InfoTooltip text="Unduh laporan resmi lengkap dengan keterangan rumus, periode penilaian, dan sumber data." />
                         </div>
                         <div className="flex flex-wrap gap-2">
                             <select

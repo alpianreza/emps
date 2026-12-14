@@ -2,6 +2,7 @@ import { Head, Link, router, usePage } from '@inertiajs/react';
 import { AlertTriangle, CalendarRange, Pencil, Search, Trash2, X } from 'lucide-react';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
+import InfoTooltip from '../../components/InfoTooltip';
 import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import Modal from '../../components/Modal';
 import { formatDateId } from '../../lib/dateFormat';
@@ -490,13 +491,11 @@ export default function Engine(props: PageProps) {
                 <AppHeader active="scoring" />
                 <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
                     <div className="bg-white rounded-xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-4">
-                        <div>
+                        <div className="flex items-center gap-2">
                             <h1 className="text-lg font-semibold text-slate-900">
-                                Mesin Skor Otomatis &amp; Snapshot SHA-256
+                                Mesin Skor &amp; Penguncian Periode
                             </h1>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                                Agregasi otomatis 6 sumber penilaian eksak, gate kelengkapan data ketat, &amp; versi snapshot immutable.
-                            </p>
+                            <InfoTooltip text="Menghitung nilai akhir gabungan seluruh modul penilaian secara otomatis, lengkap dengan verifikasi kelengkapan data dan kunci periode." />
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">

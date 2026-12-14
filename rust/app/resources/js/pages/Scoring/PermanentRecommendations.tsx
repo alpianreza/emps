@@ -2,6 +2,7 @@ import { Head, router, usePage } from '@inertiajs/react';
 import { Search, X } from 'lucide-react';
 import { FormEvent, useEffect, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
+import InfoTooltip from '../../components/InfoTooltip';
 import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import { useLiveSearch } from '../../lib/useLiveSearch';
 
@@ -167,13 +168,11 @@ export default function PermanentRecommendations(props: PageProps) {
                 <AppHeader active="permanent" />
                 <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
                     <div className="bg-white rounded-xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-4">
-                        <div>
+                        <div className="flex items-center gap-2">
                             <h1 className="text-lg font-semibold text-slate-900">
-                                Rekomendasi Pengangkatan Karyawan Tetap (PKWTT)
+                                Rekomendasi Karyawan Tetap (PKWTT)
                             </h1>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                                Gate kelayakan 6 kriteria terukur + keputusan resmi manajemen dengan konversi kontrak PKWT → Karyawan Tetap (PKWTT).
-                            </p>
+                            <InfoTooltip text="Seleksi 6 syarat kelayakan karyawan tetap beserta keputusan manajemen untuk konversi kontrak PKWT menjadi karyawan tetap." />
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                             <select

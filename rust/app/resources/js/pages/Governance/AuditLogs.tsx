@@ -2,6 +2,7 @@ import { Head, router } from '@inertiajs/react';
 import { Search, X } from 'lucide-react';
 import { useState } from 'react';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
+import InfoTooltip from '../../components/InfoTooltip';
 import Modal from '../../components/Modal';
 import { useLiveSearch } from '../../lib/useLiveSearch';
 
@@ -67,11 +68,12 @@ export default function AuditLogs({ filters, logs, actions, selectedLog }: PageP
 
             <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
-                        <h1 className="text-xl font-bold text-slate-900">Jejak Audit Sistem (Immutable)</h1>
-                        <p className="mt-0.5 text-xs text-slate-600">
-                            Menampilkan {logs.total} catatan aktivitas permanen yang dilindungi trigger database.
-                        </p>
+                    <div className="flex items-center gap-2">
+                        <h1 className="text-xl font-bold text-slate-900">Log Audit Sistem</h1>
+                        <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-slate-600">
+                            {logs.total} catatan
+                        </span>
+                        <InfoTooltip text="Catatan aktivitas permanen seluruh perubahan data yang dilindungi sistem dan tidak dapat diubah." />
                     </div>
                 </div>
 

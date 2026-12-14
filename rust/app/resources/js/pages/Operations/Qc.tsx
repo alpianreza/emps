@@ -6,6 +6,7 @@ import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import ConfirmDeleteModal, { type DeleteTarget } from '../../components/ConfirmDeleteModal';
 import DateInputDdMmYyyy from '../../components/DateInputDdMmYyyy';
 import EmployeePicker from '../../components/EmployeePicker';
+import InfoTooltip from '../../components/InfoTooltip';
 import LineSelectWithSearch from '../../components/LineSelectWithSearch';
 import Modal from '../../components/Modal';
 import OpScoreBoard, {
@@ -13,6 +14,7 @@ import OpScoreBoard, {
     type OrgDeptOption,
     type OrgSectionOption,
     statusBadgeClass,
+    statusLabelId,
 } from '../../components/OpScoreBoard';
 import PeriodFilterBar from '../../components/PeriodFilterBar';
 import StyleDropdown from '../../components/StyleDropdown';
@@ -614,14 +616,11 @@ export default function QcPage({
 
             <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
+                    <div className="flex items-center gap-2">
                         <h1 className="text-xl font-semibold tracking-[-0.015em] text-slate-900">
                             Quality Control (QC)
                         </h1>
-                        <p className="mt-0.5 text-xs text-slate-600">
-                            Diinput murni oleh Inspektor QC tanpa self-detection. Dihitung dari Defect Aktual,
-                            First Pass Yield (FPY), dan Rework.
-                        </p>
+                        <InfoTooltip text="Diinput oleh tim QC. Penilaian dihitung dari persentase cacat (defect), lolos pertama (FPY), dan rework." />
                     </div>
                     {canManage && (
                         <div className="flex flex-wrap gap-2">
@@ -1093,7 +1092,7 @@ export default function QcPage({
                                                     d.investigation_status,
                                                 )}`}
                                             >
-                                                {d.investigation_status}
+                                                {statusLabelId(d.investigation_status)}
                                             </span>
                                         </td>
                                         <td className="px-4 py-2.5 text-right">
@@ -1964,36 +1963,15 @@ export default function QcPage({
                 open={importQcModal}
                 onClose={() => !importingQc && setImportQcModal(false)}
                 size="md"
-                title="Import Laporan Daily Defect QC (.xlsx)"
-                subtitle="Unggah berkas Daily Defect QC Finishing atau QC Endline untuk mengimpor seluruh sheet harian, style, dan rincian kode defect."
+                title="Impor Laporan Cacat Harian QC (.xlsx)"
+                subtitle="QC Finishing otomatis memperbarui output bersih Produksi dan style. QC Endline disimpan terpisah untuk perbandingan selisih ironing/WIP. Sheet rekap (WEEKLY/MONTHLY) dilewati otomatis."
             >
                 <form onSubmit={submitQcDefectImport} className="space-y-4 text-xs">
-                    <div className="rounded-xl border border-[#C7DCF5] bg-[#EEF4FC]/60 p-3.5 text-[11px] text-slate-700 space-y-1.5">
-                        <p className="font-semibold text-[#1E4D8C]">
-                            Aturan Sinkronisasi QC Finishing &amp; QC Endline
-                        </p>
-                        <p>
-                            • <strong>QC Finishing</strong> menjadi patokan{' '}
-                            <strong>Output Bersih Aktual Produksi</strong>: total checked qty dan
-                            kode style otomatis disinkronkan ke modul Produksi (dengan target dari
-                            Weekly Target).
-                        </p>
-                        <p>
-                            • <strong>QC Endline</strong> disimpan terpisah lengkap dengan seluruh
-                            rincian kode defect (<span className="font-mono">F01..H02</span>) tanpa
-                            menimpa output aktual Produksi, sehingga selisih Endline vs Finishing
-                            (WIP/Ironing) tetap terlihat jelas.
-                        </p>
-                        <p>
-                            • Sheet rekap (<span className="font-mono">WEEKLY*</span>,{' '}
-                            <span className="font-mono">MONTHLY</span>) dan template kosong dilewati
-                            otomatis; typo tanggal sel <span className="font-mono">B2</span> yang
-                            berbeda dengan nama sheet harian akan dikoreksi otomatis.
-                        </p>
-                    </div>
-
                     <div>
-                        <label className="block font-medium mb-1">Tahap / Jenis Laporan QC</label>
+                        <label className="flex items-center gap-1.5 font-medium mb-1">
+                            <span>Jenis Laporan QC</span>
+                            <InfoTooltip text="QC Finishing = patokan output bersih Produksi. QC Endline = inspeksi akhir line tanpa mengubah output Produksi. Typo tanggal sel B2 dikoreksi otomatis sesuai nama sheet." />
+                        </label>
                         <select
                             value={importQcStage}
                             onChange={(e) =>

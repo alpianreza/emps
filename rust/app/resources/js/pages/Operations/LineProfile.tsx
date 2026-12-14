@@ -4,8 +4,9 @@ import { FormEvent, useEffect, useMemo, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
 import ConfirmDeleteModal, { type DeleteTarget } from '../../components/ConfirmDeleteModal';
 import DateInputDdMmYyyy from '../../components/DateInputDdMmYyyy';
+import InfoTooltip from '../../components/InfoTooltip';
 import Modal from '../../components/Modal';
-import OpScoreBoard, { type OpScoreBoardData, statusBadgeClass } from '../../components/OpScoreBoard';
+import OpScoreBoard, { type OpScoreBoardData, statusBadgeClass, statusLabelId } from '../../components/OpScoreBoard';
 import PeriodFilterBar from '../../components/PeriodFilterBar';
 import StyleDropdown from '../../components/StyleDropdown';
 import { formatDateId } from '../../lib/dateFormat';
@@ -898,7 +899,7 @@ export default function LineProfilePage({
                                 {profile.probation_count > 0
                                     ? ` · ${profile.probation_count} Probation`
                                     : ''}{' '}
-                                | Sistem Upah (Duty Kind):{' '}
+                                | Sistem Upah:{' '}
                                 <strong className="text-slate-800">
                                     {profile.contract_count} Kontrak
                                 </strong>
@@ -1316,9 +1317,12 @@ export default function LineProfilePage({
                                         </p>
                                     </div>
                                     <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2">
-                                        <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-800">
-                                            Selisih Endline – Finishing (WIP / Ironing)
-                                        </p>
+                                        <div className="flex items-center gap-1.5">
+                                            <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-800">
+                                                Selisih Endline – Finishing
+                                            </p>
+                                            <InfoTooltip text="Barang yang sudah dicek QC Endline namun masih dalam proses ironing atau belum masuk cek QC Finishing." />
+                                        </div>
                                         <p className="mt-0.5 font-mono text-sm font-bold text-amber-950">
                                             {(qcSummary.endline_finishing_gap_qty ?? 0) > 0
                                                 ? '+'
@@ -1327,9 +1331,6 @@ export default function LineProfilePage({
                                                 qcSummary.endline_finishing_gap_qty ?? 0
                                             ).toLocaleString('id-ID')}{' '}
                                             pcs
-                                        </p>
-                                        <p className="text-[10px] text-amber-800">
-                                            Barang masih di ironing / belum masuk cek Finishing
                                         </p>
                                     </div>
                                 </div>
@@ -1565,7 +1566,7 @@ export default function LineProfilePage({
                                     <div className="flex flex-wrap items-center gap-1.5">
                                         {(
                                             [
-                                                ['all', 'Semua Stage'],
+                                                ['all', 'Semua Tahap'],
                                                 ['finishing', 'QC Finishing'],
                                                 ['endline', 'QC Endline'],
                                                 ['inline', 'QC Inline'],
@@ -1601,7 +1602,7 @@ export default function LineProfilePage({
                                         <thead className="border-b border-slate-200 bg-slate-50/70 text-[11px] uppercase text-slate-500">
                                             <tr>
                                                 <th className="px-4 py-2.5">Tanggal</th>
-                                                <th className="px-4 py-2.5">Stage / Karyawan</th>
+                                                <th className="px-4 py-2.5">Tahap / Karyawan</th>
                                                 <th className="px-4 py-2.5">Diperiksa</th>
                                                 <th className="px-4 py-2.5">Defect / Rework</th>
                                                 <th className="px-4 py-2.5">Style / Kategori</th>
@@ -1780,7 +1781,7 @@ export default function LineProfilePage({
                                     <tr>
                                         <th className="px-4 py-2.5">Karyawan</th>
                                         <th className="px-4 py-2.5">Jabatan</th>
-                                        <th className="px-4 py-2.5">Duty Kind / Masuk</th>
+                                        <th className="px-4 py-2.5">Sistem Upah / Masuk</th>
                                         <th className="px-4 py-2.5">Absensi ({monthLabel})</th>
                                         <th className="px-4 py-2.5">QC Inline / SP</th>
                                         <th className="px-4 py-2.5 text-right">Profil</th>
@@ -2396,7 +2397,7 @@ export default function LineProfilePage({
                                                                     emp.attendance_status,
                                                                 )}`}
                                                             >
-                                                                {emp.attendance_status}
+                                                                {statusLabelId(emp.attendance_status)}
                                                             </span>
                                                         )}
                                                     </button>

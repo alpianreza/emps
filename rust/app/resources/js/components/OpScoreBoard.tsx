@@ -82,6 +82,60 @@ interface OpFilterProps {
     board: OpScoreBoardData;
 }
 
+export function statusLabelId(status: string): string {
+    switch (status) {
+        case 'COMPLETE':
+        case 'complete':
+            return 'Lengkap';
+        case 'PENDING ASSESSMENT':
+        case 'pending_assessment':
+            return 'Menunggu Data';
+        case 'INVALID KPI CONFIGURATION':
+            return 'KPI Belum Valid';
+        case 'open':
+        case 'OPEN':
+            return 'Terbuka';
+        case 'locked':
+        case 'LOCKED':
+            return 'Terkunci';
+        case 'reopened':
+        case 'REOPENED':
+            return 'Dibuka Ulang';
+        case 'verified':
+            return 'Terverifikasi';
+        case 'under_investigation':
+            return 'Sedang Dicek';
+        case 'reattributed':
+            return 'Dialihkan';
+        case 'dismissed':
+            return 'Dibatalkan';
+        case 'pending':
+            return 'Menunggu';
+        case 'approved':
+            return 'Disetujui';
+        case 'rejected':
+            return 'Ditolak';
+        case 'closed':
+            return 'Selesai';
+        case 'in_progress':
+            return 'Berjalan';
+        case 'present':
+            return 'Hadir';
+        case 'late':
+            return 'Terlambat';
+        case 'sick_verified':
+            return 'Sakit (Sah)';
+        case 'excused_leave':
+            return 'Izin / Cuti';
+        case 'unexcused_absent':
+            return 'Alpa';
+        case 'holiday':
+            return 'Libur';
+        default:
+            return status;
+    }
+}
+
 export function statusBadgeClass(status: string): string {
     switch (status) {
         case 'COMPLETE':
@@ -259,7 +313,7 @@ export default function OpScoreBoard({
                                             row.evaluation.status,
                                         )}`}
                                     >
-                                        {row.evaluation.status}
+                                        {statusLabelId(row.evaluation.status)}
                                     </span>
                                 </td>
                                 <td className="px-4 py-2.5 font-mono text-sm font-bold text-slate-900">
@@ -323,7 +377,7 @@ export default function OpScoreBoard({
                 }
                 subtitle={
                     modalRow
-                        ? `Profil KPI: ${modalRow.evaluation.profile_code ?? 'Canonical Default'} · Skor: ${modalRow.evaluation.total_score ?? 'PENDING'}`
+                        ? `Profil KPI: ${modalRow.evaluation.profile_code ?? 'Standar'} · Skor: ${modalRow.evaluation.total_score ?? 'Menunggu Data'}`
                         : undefined
                 }
                 footer={

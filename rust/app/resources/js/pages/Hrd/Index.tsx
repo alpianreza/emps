@@ -5,6 +5,7 @@ import AppHeader, { type SharedUser } from '../../components/AppHeader';
 import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import ConfirmDeleteModal, { type DeleteTarget } from '../../components/ConfirmDeleteModal';
 import EmployeePicker from '../../components/EmployeePicker';
+import InfoTooltip from '../../components/InfoTooltip';
 import Modal from '../../components/Modal';
 import { formatDateId } from '../../lib/dateFormat';
 import { useImportProgress } from '../../lib/useImportProgress';
@@ -805,14 +806,14 @@ export default function HrdIndex({
 
                 <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
                     <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-                        <div>
+                        <div className="flex flex-wrap items-center gap-2">
                             <h1 className="text-xl font-semibold tracking-[-0.015em] text-slate-900">
-                                Penilaian HRD (Data-Driven)
+                                Penilaian HRD
                             </h1>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                                Periode <span className="font-semibold text-slate-700">{filters.periodLabel}</span> · 5 Indikator HRD (Training Tambahan)
-                                Otomatis dari Absensi, Cuti/Sakit Sah, Disiplin SP, Pelatihan 3-Tingkat &amp; Administrasi
-                            </p>
+                            <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                {filters.periodLabel}
+                            </span>
+                            <InfoTooltip text="Dihitung otomatis dari 5 indikator: Kehadiran (40%), Ketepatan Waktu (20%), Catatan Disiplin SP (20%), Kepatuhan Jam Kerja (10%), dan Pelatihan sebagai nilai tambahan (10%, nilai 0 bila belum pernah ikut pelatihan)." />
                         </div>
 
                         {canManage && (
@@ -822,7 +823,7 @@ export default function HrdIndex({
                                     onClick={() => setShowScheduleModal(true)}
                                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                                 >
-                                    Generate Jadwal
+                                    Buat Jadwal Kerja
                                 </button>
                                 <button
                                     type="button"

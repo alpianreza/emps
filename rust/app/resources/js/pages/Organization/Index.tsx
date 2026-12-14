@@ -2,6 +2,7 @@ import { Head, router, usePage } from '@inertiajs/react';
 import { Search, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
+import InfoTooltip from '../../components/InfoTooltip';
 import Modal from '../../components/Modal';
 import { useLiveSearch } from '../../lib/useLiveSearch';
 
@@ -291,14 +292,11 @@ export default function OrganizationIndex({
 
                 <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                        <div>
+                        <div className="flex items-center gap-2">
                             <h1 className="text-xl font-semibold text-slate-900">
-                                Master Struktur Organisasi
+                                Struktur Organisasi
                             </h1>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                                Pengelolaan Departemen, Bagian, Jabatan (Job Family KPI), dan Lokasi
-                                Kerja PT YoungHyun Star.
-                            </p>
+                            <InfoTooltip text="Kelola master Departemen/Line, Bagian, Jabatan, dan Lokasi Kerja PT YoungHyun Star." />
                         </div>
 
                         {canManage && (

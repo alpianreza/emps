@@ -2,6 +2,7 @@ import { Head, router, usePage } from '@inertiajs/react';
 import { Search, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
+import InfoTooltip from '../../components/InfoTooltip';
 import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import { useLiveSearch } from '../../lib/useLiveSearch';
 
@@ -124,13 +125,11 @@ export default function Historical(props: PageProps) {
                 <AppHeader active="historical" />
                 <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
                     <div className="bg-white rounded-xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-4">
-                        <div>
+                        <div className="flex items-center gap-2">
                             <h1 className="text-lg font-semibold text-slate-900">
-                                Histori Kinerja Multi-Tahun (Pembobotan 50% / 30% / 20%)
+                                Histori Kinerja Tahunan (50% / 30% / 20%)
                             </h1>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                                Akumulasi rata-rata skor tahunan lengkap dengan normalisasi otomatis (&lt; 3 tahun) &amp; pelacakan mutasi jabatan.
-                            </p>
+                            <InfoTooltip text="Akumulasi rata-rata skor lintas tahun dengan penyesuaian otomatis bagi masa kerja di bawah 3 tahun dan riwayat jabatan." />
                         </div>
                         {props.canRun && (
                             <button

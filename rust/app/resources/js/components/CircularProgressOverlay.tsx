@@ -104,10 +104,10 @@ export default function CircularProgressOverlay({
                 {typeof complete === 'number' && typeof pending === 'number' && (
                     <div className="flex items-center justify-center gap-2 pt-1 text-[11px] font-medium">
                         <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-emerald-700 font-mono tabular-nums">
-                            Complete: {complete}
+                            Lengkap: {complete}
                         </span>
                         <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-amber-700 font-mono tabular-nums">
-                            Pending: {pending}
+                            Menunggu: {pending}
                         </span>
                     </div>
                 )}

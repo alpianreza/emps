@@ -1,6 +1,7 @@
 import { X } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import InfoTooltip from './InfoTooltip';
 
 export type ModalSize = 'sm' | 'md' | 'lg' | 'xl' | '2xl';
 export type ModalTone = 'default' | 'warning' | 'danger';
@@ -73,7 +74,6 @@ export default function Modal({
     children,
 }: ModalProps) {
     const titleId = useId();
-    const subtitleId = useId();
     const panelRef = useRef<HTMLDivElement>(null);
     const mouseDownOnBackdropRef = useRef(false);
     const onCloseRef = useRef(onClose);
@@ -178,7 +178,6 @@ export default function Modal({
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby={titleId}
-                aria-describedby={subtitle ? subtitleId : undefined}
                 tabIndex={-1}
                 className={`epms-modal-panel relative flex w-full ${SIZE_CLASSES[size]} max-h-[92vh] sm:max-h-[min(88vh,820px)] flex-col overflow-hidden rounded-t-2xl sm:rounded-xl bg-white text-slate-900 outline-none`}
             >
@@ -186,8 +185,8 @@ export default function Modal({
                 <div className={`h-[3px] w-full shrink-0 ${TONE_ACCENT[tone]}`} aria-hidden="true" />
 
                 {/* Sticky Header */}
-                <div className="flex items-start justify-between gap-4 border-b border-[#E4E7EC] bg-white px-5 py-4 shrink-0">
-                    <div className="min-w-0">
+                <div className="flex items-center justify-between gap-4 border-b border-[#E4E7EC] bg-white px-5 py-3.5 shrink-0">
+                    <div className="min-w-0 flex items-center gap-2">
                         <h2
                             id={titleId}
                             className="text-[15px] sm:text-base font-semibold tracking-[-0.01em] text-slate-900 leading-snug"
@@ -195,12 +194,7 @@ export default function Modal({
                             {title}
                         </h2>
                         {subtitle && (
-                            <p
-                                id={subtitleId}
-                                className="mt-1 text-xs text-slate-500 leading-relaxed"
-                            >
-                                {subtitle}
-                            </p>
+                            <InfoTooltip text={subtitle} label="Penjelasan formulir" />
                         )}
                     </div>
                     <button

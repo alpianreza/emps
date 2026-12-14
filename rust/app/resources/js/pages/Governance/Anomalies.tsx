@@ -2,6 +2,7 @@ import { Head, Link, router, usePage } from '@inertiajs/react';
 import { FormEvent, useState } from 'react';
 
 import AppHeader from '../../components/AppHeader';
+import InfoTooltip from '../../components/InfoTooltip';
 import Modal from '../../components/Modal';
 
 interface PeriodOpt {
@@ -123,14 +124,11 @@ export default function Anomalies() {
 
             <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
+                    <div className="flex items-center gap-2">
                         <h1 className="text-xl font-bold text-slate-900">
-                            Integritas Data & Deteksi Anomali
+                            Integritas Data &amp; Deteksi Anomali
                         </h1>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                            Rekonsiliasi lintas modul (Absensi vs Produksi vs QC vs Skor) dan audit
-                            keutuhan SHA-256 Snapshot.
-                        </p>
+                        <InfoTooltip text="Pemeriksaan kesesuaian data lintas modul (Absensi, Produksi, QC, dan Skor) untuk mendeteksi ketidaksesuaian lebih awal." />
                     </div>
 
                     <div className="flex items-center gap-2">

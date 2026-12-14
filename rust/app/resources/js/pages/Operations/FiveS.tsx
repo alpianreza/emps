@@ -4,6 +4,7 @@ import { FormEvent, useMemo, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
 import ConfirmDeleteModal, { type DeleteTarget } from '../../components/ConfirmDeleteModal';
 import EmployeePicker from '../../components/EmployeePicker';
+import InfoTooltip from '../../components/InfoTooltip';
 import Modal from '../../components/Modal';
 import OpScoreBoard, {
     type OpScoreBoardData,
@@ -189,14 +190,11 @@ export default function FiveSPage({
 
             <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
+                    <div className="flex items-center gap-2">
                         <h1 className="text-xl font-semibold tracking-[-0.015em] text-slate-900">
                             Audit 5R (Ringkas–Rajin)
                         </h1>
-                        <p className="mt-0.5 text-xs text-slate-600">
-                            Checklist objektif 5 pilar × 4 item (20 item). Temuan operasional dicatat untuk
-                            tindak lanjut tanpa penalti ganda pada skor.
-                        </p>
+                        <InfoTooltip text="Penilaian 5 pilar × 4 item (20 item). Temuan operasional dicatat untuk tindak lanjut tanpa pengurangan ganda pada skor." />
                     </div>
                     {canManage && (
                         <button

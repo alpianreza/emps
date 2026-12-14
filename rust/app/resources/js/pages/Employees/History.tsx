@@ -2,6 +2,7 @@ import { Head, router } from '@inertiajs/react';
 import { Search, X } from 'lucide-react';
 import { useState } from 'react';
 import AppHeader from '../../components/AppHeader';
+import InfoTooltip from '../../components/InfoTooltip';
 import { useLiveSearch } from '../../lib/useLiveSearch';
 
 interface SimpleOption {
@@ -96,14 +97,11 @@ export default function EmploymentHistory({ filters, movements, departments }: P
                 <AppHeader active="history" />
 
                 <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-                    <div>
+                    <div className="flex items-center gap-2">
                         <h1 className="text-xl font-semibold text-slate-900">
-                            Riwayat Mutasi &amp; Penugasan Historis
+                            Riwayat Mutasi Karyawan
                         </h1>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                            Catatan kronologis immutable seluruh penerimaan, mutasi, promosi, dan
-                            perubahan status kerja (basis resolusi KPI historis).
-                        </p>
+                        <InfoTooltip text="Catatan permanen seluruh penerimaan, mutasi departemen/line, promosi, dan perubahan status kerja karyawan." />
                     </div>
 
                     <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">

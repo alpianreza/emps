@@ -2,6 +2,7 @@ import { Head, router, usePage } from '@inertiajs/react';
 import { Search, X } from 'lucide-react';
 import { FormEvent, useEffect, useState } from 'react';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
+import InfoTooltip from '../../components/InfoTooltip';
 import EmployeePicker from '../../components/EmployeePicker';
 import Modal from '../../components/Modal';
 import { useLiveSearch } from '../../lib/useLiveSearch';
@@ -261,13 +262,11 @@ export default function Corrections({
 
             <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
+                    <div className="flex items-center gap-2">
                         <h1 className="text-xl font-bold text-slate-900">
-                            Pengajuan Koreksi & Persetujuan 2-Tahap
+                            Pengajuan Koreksi Data
                         </h1>
-                        <p className="mt-0.5 text-xs text-slate-600">
-                            Hanya transaksi sumber ter-whitelist yang dapat dikoreksi dengan bukti SHA-256 wajib & pemisahan tugas HRD Manager &rarr; Manajemen.
-                        </p>
+                        <InfoTooltip text="Koreksi data resmi dengan lampiran bukti pendukung dan persetujuan berjenjang dari HRD Manager hingga Manajemen." />
                     </div>
                     {capabilities.canSubmit && (
                         <button

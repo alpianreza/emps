@@ -2,6 +2,7 @@ import { Head, router, usePage } from '@inertiajs/react';
 import { Search, X } from 'lucide-react';
 import { FormEvent, useState } from 'react';
 import AppHeader, { type SharedUser } from '../../components/AppHeader';
+import InfoTooltip from '../../components/InfoTooltip';
 import Modal from '../../components/Modal';
 import { useLiveSearch } from '../../lib/useLiveSearch';
 
@@ -200,13 +201,11 @@ export default function GovernanceSettings({
 
             <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
+                    <div className="flex items-center gap-2">
                         <h1 className="text-xl font-bold text-slate-900">
-                            Pengaturan Sistem, Hak Akses & Periode Penilaian
+                            Pengaturan Sistem, Hak Akses &amp; Periode
                         </h1>
-                        <p className="mt-0.5 text-xs text-slate-600">
-                            Konfigurasi perusahaan, syarat Karyawan Tetap (PKWTT), manajemen role RBAC, dan penguncian periode.
-                        </p>
+                        <InfoTooltip text="Pengaturan perusahaan, syarat pengangkatan karyawan tetap (PKWTT), manajemen hak akses pengguna, dan penguncian periode penilaian." />
                     </div>
                     <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1">
                         {capabilities.canSettings && (
