@@ -19,7 +19,7 @@ export const SOURCE_MODULES: SourceMeta[] = [
         badgeClasses: 'bg-[#EEF4FC] text-[#1E4D8C] ring-[#1E4D8C]/20',
         defaultWeight: '20.00',
         plainDescription: () =>
-            'Kehadiran fingerprint, ketepatan waktu, disiplin SP, pelatihan, dan berkas.',
+            'Kehadiran fingerprint, ketepatan waktu, catatan disiplin (SP), kepatuhan jam kerja, dan pelatihan tambahan.',
     },
     {
         key: 'production',
@@ -522,7 +522,7 @@ export function buildFormulaPreviewLines(
             `Sertifikasi / Post-Test lulus (bobot 3×) → Nilai Tinggi (maks. ${cert}, memakai skor post-test aktual bila diisi)`,
             `Training / Drill Wajib lulus (bobot 2×) → Nilai Sedang (${mand})`,
             `Training Rutin Perusahaan lulus (bobot 1×) → Nilai Kecil (${rout})`,
-            'Jika ada pelatihan belum selesai/gagal, nilai dikalikan rasio penyelesaian berbobot (tanpa jadwal pelatihan = 100)',
+            'Nilai tambahan: jika karyawan belum pernah mengikuti pelatihan, skor dimulai dari 0',
         ];
     }
 
@@ -574,6 +574,150 @@ export function buildFormulaPreviewLines(
         lines.push(`Standar minimal yang diharapkan: ≥ ${rules.target_min}%`);
     }
     return lines;
+}
+
+export interface IndicatorHumanExplanation {
+    sumber: string;
+    caraHitung: string;
+    catatan?: string;
+}
+
+export function getIndicatorHumanExplanation(
+    ind: {
+        code: string;
+        source_module: string;
+        data_source: string;
+        formula_type: string | null;
+        formula_parameters?: string | null;
+    },
+    smvEnabled: boolean,
+): IndicatorHumanExplanation {
+    const code = ind.code.toUpperCase();
+    const rules = hydrateVisualRuleFields(ind.formula_parameters);
+    const sourceLabel = humanizeDataSource(ind.data_source);
+
+    if (code === 'HRD-ATT') {
+        return {
+            sumber: 'Rekap absensi mesin fingerprint harian & catatan izin/cuti/sakit resmi di menu Penilaian HRD.',
+            caraHitung:
+                'Jumlah hari hadir dibagi total hari kerja wajib bulan berjalan, lalu dikali 100. Cuti dan sakit resmi tidak mengurangi nilai, sedangkan mangkir (alpha) menurunkan skor.',
+        };
+    }
+    if (code === 'HRD-PNC') {
+        return {
+            sumber: 'Jam scan masuk fingerprint dibandingkan jadwal shift kerja di menu Penilaian HRD.',
+            caraHitung: `Persentase hari hadir yang tepat waktu. Scan masuk terlambat maksimal ${rules.grace_minutes} menit masih dianggap tepat waktu; lewat dari itu mengurangi nilai ketepatan waktu.`,
+        };
+    }
+    if (code === 'HRD-DSP') {
+        return {
+            sumber: 'Catatan Surat Peringatan (SP) yang masih aktif pada periode berjalan di menu Penilaian HRD.',
+            caraHitung: `Tanpa SP aktif = nilai 100. Jika ada SP aktif, skor dipotong sesuai tingkatnya: SP1 (-${rules.sp1_penalty} poin), SP2 (-${rules.sp2_penalty} poin), SP3 (-${rules.sp3_penalty} poin).`,
+        };
+    }
+    if (code === 'HRD-WHC') {
+        return {
+            sumber: 'Total jam kerja efektif harian dari scan masuk dan pulang di menu Penilaian HRD.',
+            caraHitung:
+                'Membandingkan jam kerja aktual dengan standar jam kerja harian. Pulang lebih awal tanpa izin atau jam kerja kurang akan mengurangi skor.',
+        };
+    }
+    if (code === 'HRD-TRN') {
+        return {
+            sumber: 'Catatan keikutsertaan & kelulusan pelatihan karyawan (Sertifikasi, Wajib/Drill, atau Rutin) di menu Penilaian HRD.',
+            caraHitung: `Skor tambahan sesuai jenis pelatihan yang diikuti & lulus (Sertifikasi maks. ${rules.training_cert_score}, Wajib ${rules.training_mandatory_score}, Rutin ${rules.training_routine_score}).`,
+            catatan: 'Jika karyawan belum pernah mengikuti pelatihan, nilainya dimulai dari 0.',
+        };
+    }
+    if (code === 'PROD-TGT' || ind.formula_type === 'target_achievement') {
+        return {
+            sumber: smvEnabled
+                ? 'Laporan output harian & standar target SMV di menu Produksi.'
+                : 'Upload Excel Target Mingguan & laporan output harian per Line di menu Produksi.',
+            caraHitung: `Total hasil produksi aktual dibagi target produksi lalu dikali 100 (maksimal ${rules.cap_max}).`,
+            catatan: 'Hanya dihitung pada hari kerja ketika karyawan tercatat hadir.',
+        };
+    }
+    if (code === 'PROD-PRD' || ind.formula_type === 'productivity') {
+        return {
+            sumber: smvEnabled
+                ? 'Laporan output produksi & jam kerja aktual karyawan di menu Produksi.'
+                : 'Laporan output harian & jumlah tenaga kerja hadir di Line pada menu Produksi.',
+            caraHitung: smvEnabled
+                ? `Membandingkan menit standar yang dihasilkan (SMV) terhadap jam kerja aktual (maksimal ${rules.cap_max}).`
+                : `Membandingkan hasil output per orang-jam aktual terhadap standar target Line (maksimal ${rules.cap_max}).`,
+            catatan: 'Hanya dihitung pada hari kerja ketika karyawan tercatat hadir.',
+        };
+    }
+    if (code === 'PROD-CST') {
+        return {
+            sumber: 'Riwayat pencapaian target harian Line di menu Produksi & absensi kehadiran HRD.',
+            caraHitung: `Persentase jumlah hari hadir di mana Line berhasil mencapai minimal ${rules.consistency_threshold}% dari target harian.`,
+        };
+    }
+    if (code === 'QC-DEF') {
+        return {
+            sumber: 'Upload Excel QC Endline & QC Finishing di menu Kualitas / QC (digabung dengan hari hadir karyawan).',
+            caraHitung: `Dimulai dari nilai 100, lalu dikurangi persentase barang cacat (defect) dikali penalti ${rules.penalty_multiplier}×. Contoh: cacat 0% = skor 100; cacat 2% = 100 − (2 × ${rules.penalty_multiplier}) = ${Math.max(0, 100 - 2 * Number(rules.penalty_multiplier || 12))}.`,
+        };
+    }
+    if (code === 'QC-FPY') {
+        return {
+            sumber: 'Hasil inspeksi QC Endline & QC Finishing di menu Kualitas / QC.',
+            caraHitung:
+                'Persentase barang yang langsung lolos inspeksi QC pada pemeriksaan pertama tanpa cacat maupun perbaikan ulang.',
+        };
+    }
+    if (code === 'QC-RWK') {
+        return {
+            sumber: 'Catatan jumlah barang perbaikan ulang (rework) dari inspeksi QC di menu Kualitas / QC.',
+            caraHitung: `Dimulai dari nilai 100, lalu dikurangi persentase barang rework dikali penalti ${rules.penalty_multiplier}×. Jika 0% rework = skor sempurna 100.`,
+        };
+    }
+    if (ind.source_module === 'ie' || ind.formula_type === 'skill_based') {
+        return {
+            sumber: 'Penilaian Skill Matrix (Grade A–D / Level L0–L4) yang diinput tim IE di menu IE & Skill.',
+            caraHitung:
+                'Rata-rata nilai penguasaan mesin/operasi yang sudah diverifikasi (L0 = 0, L1 = 25, L2 = 50, L3 = 75, L4 = 100).',
+        };
+    }
+    if (code === 'HSE-VIO') {
+        return {
+            sumber: 'Catatan pelanggaran keselamatan kerja (K3) terverifikasi di menu K3 / HSE.',
+            caraHitung: `Tanpa pelanggaran = nilai 100. Setiap pelanggaran terverifikasi memotong skor: Ringan (-${rules.minor_penalty}), Sedang (-${rules.major_penalty}), Kritis (-${rules.critical_penalty}).`,
+        };
+    }
+    if (code === 'HSE-CHK' || code === 'HSE-APD' || code === 'HSE-SOP' || ind.source_module === 'hse') {
+        return {
+            sumber: 'Checklist inspeksi keselamatan kerja (6 poin K3: APD, SOP, area aman) di menu K3 / HSE.',
+            caraHitung:
+                'Jumlah poin keselamatan yang dipenuhi saat inspeksi dibagi total poin pemeriksaan, lalu dikali 100.',
+        };
+    }
+    if (code.startsWith('5R-') || ind.source_module === 'five_s') {
+        return {
+            sumber: 'Checklist Audit 5R (Ringkas, Rapi, Resik, Rawat, Rajin) area kerja individu di menu Audit 5R.',
+            caraHitung:
+                'Jumlah poin checklist 5R yang terpenuhi dibagi total poin penilaian, lalu dikali 100.',
+        };
+    }
+    if (ind.formula_type === 'defect_rate') {
+        return {
+            sumber: `${sourceLabel}.`,
+            caraHitung: `Dimulai dari nilai 100 lalu dikurangi persentase temuan/cacat dikali penalti ${rules.penalty_multiplier}×.`,
+        };
+    }
+    if (ind.formula_type === 'threshold') {
+        return {
+            sumber: `${sourceLabel}.`,
+            caraHitung: `Dimulai dari nilai 100; setiap kasus/pelanggaran terverifikasi memotong ${rules.penalty_per_case} poin.`,
+        };
+    }
+
+    return {
+        sumber: `${sourceLabel}.`,
+        caraHitung: `Realisasi aktual dibandingkan target standar lalu dikali 100 (maksimal ${rules.cap_max}).`,
+    };
 }
 
 export function prettyJson(raw: string | null | undefined): string {

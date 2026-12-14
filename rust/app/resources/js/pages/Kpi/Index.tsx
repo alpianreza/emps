@@ -6,7 +6,6 @@ import {
     CheckCircle2,
     Code2,
     Database,
-    HelpCircle,
     History,
     Lock,
     Pencil,
@@ -31,6 +30,7 @@ import {
     FORMULA_TYPES,
     formatIdDate,
     formatPct,
+    getIndicatorHumanExplanation,
     humanizeDataSource,
     hydrateVisualRuleFields,
     prettyJson,
@@ -534,12 +534,10 @@ export default function KpiIndex({
     }
 
     // Local UI toggles (instant client-side interactivity like Livewire)
-    const [showGuide, setShowGuide] = useState(false);
     const [profileSearch, setProfileSearch] = useState(filters.search);
     const [showExtraTemplates, setShowExtraTemplates] = useState(false);
     const [sourceFilter, setSourceFilter] = useState<string>(filters.source ?? '');
     const [showArchived, setShowArchived] = useState<boolean>(filters.showArchived);
-    const [expandedFormulaIds, setExpandedFormulaIds] = useState<Record<number, boolean>>({});
     const [syncing, setSyncing] = useState(false);
 
     // Reset local filters when switching profile
@@ -548,7 +546,6 @@ export default function KpiIndex({
         setLastProfileId(selectedProfile?.id ?? null);
         setSourceFilter(filters.source ?? '');
         setShowArchived(filters.showArchived);
-        setExpandedFormulaIds({});
     }
 
     // Filtered profiles for left directory (Blade parity: hide 0-emp extra templates unless toggled/searching)
@@ -1254,20 +1251,21 @@ export default function KpiIndex({
                             <span className="inline-flex items-center rounded-md border border-[#D8E5F8] bg-[#EEF4FC] px-2 py-0.5 text-[11px] font-semibold text-[#1E4D8C] whitespace-nowrap">
                                 {smvEnabled ? 'Mode SMV' : 'Mode Per Line'}
                             </span>
-                            <InfoTooltip text="Atur pembagian bobot nilai akhir (total 100%) dan indikator penilaian otomatis untuk setiap departemen." />
+                            <InfoTooltip
+                                wide
+                                text={
+                                    <div className="space-y-1.5">
+                                        <p className="font-semibold text-white">Cara Kerja Penilaian KPI</p>
+                                        <p>1. Pilih departemen di sebelah kiri — tiap departemen punya pembagian bobot berbeda.</p>
+                                        <p>2. Nilai akhir adalah gabungan 6 sumber penilaian (total 100%). Jika sumber wajib belum ada datanya, statusnya Menunggu Data (tidak dianggap 0).</p>
+                                        <p>3. Setiap perubahan bobot/aturan tersimpan sebagai versi baru, sehingga nilai bulan lalu tetap aman.</p>
+                                    </div>
+                                }
+                            />
                         </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0 self-start lg:self-center">
-                        <button
-                            type="button"
-                            onClick={() => setShowGuide((v) => !v)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#C7DCF5] bg-[#EEF4FC] px-3 py-2 text-xs font-semibold text-[#1E4D8C] hover:bg-[#DCEAF9] transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                            <HelpCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                            <span>{showGuide ? 'Tutup Panduan' : 'Cara Kerja KPI'}</span>
-                        </button>
-
                         {canManage && (
                             <button
                                 type="button"
@@ -1493,60 +1491,6 @@ export default function KpiIndex({
                     </div>
                 )}
 
-                {/* Collapsible Plain-Language 3-Step Guide */}
-                {showGuide && (
-                    <div className="rounded-xl border border-[#C7DCF5] bg-[#EEF4FC]/70 p-4">
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-slate-700">
-                            <div className="flex items-start gap-2.5">
-                                <span className="h-6 w-6 rounded-full bg-[#1E4D8C] text-white font-semibold flex items-center justify-center shrink-0">
-                                    1
-                                </span>
-                                <div>
-                                    <p className="font-semibold text-slate-900">
-                                        Pilih Departemen di Kiri
-                                    </p>
-                                    <p className="mt-0.5 text-slate-600">
-                                        Tiap departemen punya komposisi bobot berbeda. Departemen
-                                        non-produksi (mis. <em>Security, Office, Driver</em>) tidak
-                                        memakai penilaian mesin/IE (0%).
-                                    </p>
-                                </div>
-                            </div>
-                            <div className="flex items-start gap-2.5">
-                                <span className="h-6 w-6 rounded-full bg-[#1E4D8C] text-white font-semibold flex items-center justify-center shrink-0">
-                                    2
-                                </span>
-                                <div>
-                                    <p className="font-semibold text-slate-900">
-                                        Nilai Akhir = Gabungan 6 Sumber (100%)
-                                    </p>
-                                    <p className="mt-0.5 text-slate-600">
-                                        Skor tiap sumber (0–100) dikalikan bobotnya lalu
-                                        dijumlahkan. Jika sumber <strong>Wajib Diisi</strong> belum
-                                        ada datanya, status tetap <strong>PENDING</strong> (tidak
-                                        dinilai 0).
-                                    </p>
-                                </div>
-                            </div>
-                            <div className="flex items-start gap-2.5">
-                                <span className="h-6 w-6 rounded-full bg-[#1E4D8C] text-white font-semibold flex items-center justify-center shrink-0">
-                                    3
-                                </span>
-                                <div>
-                                    <p className="font-semibold text-slate-900">
-                                        Perubahan Aman untuk Histori
-                                    </p>
-                                    <p className="mt-0.5 text-slate-600">
-                                        Setiap kali bobot atau rumus diubah, sistem menyimpan versi
-                                        baru mulai tanggal efektifnya — nilai periode bulan lalu
-                                        tidak pernah ikut berubah.
-                                    </p>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                )}
-
                 {/* Split Workspace */}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                     {/* Left Department Profile List */}
@@ -1683,14 +1627,12 @@ export default function KpiIndex({
                                                         ? 'Aktif'
                                                         : 'Nonaktif'}
                                                 </span>
+                                                {selectedProfile.description && (
+                                                    <InfoTooltip text={selectedProfile.description} />
+                                                )}
                                             </div>
-                                            {selectedProfile.description && (
-                                                <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
-                                                    {selectedProfile.description}
-                                                </p>
-                                            )}
 
-                                            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500">
+                                            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500">
                                                 {selectedProfile.covered_employees_count > 0 &&
                                                     (selectedProfile.department_id &&
                                                     selectedProfile.code !== 'KPI-SEWING' ? (
@@ -1758,14 +1700,14 @@ export default function KpiIndex({
                                 {/* Card 1: Visual 100% Weight Breakdown */}
                                 <div className="bg-white rounded-xl border border-[#E4E7EC] p-5 space-y-4">
                                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                        <div>
+                                        <div className="flex items-center gap-2">
                                             <h3 className="text-sm font-semibold text-slate-900">
-                                                1. Pembagian Bobot Nilai Akhir (Total 100%)
+                                                1. Pembagian Bobot Nilai Akhir ({activeWeightSum}%)
                                             </h3>
-                                            <p className="text-xs text-slate-500 mt-0.5">
-                                                Menentukan seberapa besar pengaruh masing-masing
-                                                departemen penilai terhadap skor akhir karyawan.
-                                            </p>
+                                            <InfoTooltip
+                                                wide
+                                                text="Menentukan porsi pengaruh masing-masing bagian penilai terhadap skor akhir karyawan (total harus 100%). Jika sumber bertanda Wajib belum lengkap datanya, status nilai tetap Menunggu Data dan tidak pernah dianggap 0."
+                                            />
                                         </div>
                                         <div className="flex flex-wrap items-center gap-2 shrink-0">
                                             <button
@@ -1853,8 +1795,8 @@ export default function KpiIndex({
                                         </div>
                                     </div>
 
-                                    {/* 6 Plain-Language Source Cards */}
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                                    {/* 6 Compact Source Cards */}
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                                         {SOURCE_MODULES.map((src) => {
                                             const info = weightsBySource[src.key];
                                             const isUnused = info.pct <= 0;
@@ -1863,16 +1805,16 @@ export default function KpiIndex({
                                             return (
                                                 <div
                                                     key={src.key}
-                                                    className={`rounded-xl border p-3.5 transition ${
+                                                    className={`rounded-xl border px-3.5 py-3 transition ${
                                                         isUnused
-                                                            ? 'border-slate-200/70 bg-slate-50/40 opacity-70'
+                                                            ? 'border-slate-200/70 bg-slate-50/40 opacity-65'
                                                             : 'border-[#E4E7EC] bg-white hover:border-[#CBD2DC]'
                                                     }`}
                                                 >
-                                                    <div className="flex items-start justify-between gap-2">
-                                                        <div className="flex items-center gap-2 min-w-0">
+                                                    <div className="flex items-center justify-between gap-1.5">
+                                                        <div className="flex items-center gap-1.5 min-w-0">
                                                             <span
-                                                                className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                                                                className={`h-2 w-2 rounded-full shrink-0 ${
                                                                     isUnused
                                                                         ? 'bg-slate-300'
                                                                         : src.barColorClass
@@ -1881,9 +1823,10 @@ export default function KpiIndex({
                                                             <span className="text-xs font-semibold text-slate-900 truncate">
                                                                 {src.shortLabel}
                                                             </span>
+                                                            <InfoTooltip text={src.plainDescription(smvEnabled)} />
                                                         </div>
                                                         <span
-                                                            className={`text-[10px] font-medium px-2 py-0.5 rounded-full shrink-0 ${
+                                                            className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0 ${
                                                                 isUnused
                                                                     ? 'bg-slate-100 text-slate-500'
                                                                     : info.required
@@ -1892,15 +1835,15 @@ export default function KpiIndex({
                                                             }`}
                                                         >
                                                             {isUnused
-                                                                ? 'Tidak Dinilai'
+                                                                ? '0%'
                                                                 : info.required
                                                                   ? 'Wajib'
-                                                                  : 'Opsional (>0%)'}
+                                                                  : 'Opsional'}
                                                         </span>
                                                     </div>
-                                                    <div className="mt-2 flex items-baseline justify-between gap-2">
+                                                    <div className="mt-1.5 flex items-baseline justify-between gap-2">
                                                         <p
-                                                            className={`text-2xl font-bold tracking-tight tabular-nums ${
+                                                            className={`text-xl font-bold tracking-tight tabular-nums ${
                                                                 isUnused
                                                                     ? 'text-slate-400'
                                                                     : 'text-slate-900'
@@ -1911,45 +1854,29 @@ export default function KpiIndex({
                                                         {!isUnused && (
                                                             <span className="text-[11px] text-slate-500 tabular-nums">
                                                                 {srcIndCount > 0
-                                                                    ? `${srcIndCount} indikator aktif`
-                                                                    : 'Standar sistem'}
+                                                                    ? `${srcIndCount} aspek`
+                                                                    : 'Standar'}
                                                             </span>
                                                         )}
                                                     </div>
-                                                    <p className="mt-1 text-[11px] text-slate-500 leading-snug">
-                                                        {src.plainDescription(smvEnabled)}
-                                                    </p>
                                                 </div>
                                             );
                                         })}
-                                    </div>
-
-                                    <div className="rounded-lg bg-slate-50 border border-[#E4E7EC] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                                        <span>
-                                            <strong>Aturan Adil:</strong> Jika sumber bertanda{' '}
-                                            <em className="pr-0.5">Wajib Diisi</em> belum lengkap datanya, nilai
-                                            karyawan berstatus <strong>PENDING</strong> (tidak
-                                            pernah dianggap 0).
-                                        </span>
-                                        <span className="font-semibold text-emerald-700 tabular-nums shrink-0">
-                                            Total Bobot: {activeWeightSum}%
-                                        </span>
                                     </div>
                                 </div>
 
                                 {/* Card 2: Plain-Language Active Indicators & Formulas (Grouped by Module) */}
                                 <div className="bg-white rounded-xl border border-[#E4E7EC] overflow-hidden">
                                     <div className="px-5 py-4 border-b border-[#E4E7EC] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                        <div>
+                                        <div className="flex items-center gap-2">
                                             <h3 className="text-sm font-semibold text-slate-900">
                                                 2. Rincian Aspek yang Dinilai (
                                                 {activeIndicatorsAll.length} Indikator Aktif)
                                             </h3>
-                                            <p className="text-xs text-slate-500 mt-0.5">
-                                                Setiap indikator dihitung otomatis dari data
-                                                operasional aktual — indikator lama yang telah
-                                                diganti tersimpan aman di arsip.
-                                            </p>
+                                            <InfoTooltip
+                                                wide
+                                                text="Klik atau arahkan kursor ke ikon tanda seru (!) di sebelah setiap indikator untuk melihat secara jelas dari mana datanya diambil dan bagaimana cara perhitungannya."
+                                            />
                                         </div>
                                         <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
                                             {archivedIndicatorsAll.length > 0 && (
@@ -2116,39 +2043,59 @@ export default function KpiIndex({
                                                                 0;
                                                             const effectivePct =
                                                                 (gSrcWeight * indW) / 100;
-                                                            const isExpanded = Boolean(
-                                                                expandedFormulaIds[ind.id],
-                                                            );
                                                             const srcMeta =
                                                                 SOURCE_META_MAP[ind.source_module];
+                                                            const humanInfo =
+                                                                getIndicatorHumanExplanation(
+                                                                    ind,
+                                                                    smvEnabled,
+                                                                );
 
                                                             return (
                                                                 <div
                                                                     key={ind.id}
-                                                                    className="px-5 py-4 hover:bg-slate-50/60 transition-colors"
+                                                                    className="px-5 py-3 hover:bg-slate-50/60 transition-colors"
                                                                 >
-                                                                    <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-                                                                        {/* Left: Human Name, Explanation & Plain Data Source */}
-                                                                        <div className="min-w-0 flex-1 space-y-1">
-                                                                            <div className="flex items-center gap-2 flex-wrap">
-                                                                                <span
-                                                                                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${
-                                                                                        srcMeta?.badgeClasses ??
-                                                                                        'bg-slate-100 text-slate-700 ring-slate-300'
-                                                                                    }`}
-                                                                                >
-                                                                                    {srcMeta?.shortLabel ??
-                                                                                        ind.source_label}
-                                                                                </span>
+                                                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                                        {/* Left: Clean Name + Human Tooltip + Concise Source */}
+                                                                        <div className="min-w-0 flex-1 space-y-0.5">
+                                                                            <div className="flex items-center gap-1.5 flex-wrap">
                                                                                 <span className="text-sm font-semibold text-slate-900">
                                                                                     {ind.name}
                                                                                 </span>
+                                                                                <InfoTooltip
+                                                                                    wide
+                                                                                    label={`Penjelasan penilaian ${ind.name}`}
+                                                                                    text={
+                                                                                        <div className="space-y-1.5">
+                                                                                            <p className="font-semibold text-white">
+                                                                                                {ind.name}
+                                                                                            </p>
+                                                                                            <p>
+                                                                                                <span className="font-semibold text-sky-300">
+                                                                                                    Diambil dari:{' '}
+                                                                                                </span>
+                                                                                                {humanInfo.sumber}
+                                                                                            </p>
+                                                                                            <p>
+                                                                                                <span className="font-semibold text-emerald-300">
+                                                                                                    Cara penilaian:{' '}
+                                                                                                </span>
+                                                                                                {humanInfo.caraHitung}
+                                                                                            </p>
+                                                                                            {humanInfo.catatan && (
+                                                                                                <p className="text-amber-200">
+                                                                                                    Catatan: {humanInfo.catatan}
+                                                                                                </p>
+                                                                                            )}
+                                                                                        </div>
+                                                                                    }
+                                                                                />
                                                                                 <span className="font-mono text-[10px] text-slate-400">
                                                                                     {ind.code}
                                                                                 </span>
                                                                                 {ind.applicable_position_name && (
                                                                                     <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                                                                                        Jabatan:{' '}
                                                                                         {
                                                                                             ind.applicable_position_name
                                                                                         }
@@ -2156,119 +2103,44 @@ export default function KpiIndex({
                                                                                 )}
                                                                             </div>
 
-                                                                            {ind.description && (
-                                                                                <p className="text-xs text-slate-600 leading-relaxed">
-                                                                                    {
-                                                                                        ind.description
-                                                                                    }
-                                                                                </p>
-                                                                            )}
-
-                                                                            <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
-                                                                                <span className="inline-flex items-center gap-1">
-                                                                                    <Database
-                                                                                        className="w-3 h-3 text-slate-400 shrink-0"
-                                                                                        aria-hidden="true"
-                                                                                    />
-                                                                                    <span>
-                                                                                        Data:{' '}
-                                                                                        <strong className="font-medium text-slate-700">
-                                                                                            {humanizeDataSource(
-                                                                                                ind.data_source,
-                                                                                            )}
-                                                                                        </strong>
-                                                                                    </span>
+                                                                            <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                                                                                <Database
+                                                                                    className="w-3 h-3 text-slate-400 shrink-0"
+                                                                                    aria-hidden="true"
+                                                                                />
+                                                                                <span className="truncate">
+                                                                                    {humanizeDataSource(
+                                                                                        ind.data_source,
+                                                                                    )}
                                                                                 </span>
-                                                                                {ind.formula_expression && (
-                                                                                    <>
-                                                                                        <span className="inline-flex items-center gap-1">
-                                                                                            <Calculator
-                                                                                                className="w-3 h-3 text-slate-400 shrink-0"
-                                                                                                aria-hidden="true"
-                                                                                            />
-                                                                                            <span>
-                                                                                                Metode:{' '}
-                                                                                                <strong className="font-medium text-slate-700">
-                                                                                                    {ind.formula_type_label ??
-                                                                                                        ind.formula_type}
-                                                                                                </strong>
-                                                                                            </span>
-                                                                                        </span>
-                                                                                        <button
-                                                                                            type="button"
-                                                                                            onClick={() =>
-                                                                                                setExpandedFormulaIds(
-                                                                                                    (
-                                                                                                        prev,
-                                                                                                    ) => ({
-                                                                                                        ...prev,
-                                                                                                        [ind.id]:
-                                                                                                            !prev[
-                                                                                                                ind
-                                                                                                                    .id
-                                                                                                            ],
-                                                                                                    }),
-                                                                                                )
-                                                                                            }
-                                                                                            className="text-[#1E4D8C] hover:underline font-medium cursor-pointer"
-                                                                                        >
-                                                                                            {isExpanded
-                                                                                                ? 'Sembunyikan rumus'
-                                                                                                : 'Lihat rumus teknis'}
-                                                                                        </button>
-                                                                                    </>
-                                                                                )}
                                                                             </div>
-
-                                                                            {isExpanded &&
-                                                                                ind.formula_expression && (
-                                                                                    <div className="mt-2 rounded-lg bg-slate-900 text-emerald-300 px-3 py-2 text-[11px] font-mono overflow-x-auto">
-                                                                                        <span className="text-slate-400 select-none">
-                                                                                            v
-                                                                                            {ind.formula_version ??
-                                                                                                ind.version}{' '}
-                                                                                            ·{' '}
-                                                                                        </span>
-                                                                                        {
-                                                                                            ind.formula_expression
-                                                                                        }
-                                                                                    </div>
-                                                                                )}
                                                                         </div>
 
                                                                         {/* Right: Weight, Effective Contribution & Actions */}
-                                                                        <div className="flex items-center md:flex-col md:items-end justify-between gap-2 shrink-0">
-                                                                            <div className="text-left md:text-right">
+                                                                        <div className="flex items-center gap-3 shrink-0">
+                                                                            <div className="text-left sm:text-right">
                                                                                 <p className="text-sm font-bold font-mono text-slate-900 tabular-nums">
                                                                                     {formatPct(
                                                                                         indW,
                                                                                     )}
-                                                                                    %{' '}
-                                                                                    <span className="text-[11px] font-sans font-normal text-slate-500">
-                                                                                        di{' '}
-                                                                                        {srcMeta?.shortLabel ??
-                                                                                            ind.source_label}
-                                                                                    </span>
+                                                                                    %
                                                                                 </p>
                                                                                 {gSrcWeight > 0 ? (
-                                                                                    <p className="text-[11px] text-emerald-700 font-medium tabular-nums">
+                                                                                    <p className="text-[10px] text-emerald-700 font-medium tabular-nums">
                                                                                         ≈{' '}
                                                                                         {formatPct(
                                                                                             effectivePct,
                                                                                         )}
-                                                                                        % dari Nilai
-                                                                                        Akhir
+                                                                                        % akhir
                                                                                     </p>
                                                                                 ) : (
-                                                                                    <p className="text-[11px] text-slate-400">
-                                                                                        Tidak
-                                                                                        dihitung
-                                                                                        (sumber 0%)
+                                                                                    <p className="text-[10px] text-slate-400">
+                                                                                        0% akhir
                                                                                     </p>
                                                                                 )}
                                                                             </div>
 
-                                                                            <div className="inline-flex items-center gap-1.5">
+                                                                            <div className="inline-flex items-center gap-1">
                                                                                 <button
                                                                                     type="button"
                                                                                     onClick={() =>
@@ -2277,7 +2149,7 @@ export default function KpiIndex({
                                                                                         )
                                                                                     }
                                                                                     className="inline-flex items-center gap-1 rounded-md border border-[#E4E7EC] bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
-                                                                                    title="Lihat Riwayat Versi Rumus"
+                                                                                    title="Lihat Riwayat Versi"
                                                                                 >
                                                                                     <History
                                                                                         className="w-3 h-3"
@@ -2301,7 +2173,7 @@ export default function KpiIndex({
                                                                                                 )
                                                                                             }
                                                                                             className="inline-flex items-center gap-1 rounded-md border border-[#C7DCF5] bg-[#EEF4FC] px-2.5 py-1 text-[11px] font-semibold text-[#1E4D8C] hover:bg-[#DCEAF9] cursor-pointer"
-                                                                                            title="Atur Cara Penilaian Indikator Ini"
+                                                                                            title={`Atur cara penilaian ${ind.name} (${srcMeta?.shortLabel ?? ind.source_label})`}
                                                                                         >
                                                                                             <SlidersHorizontal
                                                                                                 className="w-3 h-3"
@@ -2309,7 +2181,6 @@ export default function KpiIndex({
                                                                                             />
                                                                                             <span>
                                                                                                 Atur
-                                                                                                Aturan
                                                                                             </span>
                                                                                         </button>
                                                                                         <button

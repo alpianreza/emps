@@ -1,6 +1,6 @@
 import { Head, router, usePage } from '@inertiajs/react';
-import { Search, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, Search, X } from 'lucide-react';
+import { Fragment, useMemo, useState } from 'react';
 import AppHeader from '../../components/AppHeader';
 import InfoTooltip from '../../components/InfoTooltip';
 import Modal from '../../components/Modal';
@@ -90,6 +90,42 @@ const JOB_FAMILIES = [
     'general',
 ];
 
+const JOB_FAMILY_LABELS: Record<string, string> = {
+    production_sewing: 'Produksi Sewing',
+    production_cutting: 'Produksi Cutting',
+    production_finishing: 'Produksi Finishing',
+    production_packing: 'Produksi Packing',
+    qc_inspector: 'Kualitas / QC',
+    ie_staff: 'IE & Skill',
+    maintenance_tech: 'Mekanik / Maintenance',
+    warehouse_staff: 'Gudang / Warehouse',
+    sample_maker: 'Sample',
+    ppic_staff: 'PPIC',
+    hrd_staff: 'HRD',
+    hse_officer: 'K3 / HSE',
+    security: 'Keamanan',
+    admin_staff: 'Administrasi',
+    general_affairs: 'Umum / GA',
+    general: 'Umum',
+};
+
+function jobFamilyLabel(key: string): string {
+    return JOB_FAMILY_LABELS[key] ?? key.replace(/_/g, ' ');
+}
+
+interface GroupedPosition {
+    key: string;
+    name: string;
+    job_family: string;
+    level: number;
+    total_active_employees: number;
+    department_count: number;
+    department_preview: string;
+    active_rows: number;
+    total_rows: number;
+    items: PositionRow[];
+}
+
 export default function OrganizationIndex({
     canManage,
     filters,
@@ -105,6 +141,9 @@ export default function OrganizationIndex({
 
     const [search, setSearch] = useState(filters.search);
     const [showEmptyDepts, setShowEmptyDepts] = useState(false);
+    const [groupPositions, setGroupPositions] = useState(true);
+    const [showEmptyPositions, setShowEmptyPositions] = useState(false);
+    const [expandedPosKeys, setExpandedPosKeys] = useState<Record<string, boolean>>({});
     const [modal, setModal] = useState<ModalMode>(null);
     const [busy, setBusy] = useState(false);
 
@@ -118,6 +157,78 @@ export default function OrganizationIndex({
                 ? departments
                 : departments.filter((d) => d.active_employees_count > 0),
         [departments, showEmptyDepts],
+    );
+
+    const allGroupedPositions = useMemo<GroupedPosition[]>(() => {
+        const map = new Map<string, PositionRow[]>();
+        for (const p of positions) {
+            const key = p.name.trim().toUpperCase();
+            const bucket = map.get(key);
+            if (bucket) bucket.push(p);
+            else map.set(key, [p]);
+        }
+
+        const groups: GroupedPosition[] = [];
+        for (const [key, items] of map.entries()) {
+            const sorted = [...items].sort(
+                (a, b) =>
+                    b.active_employees_count - a.active_employees_count ||
+                    a.department_name.localeCompare(b.department_name),
+            );
+            const primary = sorted[0];
+            const totalActive = items.reduce((sum, x) => sum + x.active_employees_count, 0);
+            const uniqueDepts = Array.from(
+                new Set(items.map((x) => x.department_name).filter(Boolean)),
+            );
+            const preview =
+                uniqueDepts.length <= 2
+                    ? uniqueDepts.join(', ')
+                    : `${uniqueDepts.slice(0, 2).join(', ')} +${uniqueDepts.length - 2} lainnya`;
+            groups.push({
+                key,
+                name: primary.name.trim(),
+                job_family: primary.job_family,
+                level: primary.level,
+                total_active_employees: totalActive,
+                department_count: uniqueDepts.length,
+                department_preview: preview,
+                active_rows: items.filter((x) => x.is_active).length,
+                total_rows: items.length,
+                items: sorted,
+            });
+        }
+
+        return groups.sort(
+            (a, b) =>
+                b.total_active_employees - a.total_active_employees ||
+                a.name.localeCompare(b.name),
+        );
+    }, [positions]);
+
+    const emptyGroupedPosCount = useMemo(
+        () => allGroupedPositions.filter((g) => g.total_active_employees <= 0).length,
+        [allGroupedPositions],
+    );
+
+    const visibleGroupedPositions = useMemo(
+        () =>
+            showEmptyPositions
+                ? allGroupedPositions
+                : allGroupedPositions.filter((g) => g.total_active_employees > 0),
+        [allGroupedPositions, showEmptyPositions],
+    );
+
+    const emptyFlatPosCount = useMemo(
+        () => positions.filter((p) => p.active_employees_count <= 0).length,
+        [positions],
+    );
+
+    const visibleFlatPositions = useMemo(
+        () =>
+            showEmptyPositions
+                ? positions
+                : positions.filter((p) => p.active_employees_count > 0),
+        [positions, showEmptyPositions],
     );
 
     // Form state shared cleanly across modal types
@@ -278,7 +389,7 @@ export default function OrganizationIndex({
     const tabs = [
         { id: 'departments', label: `Departemen (${visibleDepartments.length})` },
         { id: 'sections', label: `Bagian / Section (${sections.length})` },
-        { id: 'positions', label: `Jabatan (${positions.length})` },
+        { id: 'positions', label: `Jabatan (${visibleGroupedPositions.length})` },
         { id: 'locations', label: `Lokasi Kerja (${locations.length})` },
     ];
 
@@ -355,6 +466,39 @@ export default function OrganizationIndex({
                                             ? `Sembunyikan departemen kosong (${emptyDeptCount})`
                                             : `Tampilkan departemen kosong (${emptyDeptCount})`}
                                     </button>
+                                )}
+                                {filters.tab === 'positions' && (
+                                    <>
+                                        <button
+                                            type="button"
+                                            onClick={() => setGroupPositions((v) => !v)}
+                                            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                                                !groupPositions
+                                                    ? 'border-[#1E4D8C] bg-[#EEF4FC] text-[#1E4D8C]'
+                                                    : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                                            }`}
+                                        >
+                                            {groupPositions
+                                                ? `Lihat per Departemen (${visibleFlatPositions.length})`
+                                                : `Ringkas per Jabatan (${visibleGroupedPositions.length})`}
+                                        </button>
+                                        {(groupPositions ? emptyGroupedPosCount : emptyFlatPosCount) >
+                                            0 && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowEmptyPositions((v) => !v)}
+                                                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                                                    showEmptyPositions
+                                                        ? 'border-[#1E4D8C] bg-[#EEF4FC] text-[#1E4D8C]'
+                                                        : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                                                }`}
+                                            >
+                                                {showEmptyPositions
+                                                    ? `Sembunyikan kosong (${groupPositions ? emptyGroupedPosCount : emptyFlatPosCount})`
+                                                    : `Tampilkan kosong (${groupPositions ? emptyGroupedPosCount : emptyFlatPosCount})`}
+                                            </button>
+                                        )}
+                                    </>
                                 )}
                                 <div className="relative flex items-center">
                                     <Search
@@ -548,66 +692,231 @@ export default function OrganizationIndex({
                         {/* Positions Table */}
                         {filters.tab === 'positions' && (
                             <div className="overflow-x-auto">
-                                <table className="w-full text-left text-xs">
-                                    <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                                        <tr>
-                                            <th className="px-4 py-3">Kode</th>
-                                            <th className="px-4 py-3">Nama Jabatan</th>
-                                            <th className="px-4 py-3">Departemen</th>
-                                            <th className="px-4 py-3">Job Family</th>
-                                            <th className="px-4 py-3 text-center">Lv</th>
-                                            <th className="px-4 py-3 text-center">Aktif</th>
-                                            {canManage && <th className="px-4 py-3 text-right">Aksi</th>}
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-100">
-                                        {positions.map((p) => (
-                                            <tr key={p.id} className="hover:bg-slate-50/70">
-                                                <td className="px-4 py-2.5 font-mono text-[11px] text-indigo-700">
-                                                    {p.code}
-                                                </td>
-                                                <td className="px-4 py-2.5 font-semibold text-slate-900">
-                                                    {p.name}
-                                                </td>
-                                                <td className="px-4 py-2.5 text-slate-600">
-                                                    {p.department_name}
-                                                    {p.section_name ? ` / ${p.section_name}` : ''}
-                                                </td>
-                                                <td className="px-4 py-2.5 font-mono text-[11px] text-slate-600">
-                                                    {p.job_family}
-                                                </td>
-                                                <td className="px-4 py-2.5 text-center font-mono">
-                                                    L{p.level}
-                                                </td>
-                                                <td className="px-4 py-2.5 text-center font-mono tabular-nums">
-                                                    {p.active_employees_count}
-                                                </td>
-                                                {canManage && (
-                                                    <td className="px-4 py-2.5 text-right space-x-2">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => openEditPosition(p)}
-                                                            className="text-indigo-600 hover:underline font-medium cursor-pointer"
-                                                        >
-                                                            Ubah
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() =>
-                                                                toggleStatus(
-                                                                    `/organization/positions/${p.id}/toggle`,
-                                                                )
-                                                            }
-                                                            className="text-slate-600 hover:underline font-medium cursor-pointer"
-                                                        >
-                                                            {p.is_active ? 'Nonaktifkan' : 'Aktifkan'}
-                                                        </button>
-                                                    </td>
-                                                )}
+                                {groupPositions ? (
+                                    <table className="w-full text-left text-xs">
+                                        <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                            <tr>
+                                                <th className="px-4 py-3">
+                                                    <span className="inline-flex items-center gap-1.5">
+                                                        <span>Nama Jabatan</span>
+                                                        <InfoTooltip text="Jabatan dengan nama yang sama di berbagai departemen/line digabung jadi 1 baris agar jumlah jabatan mudah dihitung. Klik baris untuk melihat rincian per departemen." />
+                                                    </span>
+                                                </th>
+                                                <th className="px-4 py-3">Rumpun Jabatan</th>
+                                                <th className="px-4 py-3 text-center">Level</th>
+                                                <th className="px-4 py-3">Penempatan Departemen</th>
+                                                <th className="px-4 py-3 text-center">Karyawan Aktif</th>
+                                                <th className="px-4 py-3 text-right">Rincian</th>
                                             </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {visibleGroupedPositions.length === 0 ? (
+                                                <tr>
+                                                    <td
+                                                        colSpan={6}
+                                                        className="px-4 py-8 text-center text-slate-500"
+                                                    >
+                                                        Tidak ada jabatan yang cocok dengan pencarian.
+                                                    </td>
+                                                </tr>
+                                            ) : (
+                                                visibleGroupedPositions.map((g) => {
+                                                    const isOpen = Boolean(expandedPosKeys[g.key]);
+                                                    return (
+                                                        <Fragment key={g.key}>
+                                                            <tr
+                                                                onClick={() =>
+                                                                    setExpandedPosKeys((prev) => ({
+                                                                        ...prev,
+                                                                        [g.key]: !prev[g.key],
+                                                                    }))
+                                                                }
+                                                                className="hover:bg-slate-50/80 cursor-pointer"
+                                                            >
+                                                                <td className="px-4 py-2.5 font-semibold text-slate-900">
+                                                                    <div className="flex items-center gap-2">
+                                                                        {isOpen ? (
+                                                                            <ChevronDown
+                                                                                className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                                                                                aria-hidden="true"
+                                                                            />
+                                                                        ) : (
+                                                                            <ChevronRight
+                                                                                className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                                                                                aria-hidden="true"
+                                                                            />
+                                                                        )}
+                                                                        <span>{g.name}</span>
+                                                                    </div>
+                                                                </td>
+                                                                <td className="px-4 py-2.5 text-slate-600">
+                                                                    {jobFamilyLabel(g.job_family)}
+                                                                </td>
+                                                                <td className="px-4 py-2.5 text-center font-mono text-slate-600">
+                                                                    L{g.level}
+                                                                </td>
+                                                                <td className="px-4 py-2.5 text-slate-600">
+                                                                    <span className="font-medium text-slate-800">
+                                                                        {g.department_count} dept
+                                                                    </span>
+                                                                    <span className="text-slate-400 mx-1">·</span>
+                                                                    <span className="text-[11px] text-slate-500">
+                                                                        {g.department_preview}
+                                                                    </span>
+                                                                </td>
+                                                                <td className="px-4 py-2.5 text-center font-mono font-semibold tabular-nums text-slate-900">
+                                                                    {g.total_active_employees.toLocaleString('id-ID')}
+                                                                </td>
+                                                                <td className="px-4 py-2.5 text-right">
+                                                                    <span className="text-[#1E4D8C] hover:underline font-medium">
+                                                                        {isOpen
+                                                                            ? 'Tutup'
+                                                                            : `${g.total_rows} unit`}
+                                                                    </span>
+                                                                </td>
+                                                            </tr>
+                                                            {isOpen && (
+                                                                <tr key={`${g.key}-detail`} className="bg-slate-50/70">
+                                                                    <td colSpan={6} className="px-6 py-3">
+                                                                        <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                                                                            <table className="w-full text-left text-[11px]">
+                                                                                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500">
+                                                                                    <tr>
+                                                                                        <th className="px-3 py-2">Kode</th>
+                                                                                        <th className="px-3 py-2">Departemen / Bagian</th>
+                                                                                        <th className="px-3 py-2 text-center">Karyawan Aktif</th>
+                                                                                        <th className="px-3 py-2 text-center">Status</th>
+                                                                                        {canManage && (
+                                                                                            <th className="px-3 py-2 text-right">Aksi</th>
+                                                                                        )}
+                                                                                    </tr>
+                                                                                </thead>
+                                                                                <tbody className="divide-y divide-slate-100">
+                                                                                    {g.items.map((p) => (
+                                                                                        <tr key={p.id} className="hover:bg-slate-50/60">
+                                                                                            <td className="px-3 py-2 font-mono text-indigo-700">
+                                                                                                {p.code}
+                                                                                            </td>
+                                                                                            <td className="px-3 py-2 text-slate-700">
+                                                                                                {p.department_name}
+                                                                                                {p.section_name ? ` / ${p.section_name}` : ''}
+                                                                                            </td>
+                                                                                            <td className="px-3 py-2 text-center font-mono tabular-nums">
+                                                                                                {p.active_employees_count}
+                                                                                            </td>
+                                                                                            <td className="px-3 py-2 text-center">
+                                                                                                <span
+                                                                                                    className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                                                                                        p.is_active
+                                                                                                            ? 'bg-emerald-50 text-emerald-700'
+                                                                                                            : 'bg-slate-100 text-slate-500'
+                                                                                                    }`}
+                                                                                                >
+                                                                                                    {p.is_active ? 'Aktif' : 'Nonaktif'}
+                                                                                                </span>
+                                                                                            </td>
+                                                                                            {canManage && (
+                                                                                                <td className="px-3 py-2 text-right space-x-2">
+                                                                                                    <button
+                                                                                                        type="button"
+                                                                                                        onClick={(e) => {
+                                                                                                            e.stopPropagation();
+                                                                                                            openEditPosition(p);
+                                                                                                        }}
+                                                                                                        className="text-indigo-600 hover:underline font-medium cursor-pointer"
+                                                                                                    >
+                                                                                                        Ubah
+                                                                                                    </button>
+                                                                                                    <button
+                                                                                                        type="button"
+                                                                                                        onClick={(e) => {
+                                                                                                            e.stopPropagation();
+                                                                                                            toggleStatus(
+                                                                                                                `/organization/positions/${p.id}/toggle`,
+                                                                                                            );
+                                                                                                        }}
+                                                                                                        className="text-slate-600 hover:underline font-medium cursor-pointer"
+                                                                                                    >
+                                                                                                        {p.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                                                                                                    </button>
+                                                                                                </td>
+                                                                                            )}
+                                                                                        </tr>
+                                                                                    ))}
+                                                                                </tbody>
+                                                                            </table>
+                                                                        </div>
+                                                                    </td>
+                                                                </tr>
+                                                            )}
+                                                        </Fragment>
+                                                    );
+                                                })
+                                            )}
+                                        </tbody>
+                                    </table>
+                                ) : (
+                                    <table className="w-full text-left text-xs">
+                                        <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                                            <tr>
+                                                <th className="px-4 py-3">Kode</th>
+                                                <th className="px-4 py-3">Nama Jabatan</th>
+                                                <th className="px-4 py-3">Departemen</th>
+                                                <th className="px-4 py-3">Rumpun Jabatan</th>
+                                                <th className="px-4 py-3 text-center">Lv</th>
+                                                <th className="px-4 py-3 text-center">Aktif</th>
+                                                {canManage && <th className="px-4 py-3 text-right">Aksi</th>}
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {visibleFlatPositions.map((p) => (
+                                                <tr key={p.id} className="hover:bg-slate-50/70">
+                                                    <td className="px-4 py-2.5 font-mono text-[11px] text-indigo-700">
+                                                        {p.code}
+                                                    </td>
+                                                    <td className="px-4 py-2.5 font-semibold text-slate-900">
+                                                        {p.name}
+                                                    </td>
+                                                    <td className="px-4 py-2.5 text-slate-600">
+                                                        {p.department_name}
+                                                        {p.section_name ? ` / ${p.section_name}` : ''}
+                                                    </td>
+                                                    <td className="px-4 py-2.5 text-slate-600">
+                                                        {jobFamilyLabel(p.job_family)}
+                                                    </td>
+                                                    <td className="px-4 py-2.5 text-center font-mono">
+                                                        L{p.level}
+                                                    </td>
+                                                    <td className="px-4 py-2.5 text-center font-mono tabular-nums">
+                                                        {p.active_employees_count}
+                                                    </td>
+                                                    {canManage && (
+                                                        <td className="px-4 py-2.5 text-right space-x-2">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openEditPosition(p)}
+                                                                className="text-indigo-600 hover:underline font-medium cursor-pointer"
+                                                            >
+                                                                Ubah
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    toggleStatus(
+                                                                        `/organization/positions/${p.id}/toggle`,
+                                                                    )
+                                                                }
+                                                                className="text-slate-600 hover:underline font-medium cursor-pointer"
+                                                            >
+                                                                {p.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                                                            </button>
+                                                        </td>
+                                                    )}
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                )}
                             </div>
                         )}
 

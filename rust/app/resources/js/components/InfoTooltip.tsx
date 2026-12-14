@@ -5,6 +5,7 @@ export interface InfoTooltipProps {
     text: ReactNode;
     label?: string;
     className?: string;
+    wide?: boolean;
 }
 
 /**
@@ -15,6 +16,7 @@ export default function InfoTooltip({
     text,
     label = 'Informasi',
     className = '',
+    wide = false,
 }: InfoTooltipProps) {
     const [open, setOpen] = useState(false);
     const [pos, setPos] = useState<{ top: number; left: number; above: boolean } | null>(null);
@@ -41,7 +43,7 @@ export default function InfoTooltip({
         const btn = btnRef.current;
         if (!btn) return;
         const rect = btn.getBoundingClientRect();
-        const maxWidth = 288;
+        const maxWidth = wide ? 360 : 288;
         const vw = window.innerWidth;
         const vh = window.innerHeight;
         const estHeight = popRef.current?.offsetHeight ?? 96;
@@ -55,7 +57,7 @@ export default function InfoTooltip({
         if (left + maxWidth > vw - 12) left = Math.max(12, vw - maxWidth - 12);
 
         setPos({ top, left, above });
-    }, []);
+    }, [wide]);
 
     useLayoutEffect(() => {
         if (!open) return;
@@ -135,7 +137,7 @@ export default function InfoTooltip({
                             left: pos.left,
                             transform: pos.above ? 'translateY(-100%)' : undefined,
                             width: 'max-content',
-                            maxWidth: 288,
+                            maxWidth: wide ? 360 : 288,
                         }}
                         className="z-[200] rounded-lg border border-slate-700/80 bg-slate-900 px-3 py-2 text-[11px] font-normal leading-relaxed text-slate-100 shadow-lg"
                     >
