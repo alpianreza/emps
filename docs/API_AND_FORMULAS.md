@@ -109,7 +109,7 @@ Normalisasi otomatis jika masa kerja `< 3` tahun:
 | `GET` | `/my-profile` | `auth` | Akses mandiri karyawan ke profil & histori dirinya sendiri |
 | `GET` | `/organization` | `auth`, `can:organization.view` | Manajemen dinamis Departemen, Section, Jabatan, & Lokasi Kerja (Phase 2) |
 | `GET` | `/kpi` | `auth`, `can:kpi.view` | Konfigurasi Profil KPI, Bobot Berversi (100%), Indikator & Version History Formula (Phase 2) |
-| `GET` | `/hrd` | `auth`, `can:hrd.view` | Pusat Penilaian HRD Otomatis (7 Indikator), Absensi, Impor Fingerprint CSV, Cuti, SP Resmi, & Pelatihan (Phase 3) |
+| `GET` | `/hrd` | `auth`, `can:hrd.view` | Pusat Penilaian HRD Otomatis (5 Indikator: ATT 40%, PNC 20%, DSP 20%, WHC 10%, TRN tambahan 10% — baseline 0 bila belum pernah pelatihan), Absensi, Impor Fingerprint CSV, Cuti, SP Resmi, & Pelatihan (Phase 3) |
 | `GET` | `/hrd/fingerprint-template` | `auth`, `can:hrd.view` | Unduh template CSV impor log fingerprint |
 | `GET` | `/hrd/leaves/{leave}/document` | `auth`, Policy `view` | Unduh lampiran surat cuti / surat dokter terotorisasi |
 | `GET` | `/hrd/disciplinary/{record}/document` | `auth`, Policy `view` | Unduh scan dokumen SP resmi terotorisasi |

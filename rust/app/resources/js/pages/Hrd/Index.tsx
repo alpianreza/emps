@@ -265,7 +265,7 @@ interface PageProps {
 }
 
 const TABS = [
-    { id: 'scores', label: 'Skor 7-Indikator' },
+    { id: 'scores', label: 'Skor Indikator HRD' },
     { id: 'attendance', label: 'Log Absensi' },
     { id: 'leaves', label: 'Cuti & Sakit Resmi' },
     { id: 'disciplinary', label: 'Disiplin (SP)' },

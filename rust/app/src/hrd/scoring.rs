@@ -353,7 +353,7 @@ fn compute_three_tier_training_score(entries: &[TrainingEntry], cfg: TrainingRul
     }
 }
 
-/// Evaluate all 7 HRD indicators for a single employee in `[period_start, period_end]`.
+/// Evaluate all active HRD indicators for a single employee in `[period_start, period_end]`.
 pub async fn evaluate_employee(
     employee_id: i64,
     period_start: NaiveDate,
@@ -363,7 +363,7 @@ pub async fn evaluate_employee(
     Ok(map.remove(&employee_id))
 }
 
-/// Evaluate all 7 HRD indicators for any batch of employees in a constant number of
+/// Evaluate all active HRD indicators for any batch of employees in a constant number of
 /// PostgreSQL queries, using exact fixed-point decimal arithmetic matching PHP `bcmath`.
 pub async fn evaluate_employees_batch(
     employee_ids: &[i64],

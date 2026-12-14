@@ -17,7 +17,7 @@
 
 | Sumber Penilaian | Bobot Final | Indikator Aktif di Skor | Catatan Utama untuk Tim Input |
 |---|---:|---|---|
-| **HRD** | **20%** | 7 indikator HRD baku *(tidak berubah)* | Kehadiran, ketepatan waktu, disiplin SP, peraturan, pelatihan wajib (termasuk *Budaya Kerja 5R*), administrasi, jam kerja. |
+| **HRD** | **20%** | 5 indikator HRD (ATT 40%, PNC 20%, DSP 20%, WHC 10%, TRN 10%) | Kehadiran, ketepatan waktu, disiplin SP, jam kerja, dan pelatihan sebagai nilai tambahan (0 bila belum pernah ikut pelatihan). |
 | **Production** | **25%** | 1. Target Produksi (`45%`)<br>2. Produktivitas SMV Aktual (`35%`)<br>3. Kualitas Output / Rework (`20%`) | Input output aktual, rework, & jam kerja aktual (`effective + overtime`). **Downtime mesin & pindah operasi tidak memengaruhi skor.** |
 | **QC** | **20%** | 1. Persentase Defect Aktual (`50%`)<br>2. First Pass Yield Aktual (`30%`)<br>3. Persentase Rework Aktual (`20%`) | Cukup input jumlah diinspeksi, jumlah defect aktual, & rework aktual. Kategori/root cause opsional untuk laporan kualitas. Salah catat dikoreksi via status **Dibatalkan (Dismissed)**. |
 | **IE** | **15%** | 1. Standar Kompetensi L0–L4 (`40%`)<br>2. Penguasaan Mesin (`30%`)<br>3. Penguasaan Operasi (`30%`) | Cukup lakukan asesmen kompetensi berkala dengan bukti & verifikasi (`VERIFIED`). Tidak perlu input delta rumit atau sinkronisasi efisiensi agar penilaian lengkap. |

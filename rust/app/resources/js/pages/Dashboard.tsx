@@ -46,7 +46,7 @@ export default function Dashboard(props: PageProps) {
         { href: '/permanent-recommendations', title: 'Rekomendasi Karyawan Tetap (PKWTT)', desc: 'Gate 6 kriteria kelayakan objektif, keputusan manajemen & konversi kontrak PKWTT.', badge: 'Wave 5', show: can('kartap.view') },
         { href: '/ranking', title: 'Peringkat Kelompok Sejawat', desc: 'Kompetisi adil per departemen/bagian/jabatan; status PENDING dipisah tanpa 0.', badge: 'Wave 5', show: can('ranking.view') },
         { href: '/reports', title: 'Pusat Laporan Resmi (PDF & Excel)', desc: '9 paket ekspor resmi RPT-01..RPT-09 dengan metadata & hash SHA-256.', badge: 'Wave 5', show: can('reports.view') },
-        { href: '/hrd', title: 'Penilaian HRD (Data-Driven)', desc: 'Skor 7-indikator eksak, impor fingerprint CSV & Dry-Run rekap absen Excel.', badge: 'Wave 1', show: can('hrd.view') },
+        { href: '/hrd', title: 'Penilaian HRD (Data-Driven)', desc: 'Skor 5 indikator (Kehadiran, Ketepatan Waktu, Disiplin, Jam Kerja, Pelatihan tambahan), impor fingerprint CSV & Dry-Run rekap absen Excel.', badge: 'Wave 1', show: can('hrd.view') },
         { href: '/production', title: 'Penilaian Produksi & Line', desc: 'Pencapaian target & produktivitas manpower Line (Non-SMV) maupun Earned SMV.', badge: 'Wave 4', show: can('production.view') },
         { href: '/qc', title: 'Quality Control (QC)', desc: 'Defect aktual, First Pass Yield (FPY), & rework oleh Inspektor QC.', badge: 'Wave 4', show: can('qc.view') },
         { href: '/ie', title: 'IE & Skill Matrix (A–D)', desc: 'Asesmen kompetensi terverifikasi berkala & standar SMV.', badge: 'Wave 4', show: can('ie.view') },
