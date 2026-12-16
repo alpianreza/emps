@@ -95,18 +95,27 @@ pub async fn index(
         _ => "all",
     };
 
-    // Non-production / Office / Support departments (excluding factory production lines)
+    // Non-production / Office / Support departments (excluding factory production lines,
+    // and excluding QC Operators `POS-QC-OPERATOR` who are evaluated via `/qc?tab=operators` DHU).
     let dept_rows = db::query!(
         "SELECT d.id, d.code, d.name
          FROM departments d
          WHERE d.is_active = true
-           AND d.code NOT IN ('PROD', 'CUT', 'PCK', 'IRN', 'FIN', 'WSH', 'AWSH', 'SMP', 'QC')
+           AND d.code NOT IN ('PROD', 'CUT', 'PCK', 'IRN', 'FIN', 'WSH', 'AWSH', 'SMP')
            AND d.code NOT LIKE 'SEW-%'
            AND EXISTS (
                SELECT 1 FROM employees e
+               LEFT JOIN positions p ON p.id = e.position_id
                WHERE e.department_id = d.id
                  AND e.deleted_at IS NULL
                  AND e.employment_status IN ('active', 'probation')
+                 AND NOT (
+                     UPPER(d.code) = 'QC'
+                     AND (
+                         UPPER(COALESCE(p.code, '')) = 'POS-QC-OPERATOR'
+                         OR LOWER(TRIM(COALESCE(p.name, ''))) IN ('operator', 'operator qc', 'qc operator')
+                     )
+                 )
            )
          ORDER BY d.name ASC"
     )
@@ -135,11 +144,20 @@ pub async fn index(
                 COUNT(r.id) AS reviewed_cnt,
                 AVG(r.total_score)::numeric(6,2)::text AS avg_score
          FROM employees e
+         LEFT JOIN departments d ON d.id = e.department_id
+         LEFT JOIN positions p ON p.id = e.position_id
          LEFT JOIN office_performance_reviews r
            ON r.employee_id = e.id AND r.review_month = {ym} AND r.status = 'verified'
          WHERE e.deleted_at IS NULL
            AND e.employment_status IN ('active', 'probation')
            AND e.department_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({dept_ids_json} AS jsonb)))
+           AND NOT (
+               UPPER(COALESCE(d.code, '')) = 'QC'
+               AND (
+                   UPPER(COALESCE(p.code, '')) = 'POS-QC-OPERATOR'
+                   OR LOWER(TRIM(COALESCE(p.name, ''))) IN ('operator', 'operator qc', 'qc operator')
+               )
+           )
            AND (CAST({filter_dept} AS bigint) IS NULL OR e.department_id = CAST({filter_dept} AS bigint))
            AND (
                CAST({search_like} AS text) IS NULL
@@ -171,11 +189,20 @@ pub async fn index(
     let filtered_total: i64 = db::query!(
         "SELECT COUNT(*)
          FROM employees e
+         LEFT JOIN departments d ON d.id = e.department_id
+         LEFT JOIN positions p ON p.id = e.position_id
          LEFT JOIN office_performance_reviews r
            ON r.employee_id = e.id AND r.review_month = {ym} AND r.status = 'verified'
          WHERE e.deleted_at IS NULL
            AND e.employment_status IN ('active', 'probation')
            AND e.department_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({dept_ids_json} AS jsonb)))
+           AND NOT (
+               UPPER(COALESCE(d.code, '')) = 'QC'
+               AND (
+                   UPPER(COALESCE(p.code, '')) = 'POS-QC-OPERATOR'
+                   OR LOWER(TRIM(COALESCE(p.name, ''))) IN ('operator', 'operator qc', 'qc operator')
+               )
+           )
            AND (CAST({filter_dept} AS bigint) IS NULL OR e.department_id = CAST({filter_dept} AS bigint))
            AND (
                CAST({search_like} AS text) IS NULL
@@ -218,6 +245,13 @@ pub async fn index(
          WHERE e.deleted_at IS NULL
            AND e.employment_status IN ('active', 'probation')
            AND e.department_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({dept_ids_json} AS jsonb)))
+           AND NOT (
+               UPPER(COALESCE(d.code, '')) = 'QC'
+               AND (
+                   UPPER(COALESCE(p.code, '')) = 'POS-QC-OPERATOR'
+                   OR LOWER(TRIM(COALESCE(p.name, ''))) IN ('operator', 'operator qc', 'qc operator')
+               )
+           )
            AND (CAST({filter_dept} AS bigint) IS NULL OR e.department_id = CAST({filter_dept} AS bigint))
            AND (
                CAST({search_like} AS text) IS NULL

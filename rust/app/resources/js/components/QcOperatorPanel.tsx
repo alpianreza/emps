@@ -483,7 +483,7 @@ export default function QcOperatorPanel({
                 <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
                     <div className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
                         <span>Operator QC Dinilai</span>
-                        <InfoTooltip text="100% berbasis kualitas temuan defect (Endline + Finishing + Ukur) tanpa bobot absensi karena absen dinilai terpisah oleh HRD." />
+                        <InfoTooltip text="Khusus jabatan Operator QC (tidak termasuk SPV/Manager/Inhouse/Staf QC). 100% berbasis kualitas temuan defect (Endline + Finishing + Ukur) tanpa bobot absensi karena absen dinilai terpisah oleh HRD." />
                     </div>
                     <p className="mt-1 font-mono text-xl font-bold text-slate-900">
                         {s.scored_count}

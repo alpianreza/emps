@@ -323,7 +323,7 @@ async fn fetch_kpi_departments() -> laravel::Result<Vec<KpiDepartmentOption>> {
                 "KPI-IRONING" => 5,
                 "KPI-SAMPLE-ROOM" => 6,
                 "KPI-LAUNDRY" | "KPI-WASHING" => 7,
-                "KPI-QC" => 8,
+                "KPI-QC" | "KPI-QC-OPERATOR" => 8,
                 "KPI-IE" => 9,
                 _ => 50,
             };

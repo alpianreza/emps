@@ -3580,10 +3580,10 @@ async fn qc_operator_monthly_consolidation_new_hire_tolerance_and_kpi_qc_routing
     app: Application,
 ) -> laravel::Result<()> {
     let actor = User::factory().create().await?;
-    grant_permissions(&actor, &["qc.view", "qc.manage"]).await?;
+    grant_permissions(&actor, &["qc.view", "qc.manage", "hrd.view"]).await?;
     seed_core_org().await?;
 
-    // Seed QC Department + KPI-QC profile with QC 30% active
+    // Seed QC Department + distinct positions: Operator QC vs Spv. QC (non-operator)
     db::query!(
         "INSERT INTO departments (id, code, name, is_active)
          VALUES (70, 'QC', 'Quality Control', true)
@@ -3592,17 +3592,28 @@ async fn qc_operator_monthly_consolidation_new_hire_tolerance_and_kpi_qc_routing
     .statement()
     .await?;
 
-    let prof_id: i64 = db::query!(
-        "INSERT INTO assessment_profiles (code, name, job_family, department_id, version, effective_date, is_active, created_at, updated_at)
-         VALUES ('KPI-QC', 'Template KPI — Quality Control', 'qc', 70, 1, DATE '2023-01-01', true, NOW(), NOW())
-         ON CONFLICT (code) DO UPDATE SET department_id = 70, is_active = true
+    db::query!(
+        "INSERT INTO positions (id, department_id, code, name, job_family, is_active, created_at, updated_at)
+         VALUES
+           (701, 70, 'POS-QC-OPERATOR', 'Operator', 'qc_inspector', true, NOW(), NOW()),
+           (702, 70, 'POS-QC-SPV-QC', 'Spv. QC', 'qc_inspector', true, NOW(), NOW())
+         ON CONFLICT (id) DO NOTHING"
+    )
+    .statement()
+    .await?;
+
+    // Profile 1: KPI-QC-OPERATOR scoped strictly to position_id = 701 (POS-QC-OPERATOR)
+    let op_prof_id: i64 = db::query!(
+        "INSERT INTO assessment_profiles (code, name, job_family, department_id, position_id, version, effective_date, is_active, created_at, updated_at)
+         VALUES ('KPI-QC-OPERATOR', 'Template KPI — Operator QC (DHU 100% Kualitas)', 'qc', 70, 701, 1, DATE '2023-01-01', true, NOW(), NOW())
+         ON CONFLICT (code) DO UPDATE SET department_id = 70, position_id = 701, is_active = true
          RETURNING id"
     )
     .scalar()
     .await?
-    .expect("kpi-qc profile");
+    .expect("kpi-qc-operator profile");
 
-    db::query!("DELETE FROM assessment_weights WHERE assessment_profile_id = {prof_id}")
+    db::query!("DELETE FROM assessment_weights WHERE assessment_profile_id = {op_prof_id}")
         .delete()
         .await?;
     for (mod_name, wt, req) in [
@@ -3616,7 +3627,38 @@ async fn qc_operator_monthly_consolidation_new_hire_tolerance_and_kpi_qc_routing
         db::query!(
             "INSERT INTO assessment_weights
                 (assessment_profile_id, source_module, weight_pct, is_required, version, effective_date, is_active, created_at, updated_at)
-             VALUES ({prof_id}, {mod_name}, CAST({wt} AS numeric), {req}, 1, DATE '2023-01-01', true, NOW(), NOW())"
+             VALUES ({op_prof_id}, {mod_name}, CAST({wt} AS numeric), {req}, 1, DATE '2023-01-01', true, NOW(), NOW())"
+        )
+        .statement()
+        .await?;
+    }
+
+    // Profile 2: KPI-QC (department-level, position_id NULL) for non-operator QC staff (Spv/Mgr/Inhouse) -> Office Review
+    let staff_prof_id: i64 = db::query!(
+        "INSERT INTO assessment_profiles (code, name, job_family, department_id, position_id, version, effective_date, is_active, created_at, updated_at)
+         VALUES ('KPI-QC', 'Template KPI — Staf & Pengawas QC (Non-Operator)', 'qc', 70, NULL, 1, DATE '2023-01-01', true, NOW(), NOW())
+         ON CONFLICT (code) DO UPDATE SET department_id = 70, position_id = NULL, is_active = true
+         RETURNING id"
+    )
+    .scalar()
+    .await?
+    .expect("kpi-qc staff profile");
+
+    db::query!("DELETE FROM assessment_weights WHERE assessment_profile_id = {staff_prof_id}")
+        .delete()
+        .await?;
+    for (mod_name, wt, req) in [
+        ("hrd", "40.00", true),
+        ("production", "30.00", false),
+        ("qc", "0.00", false),
+        ("ie", "0.00", false),
+        ("hse", "15.00", true),
+        ("five_s", "15.00", true),
+    ] {
+        db::query!(
+            "INSERT INTO assessment_weights
+                (assessment_profile_id, source_module, weight_pct, is_required, version, effective_date, is_active, created_at, updated_at)
+             VALUES ({staff_prof_id}, {mod_name}, CAST({wt} AS numeric), {req}, 1, DATE '2023-01-01', true, NOW(), NOW())"
         )
         .statement()
         .await?;
@@ -3624,7 +3666,7 @@ async fn qc_operator_monthly_consolidation_new_hire_tolerance_and_kpi_qc_routing
 
     // 1) Old QC operator (>30 days, joined 2024-01-10): 20 fingerprint days, Endline 7 + Finishing 5 + Ukur 3 = D 15 -> 85.0 (A)
     seed_employee(701, "YHS70001", "3204000000000701", "Sari QC Lama", 70, None).await?;
-    db::query!("UPDATE employees SET join_date = DATE '2024-01-10' WHERE id = 701")
+    db::query!("UPDATE employees SET position_id = 701, join_date = DATE '2024-01-10' WHERE id = 701")
         .statement()
         .await?;
     for day in 2..=21 {
@@ -3652,7 +3694,7 @@ async fn qc_operator_monthly_consolidation_new_hire_tolerance_and_kpi_qc_routing
 
     // 2) Old QC operator with D = 9 but H = 0 -> "Perlu Cek Absen" (NO div-by-zero, NO auto 0!)
     seed_employee(702, "YHS70002", "3204000000000702", "Dini Tanpa Absen", 70, None).await?;
-    db::query!("UPDATE employees SET join_date = DATE '2023-05-01' WHERE id = 702")
+    db::query!("UPDATE employees SET position_id = 701, join_date = DATE '2023-05-01' WHERE id = 702")
         .statement()
         .await?;
     qc_operator::save_record(
@@ -3674,7 +3716,7 @@ async fn qc_operator_monthly_consolidation_new_hire_tolerance_and_kpi_qc_routing
     //    fingerprint only has 2 days -> H = MAX(2, 11 - 1) = 10!
     //    D = 5 -> (1 - 5/(10*5))*100 = 90.0 (Grade A) + "Toleransi Karyawan Baru (<=30 hari)"
     seed_employee(703, "YHS70003", "3204000000000703", "Rani QC Baru", 70, None).await?;
-    db::query!("UPDATE employees SET join_date = DATE '2026-11-16' WHERE id = 703")
+    db::query!("UPDATE employees SET position_id = 701, join_date = DATE '2026-11-16' WHERE id = 703")
         .statement()
         .await?;
     for d in ["2026-11-16", "2026-11-17"] {
@@ -3707,7 +3749,7 @@ async fn qc_operator_monthly_consolidation_new_hire_tolerance_and_kpi_qc_routing
 
     // 4) Low sample operator (H = 3 < 5, D = 3): (1 - 3/15)*100 = 80.0 (Grade B) + "Sampel Belum Cukup"
     seed_employee(704, "YHS70004", "3204000000000704", "Nia Sampel Minim", 70, None).await?;
-    db::query!("UPDATE employees SET join_date = DATE '2022-03-01' WHERE id = 704")
+    db::query!("UPDATE employees SET position_id = 701, join_date = DATE '2022-03-01' WHERE id = 704")
         .statement()
         .await?;
     for d in ["2026-11-02", "2026-11-03", "2026-11-04"] {
@@ -3732,11 +3774,39 @@ async fn qc_operator_monthly_consolidation_new_hire_tolerance_and_kpi_qc_routing
     )
     .await?;
 
+    // 5) Non-operator QC supervisor (Spv. QC, pos 702): MUST be rejected from QC Operator DHU & excluded from `/qc?tab=operators`
+    seed_employee(705, "YHS70005", "3204000000000705", "Rizal Spv QC", 70, None).await?;
+    db::query!("UPDATE employees SET position_id = 702, join_date = DATE '2021-01-01' WHERE id = 705")
+        .statement()
+        .await?;
+    let spv_err = qc_operator::save_record(
+        SaveQcOperatorRecordPayload {
+            employee_id: 705,
+            review_month: "2026-11".into(),
+            endline_defect: 1,
+            finishing_defect: 0,
+            ukur_defect: 0,
+            notes: None,
+        },
+        Some(actor.id),
+        None,
+    )
+    .await;
+    assert!(spv_err.is_err(), "Spv. QC must NOT be allowed into Operator QC DHU");
+
     let start = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
     let end = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
 
-    // Verify KPI-QC routing through qc::evaluate (100% quality, single QC-OPR indicator)
+    // Spv. QC resolves to KPI-QC (qc weight = 0 -> non-qc_operator) and uses Office Review on production module!
+    let ev705_qc = qc::evaluate(705, start, end).await?;
+    assert_eq!(ev705_qc.profile_code.as_deref(), Some("KPI-QC"));
+    assert_eq!(ev705_qc.status, "TIDAK DINILAI (NON-QC)");
+    let ev705_prod = production::evaluate(705, start, end).await?;
+    assert_eq!(ev705_prod.metrics["scoring_mode"], "office_review");
+
+    // Verify KPI-QC-OPERATOR routing through qc::evaluate (100% quality, single QC-OPR indicator)
     let ev701 = qc::evaluate(701, start, end).await?;
+    assert_eq!(ev701.profile_code.as_deref(), Some("KPI-QC-OPERATOR"));
     assert!(ev701.is_complete);
     assert_eq!(ev701.total_score.as_deref(), Some("85.00"));
     assert_eq!(ev701.indicators.len(), 1);
@@ -3774,7 +3844,8 @@ async fn qc_operator_monthly_consolidation_new_hire_tolerance_and_kpi_qc_routing
             .any(|v| v.as_str() == Some(qc_operator::FLAG_LOW_SAMPLE))
     );
 
-    // Verify Inertia HTTP endpoint `/qc?tab=operators&month=2026-11`
+    // Verify Inertia HTTP endpoint `/qc?tab=operators&month=2026-11`:
+    // ONLY the 4 Operator QC rows appear (Spv. QC 705 is excluded!)
     app.get("/qc?tab=operators&month=2026-11")
         .acting_as(&actor)
         .await
@@ -3782,11 +3853,21 @@ async fn qc_operator_monthly_consolidation_new_hire_tolerance_and_kpi_qc_routing
         .assert_inertia()
         .component("Operations/Qc")
         .equals("activeTab", "operators")
+        .equals("operatorBoard.summary.total_operators", 4)
         .equals("operatorBoard.summary.recorded_count", 4)
         .equals("operatorBoard.summary.scored_count", 3)
         .equals("operatorBoard.summary.needs_attendance_check_count", 1)
         .equals("operatorBoard.summary.low_sample_count", 1)
         .equals("operatorBoard.summary.new_hire_tolerance_count", 1);
+
+    // Verify `/office-reviews`: ONLY Spv. QC (705) appears for dept 70 (all 4 Operator QC are excluded!)
+    app.get("/office-reviews?month=2026-11&department_id=70")
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Operations/OfficeReviews")
+        .equals("stats.totalEmployees", 1);
 
     Ok(())
 }

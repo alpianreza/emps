@@ -26,7 +26,24 @@ pub const FLAG_CHECK_ATTENDANCE: &str = "Perlu Cek Absen";
 pub const FLAG_LOW_SAMPLE: &str = "Sampel Belum Cukup";
 
 pub fn is_qc_operator_profile_code(code: &str) -> bool {
-    code.trim().eq_ignore_ascii_case("KPI-QC")
+    code.trim().eq_ignore_ascii_case("KPI-QC-OPERATOR")
+}
+
+/// Returns true only for Operator positions (`POS-QC-OPERATOR` or exact title `Operator`).
+/// Explicitly excludes supervisors, managers, chiefs, QC Inhouse, PSO, FDQA, and admin/staff roles.
+pub fn is_qc_operator_position(pos_code: Option<&str>, pos_name: Option<&str>) -> bool {
+    if let Some(code) = pos_code
+        && code.trim().eq_ignore_ascii_case("POS-QC-OPERATOR")
+    {
+        return true;
+    }
+    if let Some(name) = pos_name {
+        let lower = name.trim().to_ascii_lowercase();
+        if lower == "operator" || lower == "operator qc" || lower == "qc operator" {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -404,14 +421,24 @@ pub async fn save_record(
     }
 
     let emp_id = payload.employee_id;
-    let exists: i64 = db::query!(
-        "SELECT COUNT(*) FROM employees WHERE id = {emp_id} AND deleted_at IS NULL"
+    let emp_row = db::query!(
+        "SELECT UPPER(d.code) AS dept_code, p.code AS pos_code, p.name AS pos_name
+         FROM employees e
+         INNER JOIN departments d ON d.id = e.department_id
+         LEFT JOIN positions p ON p.id = e.position_id
+         WHERE e.id = {emp_id} AND e.deleted_at IS NULL
+         LIMIT 1"
     )
-    .scalar()
-    .await?
-    .unwrap_or(0);
-    if exists == 0 {
+    .select_one()
+    .await?;
+    let Some(emp_row) = emp_row else {
         invalid!(employee_id => "Karyawan tidak ditemukan atau sudah tidak aktif.");
+    };
+    let dept_code: String = emp_row.try_get("dept_code")?;
+    let pos_code: Option<String> = emp_row.try_get("pos_code")?;
+    let pos_name: Option<String> = emp_row.try_get("pos_name")?;
+    if dept_code != "QC" || !is_qc_operator_position(pos_code.as_deref(), pos_name.as_deref()) {
+        invalid!(employee_id => "Penilaian Operator QC (DHU) hanya berlaku untuk jabatan Operator di departemen Quality Control (bukan SPV/Manager/Inhouse/Staf QC).");
     }
 
     let endline = payload.endline_defect;
@@ -631,7 +658,8 @@ pub async fn build_monthly_board(
 ) -> laravel::Result<QcOperatorBoardData> {
     let ym = review_month.trim().to_string();
 
-    // Load all active QC department employees + anyone who has a monthly QC operator record in `ym`
+    // Load ONLY active QC Operators (`POS-QC-OPERATOR` / jabatan `Operator` di dept QC)
+    // plus any employee who already has a monthly QC operator record in `ym` (for historical audit).
     let emp_rows = db::query!(
         "SELECT DISTINCT e.id, e.employee_code, e.full_name, e.employment_status,
                 d.name AS dept_name, p.name AS pos_name,
@@ -643,7 +671,14 @@ pub async fn build_monthly_board(
                 ON r.employee_id = e.id AND r.review_month = {ym}
          WHERE e.deleted_at IS NULL
            AND (
-               (e.employment_status = 'active' AND UPPER(d.code) = 'QC')
+               (
+                   e.employment_status = 'active'
+                   AND UPPER(d.code) = 'QC'
+                   AND (
+                       UPPER(COALESCE(p.code, '')) = 'POS-QC-OPERATOR'
+                       OR LOWER(TRIM(COALESCE(p.name, ''))) IN ('operator', 'operator qc', 'qc operator')
+                   )
+               )
                OR r.id IS NOT NULL
            )
          ORDER BY e.full_name ASC"
@@ -1605,7 +1640,8 @@ pub struct EmployeeMatchCandidate {
     pub full_name: String,
     pub norm_name: String,
     pub tokens: Vec<String>,
-    pub is_qc_dept: bool,
+    pub is_qc_operator: bool,
+    pub is_operator_position: bool,
     pub is_active: bool,
     pub join_date: Option<NaiveDate>,
 }
@@ -1715,8 +1751,11 @@ fn match_in_pool<'a>(
         .copied()
         .filter(|c| tokens_prefix_match(raw_tokens, &c.tokens))
         .collect();
-    if prefix.len() == 1 {
-        return Some(prefix[0]);
+    if !prefix.is_empty() {
+        let first_norm = &prefix[0].norm_name;
+        if prefix.iter().all(|c| &c.norm_name == first_norm) {
+            return prefix.into_iter().max_by_key(|c| (c.is_active, c.join_date, c.id));
+        }
     }
 
     // 2b. Single-word first/last name unique match in QC pool (e.g., "Ikah" -> "Ikah ...")
@@ -1728,8 +1767,13 @@ fn match_in_pool<'a>(
                 .copied()
                 .filter(|c| c.tokens.iter().any(|ct| ct == tok))
                 .collect();
-            if contains_tok.len() == 1 {
-                return Some(contains_tok[0]);
+            if !contains_tok.is_empty() {
+                let first_norm = &contains_tok[0].norm_name;
+                if contains_tok.iter().all(|c| &c.norm_name == first_norm) {
+                    return contains_tok
+                        .into_iter()
+                        .max_by_key(|c| (c.is_active, c.join_date, c.id));
+                }
             }
         }
     }
@@ -1758,9 +1802,15 @@ fn match_in_pool<'a>(
         }
         scored.sort_by_key(|(d, _)| *d);
         if let Some(&(best_d, best_cand)) = scored.first() {
-            let runner_up_same = scored.get(1).is_some_and(|(d2, _)| *d2 == best_d);
-            if !runner_up_same {
-                return Some(best_cand);
+            let best_ties: Vec<&EmployeeMatchCandidate> = scored
+                .iter()
+                .filter(|(d, _)| *d == best_d)
+                .map(|(_, c)| *c)
+                .collect();
+            if best_ties.iter().all(|c| c.norm_name == best_cand.norm_name) {
+                return best_ties
+                    .into_iter()
+                    .max_by_key(|c| (c.is_active, c.join_date, c.id));
             }
         }
     }
@@ -1791,30 +1841,30 @@ pub fn match_operator_candidate<'a>(
     }
     let raw_tokens: Vec<String> = norm_raw.split_whitespace().map(str::to_string).collect();
 
-    // Tier 1: Active QC/QA employees
-    let pool_qc_active: Vec<&EmployeeMatchCandidate> = candidates
+    // Tier 1: Active QC Operators ONLY (`POS-QC-OPERATOR` / `Operator` in dept QC)
+    let pool_qc_op_active: Vec<&EmployeeMatchCandidate> = candidates
         .iter()
-        .filter(|c| c.is_active && c.is_qc_dept)
+        .filter(|c| c.is_active && c.is_qc_operator)
         .collect();
-    if let Some(m) = match_in_pool(&norm_raw, &raw_tokens, &pool_qc_active, true) {
+    if let Some(m) = match_in_pool(&norm_raw, &raw_tokens, &pool_qc_op_active, true) {
         return Some(m);
     }
 
-    // Tier 2: Active employees in other departments (exact or unique prefix only — avoid cross-dept fuzzy guesses)
-    let pool_other_active: Vec<&EmployeeMatchCandidate> = candidates
+    // Tier 2: Historical (resigned/terminated) QC Operators (for earlier months in the workbook)
+    let pool_qc_op_historical: Vec<&EmployeeMatchCandidate> = candidates
         .iter()
-        .filter(|c| c.is_active && !c.is_qc_dept)
+        .filter(|c| !c.is_active && c.is_qc_operator)
         .collect();
-    if let Some(m) = match_in_pool(&norm_raw, &raw_tokens, &pool_other_active, false) {
+    if let Some(m) = match_in_pool(&norm_raw, &raw_tokens, &pool_qc_op_historical, true) {
         return Some(m);
     }
 
-    // Tier 3: Historical QC/QA employees (fuzzy allowed within QC/QA, ties broken by latest join_date)
-    let pool_qc_historical: Vec<&EmployeeMatchCandidate> = candidates
+    // Tier 3: Active operators in other departments who may have transferred from QC (exact/unique prefix ONLY; NEVER matches SPV/Manager/Staff)
+    let pool_other_op_active: Vec<&EmployeeMatchCandidate> = candidates
         .iter()
-        .filter(|c| !c.is_active && c.is_qc_dept)
+        .filter(|c| c.is_active && c.is_operator_position && !c.is_qc_operator)
         .collect();
-    if let Some(m) = match_in_pool(&norm_raw, &raw_tokens, &pool_qc_historical, true) {
+    if let Some(m) = match_in_pool(&norm_raw, &raw_tokens, &pool_other_op_active, false) {
         return Some(m);
     }
 
@@ -1842,9 +1892,12 @@ pub async fn import_dhu_excel_bytes(
     let emp_rows = db::query!(
         "SELECT e.id, e.employee_code, e.full_name, e.employment_status,
                 UPPER(d.code) AS dept_code,
+                p.code AS pos_code,
+                p.name AS pos_name,
                 TO_CHAR(e.join_date, 'YYYY-MM-DD') AS jd
          FROM employees e
          INNER JOIN departments d ON d.id = e.department_id
+         LEFT JOIN positions p ON p.id = e.position_id
          WHERE e.deleted_at IS NULL
          ORDER BY e.id ASC"
     )
@@ -1857,14 +1910,18 @@ pub async fn import_dhu_excel_bytes(
         let norm_name = normalize_operator_name(&full_name);
         let tokens: Vec<String> = norm_name.split_whitespace().map(str::to_string).collect();
         let dept_code: String = r.try_get("dept_code")?;
+        let pos_code: Option<String> = r.try_get("pos_code")?;
+        let pos_name: Option<String> = r.try_get("pos_name")?;
         let status: String = r.try_get("employment_status")?;
+        let is_op_pos = is_qc_operator_position(pos_code.as_deref(), pos_name.as_deref());
         candidates.push(EmployeeMatchCandidate {
             id: r.try_get("id")?,
             employee_code: r.try_get("employee_code")?,
             full_name,
             norm_name,
             tokens,
-            is_qc_dept: matches!(dept_code.as_str(), "QC" | "QA"),
+            is_qc_operator: dept_code == "QC" && is_op_pos,
+            is_operator_position: is_op_pos,
             is_active: status == "active",
             join_date: r
                 .try_get::<Option<String>>("jd")?
