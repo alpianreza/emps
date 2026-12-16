@@ -100,7 +100,7 @@ pub async fn index(
         "SELECT d.id, d.code, d.name
          FROM departments d
          WHERE d.is_active = true
-           AND d.code NOT IN ('PROD', 'CUT', 'PCK', 'IRN', 'FIN', 'WSH', 'AWSH', 'SMP')
+           AND d.code NOT IN ('PROD', 'CUT', 'PCK', 'IRN', 'FIN', 'WSH', 'AWSH', 'SMP', 'QC')
            AND d.code NOT LIKE 'SEW-%'
            AND EXISTS (
                SELECT 1 FROM employees e

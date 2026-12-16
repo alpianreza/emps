@@ -32,7 +32,6 @@ pub fn is_non_production_profile_code(code: &str) -> bool {
             | "KPI-PURCHASING"
             | "KPI-UTILITY"
             | "KPI-QA"
-            | "KPI-QC"
             | "KPI-IE"
             | "KPI-SECURITY"
             | "KPI-DRIVER"

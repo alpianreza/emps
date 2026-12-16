@@ -17,6 +17,10 @@ import OpScoreBoard, {
     statusLabelId,
 } from '../../components/OpScoreBoard';
 import PeriodFilterBar from '../../components/PeriodFilterBar';
+import QcOperatorPanel, {
+    type QcOperatorBoardData,
+    type QcOperatorDhuImportReport,
+} from '../../components/QcOperatorPanel';
 import StyleDropdown from '../../components/StyleDropdown';
 import { formatDateId, todayIsoLocal } from '../../lib/dateFormat';
 import { useImportProgress } from '../../lib/useImportProgress';
@@ -85,9 +89,15 @@ interface PageProps {
     periodScope?: 'monthly' | 'yearly';
     year?: number;
     availableYears?: number[];
-    activeTab: 'lines' | 'scores' | 'inspections' | 'defects' | 'reference';
-    filters: { search: string; departmentId: number | null; sectionId: number | null };
+    activeTab: 'lines' | 'operators' | 'scores' | 'inspections' | 'defects' | 'reference';
+    filters: {
+        search: string;
+        departmentId: number | null;
+        sectionId: number | null;
+        operatorStatus?: string | null;
+    };
     board: OpScoreBoardData;
+    operatorBoard: QcOperatorBoardData;
     lineSummaries: Array<{
         department_id: number;
         department_code: string;
@@ -187,6 +197,7 @@ export default function QcPage({
     activeTab,
     filters,
     board,
+    operatorBoard,
     lineSummaries,
     lineLogs,
     inspections,
@@ -206,6 +217,12 @@ export default function QcPage({
         flash.qcDefectImportReport && typeof flash.qcDefectImportReport === 'object'
             ? (flash.qcDefectImportReport as QcDefectImportReport)
             : null;
+    const qcOperatorDhuImportReport =
+        flash.qcOperatorDhuImportReport && typeof flash.qcOperatorDhuImportReport === 'object'
+            ? (flash.qcOperatorDhuImportReport as QcOperatorDhuImportReport)
+            : null;
+    const [openOpManualSig, setOpenOpManualSig] = useState(0);
+    const [openOpImportSig, setOpenOpImportSig] = useState(0);
     const resolvedYear = year ?? (Number(month.slice(0, 4)) || new Date().getFullYear());
 
     // QC Daily Defect (Finishing / Endline) Excel Importer state
@@ -603,6 +620,7 @@ export default function QcPage({
 
     const tabs = smvEnabled
         ? [
+              { key: 'operators', label: 'Operator QC (DHU)' },
               { key: 'scores', label: 'Skor Kualitas (SMV)' },
               { key: 'inspections', label: 'Log Inspeksi QC' },
               { key: 'defects', label: 'Defect & Investigasi RCA' },
@@ -610,6 +628,7 @@ export default function QcPage({
           ]
         : [
               { key: 'lines', label: 'Inspeksi QC Line (Non-SMV)' },
+              { key: 'operators', label: 'Operator QC (DHU)' },
               { key: 'scores', label: 'Skor Kualitas Karyawan' },
               { key: 'inspections', label: 'Log Inspeksi Individu' },
               { key: 'reference', label: 'Referensi Kategori & RCA' },
@@ -633,7 +652,25 @@ export default function QcPage({
                     </div>
                     {canManage && (
                         <div className="flex flex-wrap gap-2">
-                            {!smvEnabled ? (
+                            {activeTab === 'operators' ? (
+                                <>
+                                    <button
+                                        type="button"
+                                        onClick={() => setOpenOpManualSig((n) => n + 1)}
+                                        className="rounded-lg bg-[#1E4D8C] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#173D70] cursor-pointer"
+                                    >
+                                        + Input Temuan Operator QC
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setOpenOpImportSig((n) => n + 1)}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#C7DCF5] bg-[#EEF4FC] px-3 py-2 text-xs font-semibold text-[#1E4D8C] hover:bg-[#DCEAF9] cursor-pointer"
+                                    >
+                                        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                                        Impor DHU Operator QC (.xls/.xlsx)
+                                    </button>
+                                </>
+                            ) : !smvEnabled ? (
                                 <>
                                     <button
                                         type="button"
@@ -812,6 +849,21 @@ export default function QcPage({
                             : {}
                     }
                 />
+
+                {activeTab === 'operators' && (
+                    <QcOperatorPanel
+                        canManage={canManage}
+                        month={month}
+                        monthLabel={monthLabel}
+                        resolvedYear={resolvedYear}
+                        operatorBoard={operatorBoard}
+                        importReport={qcOperatorDhuImportReport}
+                        errors={errors}
+                        openManualSignal={openOpManualSig}
+                        openImportSignal={openOpImportSig}
+                        onRequestDelete={(target) => setDeleteTarget(target)}
+                    />
+                )}
 
                 {activeTab === 'lines' && !smvEnabled && (
                     <div className="space-y-4">

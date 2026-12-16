@@ -16,6 +16,7 @@ pub mod ie;
 pub mod office_review;
 pub mod production;
 pub mod qc;
+pub mod qc_operator;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ModuleIndicatorScore {

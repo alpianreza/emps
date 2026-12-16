@@ -1416,7 +1416,15 @@ async fn render_profile_page(
     }
     if is_mod_applicable("qc") {
         let qc_eval = qc::evaluate(employee_id, eval_start, eval_end).await?;
-        live_modules.push(pack_op("qc", "Quality Control (QC)", qc_eval));
+        let qc_label = if kpi_profile
+            .as_ref()
+            .is_some_and(|p| crate::operations::qc_operator::is_qc_operator_profile_code(&p.code))
+        {
+            "Penilaian Operator QC (100% Kualitas)"
+        } else {
+            "Quality Control (QC)"
+        };
+        live_modules.push(pack_op("qc", qc_label, qc_eval));
     }
     if is_mod_applicable("ie") {
         let ie_eval = ie::evaluate(employee_id, eval_start, eval_end).await?;

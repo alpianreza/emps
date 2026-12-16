@@ -14,6 +14,7 @@ use crate::http::handlers::op_common::{
 };
 use crate::models::User;
 use crate::operations::qc::{self, DefectLineInput, LineQcSummary, RecordLineQcPayload, RecordQcInspectionPayload};
+use crate::operations::qc_operator::{self, SaveQcOperatorRecordPayload};
 
 #[laravel::query]
 pub struct QcInlineContextQuery {
@@ -98,6 +99,31 @@ pub struct ImportQcDefectInput {
     stage_override: Option<String>,
     filter_month: Option<String>,
     progress_key: Option<String>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct StoreQcOperatorRecordInput {
+    #[validate(required, min_value(1))]
+    employee_id: i64,
+    #[validate(required)]
+    review_month: String,
+    #[serde(default)]
+    endline_defect: i32,
+    #[serde(default)]
+    finishing_defect: i32,
+    #[serde(default)]
+    ukur_defect: i32,
+    notes: Option<String>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ImportQcOperatorDhuInput {
+    #[validate(required, extensions("xlsx", "xls"), max_kilobytes(25600))]
+    dhu_file: UploadedFile,
+    filter_month: Option<String>,
+    year: Option<i32>,
 }
 
 #[derive(Serialize)]
@@ -210,6 +236,7 @@ pub async fn index(
     let end_str = end.format("%Y-%m-%d").to_string();
     let active_tab = match (query.tab.as_deref(), smv_enabled) {
         (Some("lines"), false) => "lines",
+        (Some("operators"), _) => "operators",
         (Some("scores"), _) => "scores",
         (Some("inspections"), _) => "inspections",
         (Some("defects"), true) => "defects",
@@ -223,12 +250,20 @@ pub async fn index(
         }
     };
     let search = query.search.unwrap_or_default().trim().to_string();
+    let operator_filter = query.status.clone().filter(|s| {
+        matches!(
+            s.as_str(),
+            "A" | "B" | "C" | "D" | "check_att" | "low_sample" | "new_hire" | "recorded" | "unrecorded"
+        )
+    });
     let inv_filter = query.status.filter(|s| {
         matches!(
             s.as_str(),
             "verified" | "under_investigation" | "reattributed" | "dismissed"
         )
     });
+
+    let operator_board = qc_operator::build_monthly_board(&ym, &search, operator_filter.as_deref()).await?;
 
     let (departments, sections, _) = fetch_org_options().await?;
     let prod_lines = fetch_prod_lines().await?;
@@ -494,8 +529,10 @@ pub async fn index(
                 departmentId => query.department_id,
                 sectionId => query.section_id,
                 status => inv_filter,
+                operatorStatus => operator_filter,
             },
             board => board,
+            operatorBoard => operator_board,
             lineSummaries => line_summaries,
             lineLogs => line_logs,
             inspections => inspections,
@@ -883,5 +920,86 @@ pub async fn delete_inspection(
     )
     .await?;
     inertia::flash("toast", "Data inspeksi QC individu berhasil dihapus.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn store_operator_record(
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("qc.manage").await?;
+    let form: StoreQcOperatorRecordInput = request.validate().await?;
+    qc_operator::save_record(
+        SaveQcOperatorRecordPayload {
+            employee_id: form.employee_id,
+            review_month: form.review_month,
+            endline_defect: form.endline_defect,
+            finishing_defect: form.finishing_defect,
+            ukur_defect: form.ukur_defect,
+            notes: form.notes,
+        },
+        Some(user.id),
+        Some(&request),
+    )
+    .await?;
+    inertia::flash("toast", "Data temuan bulanan Operator QC berhasil disimpan.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn delete_operator_record(
+    Params(id): Params<i64>,
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("qc.manage").await?;
+    qc_operator::delete_record(id, Some(user.id), Some(&request)).await?;
+    inertia::flash("toast", "Data temuan bulanan Operator QC berhasil dihapus.")?;
+    Ok(Redirect::back())
+}
+
+pub async fn import_operator_dhu(
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("qc.manage").await?;
+    let form: ImportQcOperatorDhuInput = request.validate().await?;
+    let bytes = form.dhu_file.bytes().await?;
+    let orig_name = form.dhu_file.client_name().to_string();
+
+    let filter_m = form
+        .filter_month
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let report = qc_operator::import_dhu_excel_bytes(
+        &bytes,
+        &orig_name,
+        filter_m,
+        form.year,
+        Some(user.id),
+        Some(&request),
+    )
+    .await?;
+
+    let mut toast = format!(
+        "Impor DHU Operator QC selesai: {} operator ({} bulan) tersimpan dari {} baris mingguan",
+        report.operators_saved,
+        report.months_imported.len(),
+        report.rows_parsed
+    );
+    if report.broken_totals_corrected > 0 {
+        toast.push_str(&format!(
+            ", {} rumus TOTAL Excel terpotong dikoreksi otomatis",
+            report.broken_totals_corrected
+        ));
+    }
+    if !report.unmatched_names.is_empty() {
+        toast.push_str(&format!(", {} nama belum cocok", report.unmatched_names.len()));
+    }
+    toast.push('.');
+
+    inertia::flash("toast", toast)?;
+    inertia::flash("qcOperatorDhuImportReport", &report)?;
     Ok(Redirect::back())
 }

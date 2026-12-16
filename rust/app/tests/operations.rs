@@ -14,6 +14,7 @@ use app::operations::production::{
     RecordProductionOutputPayload, RecordWorkingHourPayload,
 };
 use app::operations::qc::{DefectLineInput, RecordLineQcPayload, RecordQcInspectionPayload};
+use app::operations::qc_operator::{self, SaveQcOperatorRecordPayload};
 use app::operations::{five_s, hse, ie, production, qc};
 
 async fn grant_permissions(user: &User, perms: &[&str]) -> laravel::Result<()> {
@@ -3467,4 +3468,325 @@ fn real_downloads_excel_files_parse_cleanly_if_present() {
             "Jan 2026 drag-down typo should be auto-corrected to 2027"
         );
     }
+}
+
+#[test]
+fn qc_operator_formula_boundaries_grades_and_flags() {
+    // 1) Boundary A (Hijau): >= 85.0  (H=20, D=15 -> (1 - 15/100)*100 = 85.0)
+    let a = qc_operator::compute_qc_operator_score(15, 20, false);
+    assert_eq!(a.total_checks, 600);
+    assert_eq!(a.max_defect_limit, 100);
+    assert_eq!(a.score_1dp.as_deref(), Some("85.0"));
+    assert_eq!(a.grade, Some("A"));
+    assert_eq!(a.grade_color, Some("emerald"));
+    assert!(a.flags.is_empty());
+
+    // 2) Boundary B (Hijau): 75.0 - 84.9  (H=20, D=25 -> 75.0; H=200, D=151 -> 84.9)
+    let b_low = qc_operator::compute_qc_operator_score(25, 20, false);
+    assert_eq!(b_low.score_1dp.as_deref(), Some("75.0"));
+    assert_eq!(b_low.grade, Some("B"));
+    let b_high = qc_operator::compute_qc_operator_score(151, 200, false);
+    assert_eq!(b_high.score_1dp.as_deref(), Some("84.9"));
+    assert_eq!(b_high.grade, Some("B"));
+
+    // 3) Boundary C (Kuning): 60.1 - 74.9  (H=200, D=251 -> 74.9; H=200, D=399 -> 60.1)
+    let c_high = qc_operator::compute_qc_operator_score(251, 200, false);
+    assert_eq!(c_high.score_1dp.as_deref(), Some("74.9"));
+    assert_eq!(c_high.grade, Some("C"));
+    assert_eq!(c_high.grade_color, Some("amber"));
+    let c_low = qc_operator::compute_qc_operator_score(399, 200, false);
+    assert_eq!(c_low.score_1dp.as_deref(), Some("60.1"));
+    assert_eq!(c_low.grade, Some("C"));
+
+    // 4) Boundary D (Merah): <= 60.0 (>= 2 pcs/hari)
+    let d_edge = qc_operator::compute_qc_operator_score(40, 20, false);
+    assert_eq!(d_edge.score_1dp.as_deref(), Some("60.0"));
+    assert_eq!(d_edge.grade, Some("D"));
+    assert_eq!(d_edge.grade_color, Some("red"));
+    assert_eq!(d_edge.avg_defect_per_day.as_deref(), Some("2.00"));
+
+    // 5) Clamped at 0.0 when D > H * 5 (never negative)
+    let clamped = qc_operator::compute_qc_operator_score(130, 20, false);
+    assert_eq!(clamped.score_1dp.as_deref(), Some("0.0"));
+    assert_eq!(clamped.grade, Some("D"));
+
+    // 6) Old employee with D > 0 and H = 0 -> "Perlu Cek Absen" (NO #DIV/0!, NO auto 0!)
+    let check_att = qc_operator::compute_qc_operator_score(7, 0, false);
+    assert!(check_att.needs_attendance_check);
+    assert_eq!(check_att.score_1dp, None);
+    assert_eq!(check_att.grade, None);
+    assert!(check_att.flags.contains(&qc_operator::FLAG_CHECK_ATTENDANCE.to_string()));
+
+    // 7) Low sample (0 < H < 5) -> score STILL displayed + "Sampel Belum Cukup"
+    let low = qc_operator::compute_qc_operator_score(2, 4, false);
+    assert!(low.low_sample);
+    assert_eq!(low.total_checks, 120);
+    assert_eq!(low.score_1dp.as_deref(), Some("90.0"));
+    assert_eq!(low.grade, Some("A"));
+    assert!(low.flags.contains(&qc_operator::FLAG_LOW_SAMPLE.to_string()));
+
+    // 8) New hire (<= 30 days) with H = 3 -> BOTH new-hire tolerance AND low-sample flags
+    let nh = qc_operator::compute_qc_operator_score(1, 3, true);
+    assert!(nh.is_new_hire);
+    assert!(nh.low_sample);
+    assert!(nh.flags.contains(&qc_operator::FLAG_NEW_HIRE.to_string()));
+    assert!(nh.flags.contains(&qc_operator::FLAG_LOW_SAMPLE.to_string()));
+}
+
+#[test]
+fn real_dhu_spv_qc_xls_parses_weekly_sums_and_fixes_broken_totals_if_present() {
+    let path = std::path::Path::new(
+        r"C:\Users\REZA\.gemini\antigravity\brain\50a7ffb8-88f8-4f5b-9936-f47dcb3e33db\.user_uploaded\media_1797404323764_b44c18a0.xls",
+    );
+    if !path.exists() {
+        return;
+    }
+    let bytes = std::fs::read(path).expect("read uploaded DHU xls");
+    let parsed = qc_operator::parse_dhu_workbook_bytes(&bytes, None, 2026)
+        .expect("parse uploaded DHU xls cleanly");
+
+    assert!(parsed.sheets_scanned >= 6, "Should scan June..November/December monthly sheets");
+    assert!(
+        parsed.broken_totals_corrected >= 6,
+        "Must detect and correct truncated Excel SUM formulas from WEEKLY 1-5 directly (found {})",
+        parsed.broken_totals_corrected
+    );
+
+    // Verify specific truncated Excel SUM formulas were overridden with exact WEEKLY 1-5 sums!
+    let wini_sep = parsed
+        .rows
+        .iter()
+        .find(|r| r.review_month == "2026-09" && r.raw_name.to_ascii_lowercase().contains("wini septiani"))
+        .expect("Wini Septiani September row");
+    assert_eq!(wini_sep.weekly_sum, 40, "Wini Septiani Sep: 8+10+5+8+9 = 40 (not broken Excel 17)");
+
+    let yuli_nov = parsed
+        .rows
+        .iter()
+        .find(|r| r.review_month == "2026-11" && r.raw_name.to_ascii_lowercase().contains("yuli yuningsih"))
+        .expect("Yuli Yuningsih November row");
+    assert_eq!(yuli_nov.weekly_sum, 25, "Yuli Yuningsih Nov: 6+8+8+3 = 25 (not broken Excel 3)");
+
+    let fauzan_nov = parsed
+        .rows
+        .iter()
+        .find(|r| r.review_month == "2026-11" && r.raw_name.to_ascii_lowercase().contains("fauzan"))
+        .expect("Fauzan Fathur November row");
+    assert_eq!(fauzan_nov.weekly_sum, 5, "Fauzan Fathur Nov: 3+2 = 5 (not broken Excel 0)");
+}
+
+#[laravel::test]
+async fn qc_operator_monthly_consolidation_new_hire_tolerance_and_kpi_qc_routing(
+    app: Application,
+) -> laravel::Result<()> {
+    let actor = User::factory().create().await?;
+    grant_permissions(&actor, &["qc.view", "qc.manage"]).await?;
+    seed_core_org().await?;
+
+    // Seed QC Department + KPI-QC profile with QC 30% active
+    db::query!(
+        "INSERT INTO departments (id, code, name, is_active)
+         VALUES (70, 'QC', 'Quality Control', true)
+         ON CONFLICT (id) DO NOTHING"
+    )
+    .statement()
+    .await?;
+
+    let prof_id: i64 = db::query!(
+        "INSERT INTO assessment_profiles (code, name, job_family, department_id, version, effective_date, is_active, created_at, updated_at)
+         VALUES ('KPI-QC', 'Template KPI — Quality Control', 'qc', 70, 1, DATE '2023-01-01', true, NOW(), NOW())
+         ON CONFLICT (code) DO UPDATE SET department_id = 70, is_active = true
+         RETURNING id"
+    )
+    .scalar()
+    .await?
+    .expect("kpi-qc profile");
+
+    db::query!("DELETE FROM assessment_weights WHERE assessment_profile_id = {prof_id}")
+        .delete()
+        .await?;
+    for (mod_name, wt, req) in [
+        ("hrd", "40.00", true),
+        ("production", "0.00", false),
+        ("qc", "30.00", false),
+        ("ie", "0.00", false),
+        ("hse", "15.00", true),
+        ("five_s", "15.00", true),
+    ] {
+        db::query!(
+            "INSERT INTO assessment_weights
+                (assessment_profile_id, source_module, weight_pct, is_required, version, effective_date, is_active, created_at, updated_at)
+             VALUES ({prof_id}, {mod_name}, CAST({wt} AS numeric), {req}, 1, DATE '2023-01-01', true, NOW(), NOW())"
+        )
+        .statement()
+        .await?;
+    }
+
+    // 1) Old QC operator (>30 days, joined 2024-01-10): 20 fingerprint days, Endline 7 + Finishing 5 + Ukur 3 = D 15 -> 85.0 (A)
+    seed_employee(701, "YHS70001", "3204000000000701", "Sari QC Lama", 70, None).await?;
+    db::query!("UPDATE employees SET join_date = DATE '2024-01-10' WHERE id = 701")
+        .statement()
+        .await?;
+    for day in 2..=21 {
+        let d = format!("2026-11-{day:02}");
+        db::query!(
+            "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, early_leave_minutes, created_at, updated_at)
+             VALUES (701, CAST({d} AS date), 'present', 0, 0, NOW(), NOW())"
+        )
+        .statement()
+        .await?;
+    }
+    qc_operator::save_record(
+        SaveQcOperatorRecordPayload {
+            employee_id: 701,
+            review_month: "2026-11".into(),
+            endline_defect: 7,
+            finishing_defect: 5,
+            ukur_defect: 3,
+            notes: Some("Konsolidasi 3 bagian".into()),
+        },
+        Some(actor.id),
+        None,
+    )
+    .await?;
+
+    // 2) Old QC operator with D = 9 but H = 0 -> "Perlu Cek Absen" (NO div-by-zero, NO auto 0!)
+    seed_employee(702, "YHS70002", "3204000000000702", "Dini Tanpa Absen", 70, None).await?;
+    db::query!("UPDATE employees SET join_date = DATE '2023-05-01' WHERE id = 702")
+        .statement()
+        .await?;
+    qc_operator::save_record(
+        SaveQcOperatorRecordPayload {
+            employee_id: 702,
+            review_month: "2026-11".into(),
+            endline_defect: 9,
+            finishing_defect: 0,
+            ukur_defect: 0,
+            notes: None,
+        },
+        Some(actor.id),
+        None,
+    )
+    .await?;
+
+    // 3) New hire QC operator (joined 2026-11-16 -> tenure 14 days <= 30):
+    //    Mon-Fri workdays in [2026-11-16..2026-11-30] = 11 weekdays; 1 manual sick day -> fallback = 10;
+    //    fingerprint only has 2 days -> H = MAX(2, 11 - 1) = 10!
+    //    D = 5 -> (1 - 5/(10*5))*100 = 90.0 (Grade A) + "Toleransi Karyawan Baru (<=30 hari)"
+    seed_employee(703, "YHS70003", "3204000000000703", "Rani QC Baru", 70, None).await?;
+    db::query!("UPDATE employees SET join_date = DATE '2026-11-16' WHERE id = 703")
+        .statement()
+        .await?;
+    for d in ["2026-11-16", "2026-11-17"] {
+        db::query!(
+            "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, early_leave_minutes, created_at, updated_at)
+             VALUES (703, CAST({d} AS date), 'present', 0, 0, NOW(), NOW())"
+        )
+        .statement()
+        .await?;
+    }
+    db::query!(
+        "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, early_leave_minutes, created_at, updated_at)
+         VALUES (703, DATE '2026-11-19', 'sick_verified', 0, 0, NOW(), NOW())"
+    )
+    .statement()
+    .await?;
+    qc_operator::save_record(
+        SaveQcOperatorRecordPayload {
+            employee_id: 703,
+            review_month: "2026-11".into(),
+            endline_defect: 2,
+            finishing_defect: 2,
+            ukur_defect: 1,
+            notes: None,
+        },
+        Some(actor.id),
+        None,
+    )
+    .await?;
+
+    // 4) Low sample operator (H = 3 < 5, D = 3): (1 - 3/15)*100 = 80.0 (Grade B) + "Sampel Belum Cukup"
+    seed_employee(704, "YHS70004", "3204000000000704", "Nia Sampel Minim", 70, None).await?;
+    db::query!("UPDATE employees SET join_date = DATE '2022-03-01' WHERE id = 704")
+        .statement()
+        .await?;
+    for d in ["2026-11-02", "2026-11-03", "2026-11-04"] {
+        db::query!(
+            "INSERT INTO attendance_records (employee_id, attendance_date, status, late_minutes, early_leave_minutes, created_at, updated_at)
+             VALUES (704, CAST({d} AS date), 'present', 0, 0, NOW(), NOW())"
+        )
+        .statement()
+        .await?;
+    }
+    qc_operator::save_record(
+        SaveQcOperatorRecordPayload {
+            employee_id: 704,
+            review_month: "2026-11".into(),
+            endline_defect: 3,
+            finishing_defect: 0,
+            ukur_defect: 0,
+            notes: None,
+        },
+        Some(actor.id),
+        None,
+    )
+    .await?;
+
+    let start = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+    let end = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+
+    // Verify KPI-QC routing through qc::evaluate (100% quality, single QC-OPR indicator)
+    let ev701 = qc::evaluate(701, start, end).await?;
+    assert!(ev701.is_complete);
+    assert_eq!(ev701.total_score.as_deref(), Some("85.00"));
+    assert_eq!(ev701.indicators.len(), 1);
+    assert_eq!(ev701.indicators[0].code, "QC-OPR");
+    assert_eq!(ev701.indicators[0].weight_pct, "100.00");
+    assert_eq!(ev701.metrics["total_defect"], 15);
+    assert_eq!(ev701.metrics["endline_defect"], 7);
+    assert_eq!(ev701.metrics["finishing_defect"], 5);
+    assert_eq!(ev701.metrics["ukur_defect"], 3);
+    assert_eq!(ev701.metrics["total_checks"], 600);
+    assert_eq!(ev701.metrics["grade"], "A");
+
+    let ev702 = qc::evaluate(702, start, end).await?;
+    assert!(!ev702.is_complete);
+    assert_eq!(ev702.total_score, None);
+    assert!(ev702.missing_reasons[0].contains("Perlu Cek Absen"));
+
+    let ev703 = qc::evaluate(703, start, end).await?;
+    assert!(ev703.is_complete);
+    assert_eq!(ev703.metrics["fingerprint_days"], 2);
+    assert_eq!(ev703.metrics["effective_days"], 10);
+    assert_eq!(ev703.metrics["total_checks"], 300);
+    assert_eq!(ev703.total_score.as_deref(), Some("90.00"));
+    assert_eq!(ev703.metrics["grade"], "A");
+
+    let ev704 = qc::evaluate(704, start, end).await?;
+    assert!(ev704.is_complete);
+    assert_eq!(ev704.total_score.as_deref(), Some("80.00"));
+    assert_eq!(ev704.metrics["grade"], "B");
+    assert!(
+        ev704.metrics["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some(qc_operator::FLAG_LOW_SAMPLE))
+    );
+
+    // Verify Inertia HTTP endpoint `/qc?tab=operators&month=2026-11`
+    app.get("/qc?tab=operators&month=2026-11")
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Operations/Qc")
+        .equals("activeTab", "operators")
+        .equals("operatorBoard.summary.recorded_count", 4)
+        .equals("operatorBoard.summary.scored_count", 3)
+        .equals("operatorBoard.summary.needs_attendance_check_count", 1)
+        .equals("operatorBoard.summary.low_sample_count", 1)
+        .equals("operatorBoard.summary.new_hire_tolerance_count", 1);
+
+    Ok(())
 }

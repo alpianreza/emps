@@ -1132,6 +1132,13 @@ pub async fn evaluate(
             executed_formulas: BTreeMap::new(),
         });
     }
+    if profile
+        .as_ref()
+        .is_some_and(|p| crate::operations::qc_operator::is_qc_operator_profile_code(&p.code))
+    {
+        return crate::operations::qc_operator::evaluate(employee_id, period_start, period_end).await;
+    }
+
     let cfg = resolve_for_module(profile.as_ref(), AssessmentSource::Qc, period_end, smv_enabled).await?;
 
     if !cfg.is_valid {

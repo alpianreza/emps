@@ -131,6 +131,11 @@ pub fn routes(route: &mut Router) {
         route
             .post("/qc/import-daily-defect", qc::import_daily_defect)
             .middleware((LimitUploads::megabytes(25), Timeout::after(10.minutes())));
+        route.post("/qc/operator-records", qc::store_operator_record);
+        route.post("/qc/operator-records/{id}/delete", qc::delete_operator_record);
+        route
+            .post("/qc/import-operator-dhu", qc::import_operator_dhu)
+            .middleware((LimitUploads::megabytes(25), Timeout::after(10.minutes())));
         route.post("/qc/inspections", qc::store_inspection);
         route.post("/qc/inspections/{id}/delete", qc::delete_inspection);
         route.post("/qc/defects/{id}/investigate", qc::investigate_defect);
