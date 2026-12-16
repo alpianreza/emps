@@ -378,16 +378,21 @@ pub async fn delete_inspection(
 ) -> laravel::Result<Redirect> {
     user.require_permission("hse.manage").await?;
     let row = db::query!(
-        "SELECT employee_id, department_id, TO_CHAR(inspection_date, 'YYYY-MM-DD') AS d, attribution_scope
+        "SELECT employee_id, department_id, TO_CHAR(inspection_date, 'YYYY-MM-DD') AS d,
+                attribution_scope, is_locked, evidence_path
          FROM safety_inspections WHERE id = {id} LIMIT 1"
     )
     .select_one()
     .await?
     .ok_or_else(|| laravel::abort(404))?;
+    if row.try_get::<bool>("is_locked")? {
+        laravel::validation::invalid!(inspection_date => "Inspeksi K3 pada periode terkunci tidak dapat dihapus.");
+    }
     let d_str: String = row.try_get("d")?;
     if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
         crate::governance::assert_date_not_locked(dt, "inspection_date").await?;
     }
+    let ev_path: Option<String> = row.try_get("evidence_path")?;
     let old_v = serde_json::json!({
         "employee_id": row.try_get::<Option<i64>>("employee_id")?,
         "department_id": row.try_get::<i64>("department_id")?,
@@ -397,6 +402,9 @@ pub async fn delete_inspection(
     db::query!("DELETE FROM safety_inspections WHERE id = {id}")
         .delete()
         .await?;
+    if let Some(ref path) = ev_path {
+        let _ = crate::storage_compat::delete_private_file(path).await;
+    }
     crate::audit::record(
         Some(user.id),
         "hse_inspection_deleted",
@@ -420,16 +428,21 @@ pub async fn delete_violation(
 ) -> laravel::Result<Redirect> {
     user.require_permission("hse.manage").await?;
     let row = db::query!(
-        "SELECT employee_id, TO_CHAR(violation_date, 'YYYY-MM-DD') AS d, violation_type, severity
+        "SELECT employee_id, TO_CHAR(violation_date, 'YYYY-MM-DD') AS d,
+                violation_type, severity, is_locked, evidence_path
          FROM safety_violations WHERE id = {id} LIMIT 1"
     )
     .select_one()
     .await?
     .ok_or_else(|| laravel::abort(404))?;
+    if row.try_get::<bool>("is_locked")? {
+        laravel::validation::invalid!(violation_date => "Catatan pelanggaran K3 pada periode terkunci tidak dapat dihapus.");
+    }
     let d_str: String = row.try_get("d")?;
     if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
         crate::governance::assert_date_not_locked(dt, "violation_date").await?;
     }
+    let ev_path: Option<String> = row.try_get("evidence_path")?;
     let old_v = serde_json::json!({
         "employee_id": row.try_get::<i64>("employee_id")?,
         "violation_date": d_str,
@@ -439,6 +452,9 @@ pub async fn delete_violation(
     db::query!("DELETE FROM safety_violations WHERE id = {id}")
         .delete()
         .await?;
+    if let Some(ref path) = ev_path {
+        let _ = crate::storage_compat::delete_private_file(path).await;
+    }
     crate::audit::record(
         Some(user.id),
         "hse_violation_deleted",

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use chrono::Months;
 use laravel::auth::Authenticated;
@@ -310,6 +310,33 @@ pub async fn show(
     .await?
     .unwrap_or(0);
 
+    let active_prod_lines: i64 = if settings.enable_smv_module {
+        total_employees
+    } else {
+        db::query!(
+            "SELECT COUNT(DISTINCT d.id)
+             FROM departments d
+             INNER JOIN employees e ON e.department_id = d.id
+                AND e.deleted_at IS NULL
+                AND e.employment_status IN ('active', 'probation')
+             LEFT JOIN positions p ON p.id = e.position_id
+             WHERE d.is_active = true
+               AND (
+                   d.code ILIKE 'SEW-%'
+                   OR LOWER(COALESCE(p.job_family, '')) IN (
+                       'sewing', 'production', 'production_sewing', 'cutting', 'production_cutting',
+                       'finishing', 'production_finishing', 'packing', 'laundry', 'sample_room'
+                   )
+               )"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0)
+        .max(prod_cov)
+        .max(qc_cov)
+        .max(1)
+    };
+
     let source_progress = vec![
         SourceCompletenessCard {
             key: "hrd",
@@ -325,11 +352,7 @@ pub async fn show(
                 "Produksi (Line Log)"
             },
             covered_count: prod_cov,
-            denominator: if settings.enable_smv_module {
-                total_employees
-            } else {
-                1.max(prod_cov)
-            },
+            denominator: active_prod_lines,
         },
         SourceCompletenessCard {
             key: "qc",
@@ -339,11 +362,7 @@ pub async fn show(
                 "QC (Line Log)"
             },
             covered_count: qc_cov,
-            denominator: if settings.enable_smv_module {
-                total_employees
-            } else {
-                1.max(qc_cov)
-            },
+            denominator: active_prod_lines,
         },
         SourceCompletenessCard {
             key: "ie",
@@ -381,7 +400,7 @@ pub async fn show(
                     COALESCE(d.name, 'Lainnya') AS dept_name,
                     CAST(r.final_score AS text) AS fs, r.completeness_status
              FROM assessment_results r
-             INNER JOIN employees e ON e.id = r.employee_id
+             INNER JOIN employees e ON e.id = r.employee_id AND e.deleted_at IS NULL
              LEFT JOIN departments d ON d.id = r.department_id_at_period
              WHERE r.assessment_period_id = {sp_id}"
         )
@@ -436,8 +455,9 @@ pub async fn show(
         }
 
         eligible_permanent_count = db::query!(
-            "SELECT COUNT(*) FROM kartap_recommendations
-             WHERE assessment_period_id = {sp_id} AND eligibility_passed = true"
+            "SELECT COUNT(*) FROM kartap_recommendations kr
+             INNER JOIN employees e ON e.id = kr.employee_id AND e.deleted_at IS NULL
+             WHERE kr.assessment_period_id = {sp_id} AND kr.eligibility_passed = true"
         )
         .scalar()
         .await?
@@ -449,7 +469,7 @@ pub async fn show(
                     kr.tenure_months, CAST(kr.cumulative_score AS text) AS cum_str,
                     kr.management_decision
              FROM kartap_recommendations kr
-             INNER JOIN employees e ON e.id = kr.employee_id
+             INNER JOIN employees e ON e.id = kr.employee_id AND e.deleted_at IS NULL
              LEFT JOIN departments d ON d.id = e.department_id
              LEFT JOIN positions p ON p.id = e.position_id
              WHERE kr.assessment_period_id = {sp_id} AND kr.eligibility_passed = true
@@ -502,30 +522,29 @@ pub async fn show(
     dept_scores.sort_by_key(|(avg, _)| std::cmp::Reverse(*avg));
     let department_scores: Vec<DeptScoreBar> = dept_scores.into_iter().map(|(_, b)| b).collect();
 
-    // Multi-year trend chart
+    // Multi-year trend chart (aggregated directly in SQL)
     let hist_rows = db::query!(
-        "SELECT assessment_year, CAST(average_score AS text) AS avg_str
-         FROM employee_performance_history
-         ORDER BY assessment_year ASC"
+        "SELECT h.assessment_year,
+                COUNT(*)::bigint AS emp_cnt,
+                CAST(ROUND(AVG(h.average_score), 2) AS text) AS avg_str
+         FROM employee_performance_history h
+         INNER JOIN employees e ON e.id = h.employee_id AND e.deleted_at IS NULL
+         GROUP BY h.assessment_year
+         ORDER BY h.assessment_year ASC"
     )
     .select()
     .await?;
-    let mut year_buckets: BTreeMap<i16, (i128, usize)> = BTreeMap::new();
+    let mut multi_year_trend: Vec<YearTrendPoint> = Vec::with_capacity(hist_rows.len());
     for hr in hist_rows {
         let yr: i16 = hr.try_get("assessment_year")?;
-        let avg_e4 = parse_e4(&hr.try_get::<String>("avg_str")?);
-        let b = year_buckets.entry(yr).or_insert((0, 0));
-        b.0 += avg_e4;
-        b.1 += 1;
-    }
-    let multi_year_trend: Vec<YearTrendPoint> = year_buckets
-        .into_iter()
-        .map(|(yr, (sum_e4, cnt))| YearTrendPoint {
+        let cnt: i64 = hr.try_get("emp_cnt")?;
+        let avg_opt: Option<String> = hr.try_get("avg_str")?;
+        multi_year_trend.push(YearTrendPoint {
             year: yr.to_string(),
-            average_score: format_e2(round2_from_e4(sum_e4 / (cnt.max(1) as i128))),
-            employees_count: cnt,
-        })
-        .collect();
+            average_score: format_opt_e2(avg_opt.as_deref()).unwrap_or_else(|| "0.00".to_string()),
+            employees_count: cnt.max(0) as usize,
+        });
+    }
 
     // Recent movements
     let mov_rows = db::query!(
@@ -533,7 +552,7 @@ pub async fn show(
                 TO_CHAR(m.effective_date, 'YYYY-MM-DD') AS eff_str,
                 COALESCE(d.name, '—') AS dept_name, COALESCE(p.name, '—') AS pos_name
          FROM employee_movements m
-         INNER JOIN employees e ON e.id = m.employee_id
+         INNER JOIN employees e ON e.id = m.employee_id AND e.deleted_at IS NULL
          LEFT JOIN departments d ON d.id = m.to_department_id
          LEFT JOIN positions p ON p.id = m.to_position_id
          ORDER BY m.effective_date DESC, m.id DESC

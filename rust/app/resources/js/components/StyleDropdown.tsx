@@ -44,6 +44,8 @@ export default function StyleDropdown({
         }
         if (options.includes(normalizedVal)) {
             setCustomMode(false);
+        } else {
+            setCustomMode(true);
         }
     }, [normalizedVal, options]);
 

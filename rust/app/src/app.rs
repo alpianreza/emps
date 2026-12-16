@@ -2,7 +2,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
 use crate::console::import_masterlist::ImportMasterlistCommand;
-use crate::http::middleware::{HandleInertiaRequests, example_middleware};
+use crate::http::middleware::HandleInertiaRequests;
 use crate::models::User;
 use crate::routes;
 
@@ -64,8 +64,7 @@ pub fn configure() -> ApplicationBuilder {
             }
 
             middleware.web(|web| {
-                web.append(inertia::middleware(HandleInertiaRequests))
-                    .append(example_middleware);
+                web.append(inertia::middleware(HandleInertiaRequests));
             });
         })
 }

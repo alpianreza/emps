@@ -322,16 +322,21 @@ pub async fn delete_audit(
 ) -> laravel::Result<Redirect> {
     user.require_permission("five-s.manage").await?;
     let row = db::query!(
-        "SELECT employee_id, department_id, TO_CHAR(audit_date, 'YYYY-MM-DD') AS d, attribution_scope
+        "SELECT employee_id, department_id, TO_CHAR(audit_date, 'YYYY-MM-DD') AS d,
+                attribution_scope, is_locked, evidence_path
          FROM five_s_audits WHERE id = {id} LIMIT 1"
     )
     .select_one()
     .await?
     .ok_or_else(|| laravel::abort(404))?;
+    if row.try_get::<bool>("is_locked")? {
+        laravel::validation::invalid!(audit_date => "Audit 5R pada periode terkunci tidak dapat dihapus.");
+    }
     let d_str: String = row.try_get("d")?;
     if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
         crate::governance::assert_date_not_locked(dt, "audit_date").await?;
     }
+    let ev_path: Option<String> = row.try_get("evidence_path")?;
     let old_v = serde_json::json!({
         "employee_id": row.try_get::<Option<i64>>("employee_id")?,
         "department_id": row.try_get::<i64>("department_id")?,
@@ -348,6 +353,9 @@ pub async fn delete_audit(
         Ok(())
     })
     .await?;
+    if let Some(ref path) = ev_path {
+        let _ = crate::storage_compat::delete_private_file(path).await;
+    }
     crate::audit::record(
         Some(user.id),
         "five_s_audit_deleted",

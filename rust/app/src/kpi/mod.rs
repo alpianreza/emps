@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::audit;
-use crate::hrd::scoring::{format_e2, parse_e2};
+use crate::hrd::scoring::{format_e2, normalize_job_family_alias, parse_e2, try_parse_e2};
 
 pub mod runtime;
 
@@ -532,6 +532,67 @@ pub(crate) fn canonical_specs(source: AssessmentSource, smv_enabled: bool) -> Ve
     }
 }
 
+pub(crate) fn canonical_hrd_specs() -> Vec<CanonicalSpec> {
+    let source = AssessmentSource::Hrd;
+    vec![
+        CanonicalSpec {
+            source,
+            code: "HRD-ATT",
+            name: "Kehadiran",
+            weight_e2: 4000,
+            formula_type: FormulaType::Percentage,
+            formula_expression: "min(progressive_alpha_score, (non_alpha_days / scheduled_working_days) * 100)",
+            parameters_json: r#"{"cap_max":100}"#,
+            description: "Tingkat kehadiran kerja dari absensi fingerprint & izin/cuti sah, dengan penalti progresif untuk hari mangkir (Alpha).",
+            data_source: "attendance_records + leave_records",
+        },
+        CanonicalSpec {
+            source,
+            code: "HRD-PNC",
+            name: "Ketepatan Waktu",
+            weight_e2: 2000,
+            formula_type: FormulaType::Percentage,
+            formula_expression: "(on_time_days / required_non_excused_days) * 100",
+            parameters_json: r#"{"grace_minutes":5}"#,
+            description: "Persentase hari hadir tepat waktu sesuai jadwal shift berdasarkan jam scan masuk fingerprint.",
+            data_source: "attendance_records + attendance_schedules",
+        },
+        CanonicalSpec {
+            source,
+            code: "HRD-DSP",
+            name: "Catatan Disiplin (SP)",
+            weight_e2: 2000,
+            formula_type: FormulaType::Threshold,
+            formula_expression: "max(0, 100 - sum(disciplinary_penalties))",
+            parameters_json: r#"{"sp1_penalty":15,"sp2_penalty":30,"sp3_penalty":50}"#,
+            description: "Skor kedisiplinan berdasarkan catatan Surat Peringatan (SP1/SP2/SP3) atau pembinaan resmi yang tercatat.",
+            data_source: "disciplinary_records (status=active)",
+        },
+        CanonicalSpec {
+            source,
+            code: "HRD-WHC",
+            name: "Kepatuhan Jam Kerja",
+            weight_e2: 1000,
+            formula_type: FormulaType::Percentage,
+            formula_expression: "(compliant_worked_minutes / expected_attended_minutes) * 100",
+            parameters_json: r#"{"cap_max":100}"#,
+            description: "Kepatuhan pemenuhan total jam kerja efektif harian sesuai jadwal shift (pengurangan hanya dari keterlambatan masuk, tanpa penalti pulang cepat).",
+            data_source: "attendance_records + working_hours",
+        },
+        CanonicalSpec {
+            source,
+            code: "HRD-TRN",
+            name: "Pelatihan (Tambahan)",
+            weight_e2: 1000,
+            formula_type: FormulaType::Percentage,
+            formula_expression: "weighted_training_tier_score (baseline 0 if no training)",
+            parameters_json: r#"{"certification_score":100,"mandatory_score":80,"routine_score":60,"certification_weight":3,"mandatory_weight":2,"routine_weight":1}"#,
+            description: "Nilai tambahan dari keikutsertaan & kelulusan pelatihan karyawan (dimulai dari 0 jika belum pernah mengikuti pelatihan).",
+            data_source: "training_records",
+        },
+    ]
+}
+
 pub fn assert_formula_expression_safe(expr: &str) -> laravel::Result<String> {
     let trimmed = expr.trim();
     if trimmed.is_empty() {
@@ -594,10 +655,9 @@ fn validate_weight_sum(
 
     for src in AssessmentSource::ALL {
         let raw_str = weights.get(&src).map(|w| w.weight_pct.trim()).unwrap_or("0.00");
-        if raw_str.is_empty() || raw_str.parse::<f64>().is_err() {
-            invalid!(weights => format!("Bobot sumber {} harus berupa angka.", src.short_label()));
-        }
-        let val_e2 = parse_e2(raw_str);
+        let Some(val_e2) = try_parse_e2(raw_str) else {
+            invalid!(weights => format!("Bobot sumber {} harus berupa angka desimal valid.", src.short_label()));
+        };
         if !(0..=10_000).contains(&val_e2) {
             invalid!(weights => format!("Bobot sumber {} harus antara 0% sampai 100%.", src.short_label()));
         }
@@ -612,6 +672,41 @@ fn validate_weight_sum(
     }
 
     Ok(normalized)
+}
+
+async fn validate_profile_org_fks(
+    department_id: Option<i64>,
+    section_id: Option<i64>,
+    position_id: Option<i64>,
+) -> laravel::Result<()> {
+    if let Some(did) = department_id {
+        let ok: i64 = db::query!("SELECT COUNT(*) FROM departments WHERE id = {did}")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+        if ok == 0 {
+            invalid!(department_id => "Departemen yang dipilih tidak ditemukan.");
+        }
+    }
+    if let Some(sid) = section_id {
+        let ok: i64 = db::query!("SELECT COUNT(*) FROM sections WHERE id = {sid}")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+        if ok == 0 {
+            invalid!(section_id => "Seksi yang dipilih tidak ditemukan.");
+        }
+    }
+    if let Some(pos_id) = position_id {
+        let ok: i64 = db::query!("SELECT COUNT(*) FROM positions WHERE id = {pos_id}")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+        if ok == 0 {
+            invalid!(position_id => "Jabatan yang dipilih tidak ditemukan.");
+        }
+    }
+    Ok(())
 }
 
 pub async fn save_profile(
@@ -630,6 +725,8 @@ pub async fn save_profile(
     let eff_str = payload.effective_date.format("%Y-%m-%d").to_string();
     let exclude_id = payload.id.unwrap_or(-1);
 
+    validate_profile_org_fks(payload.department_id, payload.section_id, payload.position_id).await?;
+
     let dup: i64 =
         db::query!("SELECT COUNT(*) FROM assessment_profiles WHERE UPPER(code) = {code} AND id <> {exclude_id}")
             .scalar()
@@ -641,7 +738,8 @@ pub async fn save_profile(
 
     let (old_vals, profile_id, action) = if let Some(pid) = payload.id {
         let existing = db::query!(
-            "SELECT code, name, department_id, section_id, position_id, job_family, description, is_active
+            "SELECT code, name, department_id, section_id, position_id, job_family, description,
+                    TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff_date, is_active
              FROM assessment_profiles WHERE id = {pid} LIMIT 1"
         )
         .select_one()
@@ -656,6 +754,7 @@ pub async fn save_profile(
             "position_id": existing.try_get::<Option<i64>>("position_id")?,
             "job_family": existing.try_get::<String>("job_family")?,
             "description": existing.try_get::<Option<String>>("description")?,
+            "effective_date": existing.try_get::<String>("eff_date")?,
             "is_active": existing.try_get::<bool>("is_active")?,
         });
 
@@ -668,6 +767,7 @@ pub async fn save_profile(
             "UPDATE assessment_profiles
              SET code = {code}, name = {name}, department_id = {dept_id}, section_id = {sec_id},
                  position_id = {pos_id}, job_family = {job_family}, description = {desc},
+                 effective_date = CAST({eff_str} AS date),
                  is_active = {is_active}, updated_by = {actor_id}, updated_at = NOW()
              WHERE id = {pid}"
         )
@@ -724,6 +824,7 @@ pub async fn save_profile(
         "section_id": payload.section_id,
         "position_id": payload.position_id,
         "job_family": payload.job_family.trim().to_lowercase(),
+        "effective_date": payload.effective_date.format("%Y-%m-%d").to_string(),
         "is_active": payload.is_active,
     });
 
@@ -757,15 +858,19 @@ pub async fn update_source_weights(
     let eff_str = effective_date.format("%Y-%m-%d").to_string();
     let notes = change_notes.trim().to_string();
 
-    let exists: i64 = db::query!("SELECT COUNT(*) FROM assessment_profiles WHERE id = {profile_id}")
-        .scalar()
-        .await?
-        .unwrap_or(0);
-    if exists == 0 {
-        return Err(laravel::abort(404));
-    }
-
     let (old_summary, new_summary, next_version) = db::transaction(async move |tx| {
+        // Serialize concurrent weight publications on the parent profile row so READ COMMITTED
+        // transactions can never leave two active versions (200% active weights).
+        let locked_profile = db::query!(
+            tx,
+            "SELECT id FROM assessment_profiles WHERE id = {profile_id} FOR UPDATE"
+        )
+        .select_one()
+        .await?;
+        if locked_profile.is_none() {
+            return Err(laravel::abort(404));
+        }
+
         let active_rows = db::query!(
             tx,
             "SELECT id, source_module, CAST(weight_pct AS text) AS w_text, is_required, version
@@ -801,17 +906,15 @@ pub async fn update_source_weights(
         .unwrap_or(0);
         let next_ver = max_ver + 1;
 
-        // Only flips `is_active` TRUE -> FALSE (never deletes or modifies historical weight values)
-        if !active_rows.is_empty() {
-            db::query!(
-                tx,
-                "UPDATE assessment_weights
-                 SET is_active = false, updated_at = NOW()
-                 WHERE assessment_profile_id = {profile_id} AND is_active = true"
-            )
-            .update()
-            .await?;
-        }
+        // Unconditionally flip any active rows TRUE -> FALSE (never deletes or modifies historical weight values)
+        db::query!(
+            tx,
+            "UPDATE assessment_weights
+             SET is_active = false, updated_at = NOW()
+             WHERE assessment_profile_id = {profile_id} AND is_active = true"
+        )
+        .update()
+        .await?;
 
         let mut new_map = serde_json::Map::new();
         for (src, w_e2, is_req) in &normalized {
@@ -875,15 +978,34 @@ pub async fn create_indicator(
     actor_id: Option<i64>,
     request: Option<&Request>,
 ) -> laravel::Result<i64> {
-    let min_e2 = parse_e2(&payload.min_score);
-    let max_e2 = parse_e2(&payload.max_score);
-    let weight_e2 = parse_e2(&payload.weight_pct);
+    let Some(min_e2) = try_parse_e2(&payload.min_score) else {
+        invalid!(min_score => "Skor minimum harus berupa angka desimal valid.");
+    };
+    let Some(max_e2) = try_parse_e2(&payload.max_score) else {
+        invalid!(max_score => "Skor maksimum harus berupa angka desimal valid.");
+    };
+    let Some(weight_e2) = try_parse_e2(&payload.weight_pct) else {
+        invalid!(weight_pct => "Bobot indikator harus berupa angka desimal valid.");
+    };
 
-    if min_e2 >= max_e2 {
-        invalid!(max_score => "Skor maksimum harus lebih besar dari skor minimum.");
+    if !(0..=100_000).contains(&min_e2) {
+        invalid!(min_score => "Skor minimum harus berada di antara 0.00 hingga 1000.00.");
+    }
+    if !(0..=100_000).contains(&max_e2) || min_e2 >= max_e2 {
+        invalid!(max_score => "Skor maksimum harus lebih besar dari skor minimum dan maksimal 1000.00.");
     }
     if !(1..=10_000).contains(&weight_e2) {
         invalid!(weight_pct => "Bobot indikator harus berada di antara 0.01% hingga 100.00%.");
+    }
+
+    if let Some(pos_id) = payload.applicable_position_id {
+        let ok: i64 = db::query!("SELECT COUNT(*) FROM positions WHERE id = {pos_id}")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+        if ok == 0 {
+            invalid!(applicable_position_id => "Jabatan berlaku yang dipilih tidak ditemukan.");
+        }
     }
 
     let safe_expr = assert_formula_expression_safe(&payload.formula_expression)?;
@@ -988,15 +1110,34 @@ pub async fn update_indicator_metadata(
     actor_id: Option<i64>,
     request: Option<&Request>,
 ) -> laravel::Result<()> {
-    let min_e2 = parse_e2(&payload.min_score);
-    let max_e2 = parse_e2(&payload.max_score);
-    let weight_e2 = parse_e2(&payload.weight_pct);
+    let Some(min_e2) = try_parse_e2(&payload.min_score) else {
+        invalid!(min_score => "Skor minimum harus berupa angka desimal valid.");
+    };
+    let Some(max_e2) = try_parse_e2(&payload.max_score) else {
+        invalid!(max_score => "Skor maksimum harus berupa angka desimal valid.");
+    };
+    let Some(weight_e2) = try_parse_e2(&payload.weight_pct) else {
+        invalid!(weight_pct => "Bobot indikator harus berupa angka desimal valid.");
+    };
 
-    if min_e2 >= max_e2 {
-        invalid!(max_score => "Skor maksimum harus lebih besar dari skor minimum.");
+    if !(0..=100_000).contains(&min_e2) {
+        invalid!(min_score => "Skor minimum harus berada di antara 0.00 hingga 1000.00.");
+    }
+    if !(0..=100_000).contains(&max_e2) || min_e2 >= max_e2 {
+        invalid!(max_score => "Skor maksimum harus lebih besar dari skor minimum dan maksimal 1000.00.");
     }
     if !(1..=10_000).contains(&weight_e2) {
         invalid!(weight_pct => "Bobot indikator harus berada di antara 0.01% hingga 100.00%.");
+    }
+
+    if let Some(pos_id) = payload.applicable_position_id {
+        let ok: i64 = db::query!("SELECT COUNT(*) FROM positions WHERE id = {pos_id}")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+        if ok == 0 {
+            invalid!(applicable_position_id => "Jabatan berlaku yang dipilih tidak ditemukan.");
+        }
     }
 
     let existing = db::query!(
@@ -1089,20 +1230,24 @@ pub async fn publish_formula_version(
     let params_clone = payload.parameters_json.clone();
     let change_notes = payload.change_notes.trim().to_string();
 
-    let exists: i64 = db::query!("SELECT COUNT(*) FROM assessment_indicators WHERE id = {indicator_id}")
-        .scalar()
-        .await?
-        .unwrap_or(0);
-    if exists == 0 {
-        return Err(laravel::abort(404));
-    }
-
     let (formula_id, next_ver, old_snapshot) = db::transaction(async move |tx| {
+        // Lock parent indicator row so concurrent formula publishes serialize cleanly.
+        let locked_ind = db::query!(
+            tx,
+            "SELECT id FROM assessment_indicators WHERE id = {indicator_id} FOR UPDATE"
+        )
+        .select_one()
+        .await?;
+        if locked_ind.is_none() {
+            return Err(laravel::abort(404));
+        }
+
         let curr_row = db::query!(
             tx,
             "SELECT id, version, formula_type, formula_expression, parameters_json, TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff
              FROM assessment_formulas
              WHERE assessment_indicator_id = {indicator_id} AND is_current = true
+             ORDER BY version DESC
              LIMIT 1
              FOR UPDATE"
         )
@@ -1122,25 +1267,25 @@ pub async fn publish_formula_version(
                     )
                 );
             }
-            let snap = json!({
+            Some(json!({
                 "version": cur.try_get::<i32>("version")?,
                 "formula_type": cur.try_get::<String>("formula_type")?,
                 "formula_expression": cur.try_get::<String>("formula_expression")?,
                 "effective_date": cur_eff_str,
-            });
-            // Only flips `is_current` TRUE -> FALSE (immutable trigger safe!)
-            db::query!(
-                tx,
-                "UPDATE assessment_formulas
-                 SET is_current = false, updated_at = NOW()
-                 WHERE assessment_indicator_id = {indicator_id} AND is_current = true"
-            )
-            .update()
-            .await?;
-            Some(snap)
+            }))
         } else {
             None
         };
+
+        // Unconditionally flip any current formula TRUE -> FALSE (immutable trigger safe!)
+        db::query!(
+            tx,
+            "UPDATE assessment_formulas
+             SET is_current = false, updated_at = NOW()
+             WHERE assessment_indicator_id = {indicator_id} AND is_current = true"
+        )
+        .update()
+        .await?;
 
         let max_ver: i32 = db::query!(
             tx,
@@ -1233,14 +1378,15 @@ pub async fn sync_simplified_profiles(
         let pid: i64 = prow.try_get("id")?;
         let pcode: String = prow.try_get("code")?;
         let job_family: String = prow.try_get("job_family")?;
-        let ver_before: i32 = prow.try_get("version")?;
+        let eff_str = effective_date.format("%Y-%m-%d").to_string();
 
+        let normalized_jf = normalize_job_family_alias(&job_family).unwrap_or(job_family.as_str());
         let is_prod_floor = PRODUCTION_FLOOR_FAMILIES
             .iter()
-            .any(|f| job_family.eq_ignore_ascii_case(f));
+            .any(|f| normalized_jf.eq_ignore_ascii_case(f) || job_family.eq_ignore_ascii_case(f));
 
-        let target_sources: &[AssessmentSource] = if is_prod_floor {
-            &[
+        let target_sources: Vec<AssessmentSource> = if is_prod_floor {
+            vec![
                 AssessmentSource::Production,
                 AssessmentSource::Qc,
                 AssessmentSource::Ie,
@@ -1248,186 +1394,300 @@ pub async fn sync_simplified_profiles(
                 AssessmentSource::FiveS,
             ]
         } else {
-            &[AssessmentSource::Hse, AssessmentSource::FiveS]
+            vec![AssessmentSource::Hse, AssessmentSource::FiveS]
         };
 
-        let mut deactivated: Vec<String> = Vec::new();
-        let mut created: Vec<String> = Vec::new();
-        let mut updated: Vec<String> = Vec::new();
-        let mut formulas_published: Vec<String> = Vec::new();
+        let (ver_before, ver_after, deactivated, created, updated, formulas_published) =
+            db::transaction(async move |tx| {
+                let Some(locked_prof) = db::query!(
+                    tx,
+                    "SELECT version FROM assessment_profiles WHERE id = {pid} FOR UPDATE"
+                )
+                .select_one()
+                .await?
+                else {
+                    return Ok((0i32, 0i32, Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+                };
+                let ver_before: i32 = locked_prof.try_get("version")?;
 
-        for &src in target_sources {
-            let specs = canonical_specs(src, smv_enabled);
-            let canonical_codes: Vec<&'static str> = specs.iter().map(|s| s.code).collect();
-            let src_str = src.as_str();
+                let mut deactivated: Vec<String> = Vec::new();
+                let mut created: Vec<String> = Vec::new();
+                let mut updated: Vec<String> = Vec::new();
+                let mut formulas_published: Vec<String> = Vec::new();
 
-            let existing_rows = db::query!(
-                "SELECT i.id, i.code, i.name, i.description, i.data_source,
-                        CAST(i.weight_pct AS text) AS w, CAST(i.min_score AS text) AS min_s,
-                        CAST(i.max_score AS text) AS max_s, i.applicable_position_id, i.is_active,
-                        f.formula_type, f.formula_expression, f.parameters_json,
-                        TO_CHAR(f.effective_date, 'YYYY-MM-DD') AS f_eff
-                 FROM assessment_indicators i
-                 LEFT JOIN assessment_formulas f ON f.assessment_indicator_id = i.id AND f.is_current = true
-                 WHERE i.assessment_profile_id = {pid} AND i.source_module = {src_str}
-                 ORDER BY i.id ASC"
-            )
-            .select()
+                // Non-destructively seed the 5 canonical HRD indicators ONLY when a profile has zero active HRD indicators
+                // (e.g. freshly migrated DB or newly created profile), while preserving any existing customized HRD indicators.
+                let active_hrd_count: i64 = db::query!(
+                    tx,
+                    "SELECT COUNT(*) FROM assessment_indicators
+                     WHERE assessment_profile_id = {pid} AND source_module = 'hrd' AND is_active = true"
+                )
+                .scalar::<i64>()
+                .await?
+                .unwrap_or(0);
+
+                if active_hrd_count == 0 {
+                    for spec in canonical_hrd_specs() {
+                        let existing_hrd_id: Option<i64> = db::query!(
+                            tx,
+                            "SELECT id FROM assessment_indicators
+                             WHERE assessment_profile_id = {pid} AND source_module = 'hrd' AND UPPER(code) = {spec.code}
+                             LIMIT 1"
+                        )
+                        .scalar()
+                        .await?;
+
+                        let w_str = format_e2(spec.weight_e2);
+                        let name_s = spec.name;
+                        let desc_s = spec.description;
+                        let ds_s = spec.data_source;
+                        if let Some(ind_id) = existing_hrd_id {
+                            updated.push(spec.code.to_string());
+                            db::query!(
+                                tx,
+                                "UPDATE assessment_indicators
+                                 SET name = {name_s}, description = {desc_s}, data_source = {ds_s},
+                                     weight_pct = CAST({w_str} AS numeric(6,2)),
+                                     min_score = 0.00, max_score = 100.00,
+                                     applicable_position_id = NULL, is_active = true,
+                                     updated_by = {actor_id}, updated_at = NOW()
+                                 WHERE id = {ind_id}"
+                            )
+                            .update()
+                            .await?;
+                        } else {
+                            created.push(spec.code.to_string());
+                            let code_s = spec.code;
+                            let ftype_s = spec.formula_type.as_str();
+                            let fexpr_s = spec.formula_expression;
+                            let params_s = spec.parameters_json;
+                            let row = db::query!(
+                                tx,
+                                "INSERT INTO assessment_indicators
+                                    (assessment_profile_id, source_module, code, name, description, data_source, weight_pct, min_score, max_score, applicable_position_id, effective_date, version, is_active, created_by, updated_by, created_at, updated_at)
+                                 VALUES
+                                    ({pid}, 'hrd', {code_s}, {name_s}, {desc_s}, {ds_s}, CAST({w_str} AS numeric(6,2)), 0.00, 100.00, NULL, CAST({eff_str} AS date), 1, true, {actor_id}, {actor_id}, NOW(), NOW())
+                                 RETURNING id"
+                            )
+                            .select_one()
+                            .await?
+                            .expect("insert hrd indicator id");
+                            let ind_id: i64 = row.try_get("id")?;
+                            db::query!(
+                                tx,
+                                "INSERT INTO assessment_formulas
+                                    (assessment_indicator_id, formula_type, formula_expression, parameters_json, version, effective_date, is_current, change_notes, created_by, created_at, updated_at)
+                                 VALUES
+                                    ({ind_id}, {ftype_s}, {fexpr_s}, CAST({params_s} AS jsonb), 1, CAST({eff_str} AS date), true, 'Standar 5 indikator HRD (sinkronisasi awal non-destruktif).', {actor_id}, NOW(), NOW())"
+                            )
+                            .insert()
+                            .await?;
+                        }
+                    }
+                }
+
+                for &src in &target_sources {
+                    let specs = canonical_specs(src, smv_enabled);
+                    let canonical_codes: Vec<&'static str> = specs.iter().map(|s| s.code).collect();
+                    let src_str = src.as_str();
+
+                    let existing_rows = db::query!(
+                        tx,
+                        "SELECT i.id, i.code, i.name, i.description, i.data_source,
+                                CAST(i.weight_pct AS text) AS w, CAST(i.min_score AS text) AS min_s,
+                                CAST(i.max_score AS text) AS max_s, i.applicable_position_id, i.is_active,
+                                f.formula_type, f.formula_expression, f.parameters_json,
+                                TO_CHAR(f.effective_date, 'YYYY-MM-DD') AS f_eff
+                         FROM assessment_indicators i
+                         LEFT JOIN assessment_formulas f ON f.assessment_indicator_id = i.id AND f.is_current = true
+                         WHERE i.assessment_profile_id = {pid} AND i.source_module = {src_str}
+                         ORDER BY i.id ASC"
+                    )
+                    .select()
+                    .await?;
+
+                    struct ExistingInd {
+                        id: i64,
+                        code: String,
+                        name: String,
+                        description: String,
+                        data_source: String,
+                        weight_e2: i128,
+                        is_active: bool,
+                        formula_type: Option<String>,
+                        formula_expression: Option<String>,
+                        parameters_json: Option<Value>,
+                        f_eff: Option<NaiveDate>,
+                    }
+
+                    let mut existing_map: HashMap<String, ExistingInd> = HashMap::new();
+                    for er in existing_rows {
+                        let f_eff_str: Option<String> = er.try_get("f_eff")?;
+                        let ind = ExistingInd {
+                            id: er.try_get("id")?,
+                            code: er.try_get::<String>("code")?.to_uppercase(),
+                            name: er.try_get("name")?,
+                            description: er.try_get::<Option<String>>("description")?.unwrap_or_default(),
+                            data_source: er.try_get("data_source")?,
+                            weight_e2: parse_e2(&er.try_get::<String>("w")?),
+                            is_active: er.try_get("is_active")?,
+                            formula_type: er.try_get("formula_type")?,
+                            formula_expression: er.try_get("formula_expression")?,
+                            parameters_json: er.try_get("parameters_json")?,
+                            f_eff: f_eff_str
+                                .as_deref()
+                                .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()),
+                        };
+
+                        if ind.is_active && !canonical_codes.contains(&ind.code.as_str()) {
+                            deactivated.push(ind.code.clone());
+                            let ind_id = ind.id;
+                            db::query!(
+                                tx,
+                                "UPDATE assessment_indicators
+                                 SET is_active = false, updated_by = {actor_id}, updated_at = NOW()
+                                 WHERE id = {ind_id}"
+                            )
+                            .update()
+                            .await?;
+                        }
+
+                        existing_map.insert(ind.code.clone(), ind);
+                    }
+
+                    for spec in specs {
+                        let target_params: Value =
+                            serde_json::from_str(spec.parameters_json).unwrap_or_else(|_| json!({}));
+                        let w_str = format_e2(spec.weight_e2);
+                        let code_s = spec.code;
+                        let name_s = spec.name;
+                        let desc_s = spec.description;
+                        let ds_s = spec.data_source;
+                        let ftype_s = spec.formula_type.as_str();
+                        let fexpr_s = spec.formula_expression;
+                        let params_s = target_params.to_string();
+
+                        let Some(ex) = existing_map.get(spec.code) else {
+                            created.push(spec.code.to_string());
+                            let src_s = spec.source.as_str();
+                            let row = db::query!(
+                                tx,
+                                "INSERT INTO assessment_indicators
+                                    (assessment_profile_id, source_module, code, name, description, data_source, weight_pct, min_score, max_score, applicable_position_id, effective_date, version, is_active, created_by, updated_by, created_at, updated_at)
+                                 VALUES
+                                    ({pid}, {src_s}, {code_s}, {name_s}, {desc_s}, {ds_s}, CAST({w_str} AS numeric(6,2)), 0.00, 100.00, NULL, CAST({eff_str} AS date), 1, true, {actor_id}, {actor_id}, NOW(), NOW())
+                                 RETURNING id"
+                            )
+                            .select_one()
+                            .await?
+                            .expect("insert canonical indicator id");
+                            let ind_id: i64 = row.try_get("id")?;
+                            db::query!(
+                                tx,
+                                "INSERT INTO assessment_formulas
+                                    (assessment_indicator_id, formula_type, formula_expression, parameters_json, version, effective_date, is_current, change_notes, created_by, created_at, updated_at)
+                                 VALUES
+                                    ({ind_id}, {ftype_s}, {fexpr_s}, CAST({params_s} AS jsonb), 1, CAST({eff_str} AS date), true, 'Formula standar Evidence-Based & 5R (sinkronisasi non-destruktif).', {actor_id}, NOW(), NOW())"
+                            )
+                            .insert()
+                            .await?;
+                            continue;
+                        };
+
+                        let needs_meta = !ex.is_active
+                            || ex.name != spec.name
+                            || ex.description != spec.description
+                            || ex.data_source != spec.data_source
+                            || ex.weight_e2 != spec.weight_e2;
+
+                        if needs_meta {
+                            updated.push(spec.code.to_string());
+                            let ind_id = ex.id;
+                            db::query!(
+                                tx,
+                                "UPDATE assessment_indicators
+                                 SET name = {name_s}, description = {desc_s}, data_source = {ds_s},
+                                     weight_pct = CAST({w_str} AS numeric(6,2)),
+                                     is_active = true, updated_by = {actor_id}, updated_at = NOW()
+                                 WHERE id = {ind_id}"
+                            )
+                            .update()
+                            .await?;
+                        }
+
+                        let needs_formula = ex.formula_type.as_deref() != Some(spec.formula_type.as_str())
+                            || ex.formula_expression.as_deref().map(str::trim) != Some(spec.formula_expression.trim())
+                            || !json_eq_loose(ex.parameters_json.as_ref(), &target_params);
+
+                        if needs_formula {
+                            formulas_published.push(spec.code.to_string());
+                            let ind_id = ex.id;
+                            let publish_date = match ex.f_eff {
+                                Some(cur_eff) if effective_date < cur_eff => cur_eff,
+                                _ => effective_date,
+                            };
+                            let pub_str = publish_date.format("%Y-%m-%d").to_string();
+
+                            db::query!(
+                                tx,
+                                "UPDATE assessment_formulas
+                                 SET is_current = false, updated_at = NOW()
+                                 WHERE assessment_indicator_id = {ind_id} AND is_current = true"
+                            )
+                            .update()
+                            .await?;
+
+                            let max_ver: i32 = db::query!(
+                                tx,
+                                "SELECT COALESCE(MAX(version), 0) FROM assessment_formulas WHERE assessment_indicator_id = {ind_id}"
+                            )
+                            .scalar()
+                            .await?
+                            .unwrap_or(0);
+                            let next_ver = max_ver + 1;
+
+                            db::query!(
+                                tx,
+                                "INSERT INTO assessment_formulas
+                                    (assessment_indicator_id, formula_type, formula_expression, parameters_json, version, effective_date, is_current, change_notes, created_by, created_at, updated_at)
+                                 VALUES
+                                    ({ind_id}, {ftype_s}, {fexpr_s}, CAST({params_s} AS jsonb), {next_ver}, CAST({pub_str} AS date), true, 'Penyelarasan formula ke standar Evidence-Based & 5R (versi historis tetap utuh).', {actor_id}, NOW(), NOW())"
+                            )
+                            .insert()
+                            .await?;
+
+                            db::query!(
+                                tx,
+                                "UPDATE assessment_indicators
+                                 SET version = {next_ver}, updated_by = {actor_id}, updated_at = NOW()
+                                 WHERE id = {ind_id}"
+                            )
+                            .update()
+                            .await?;
+                        }
+                    }
+                }
+
+                let changed = !deactivated.is_empty()
+                    || !created.is_empty()
+                    || !updated.is_empty()
+                    || !formulas_published.is_empty();
+
+                let ver_after = if changed {
+                    db::query!(
+                        tx,
+                        "UPDATE assessment_profiles SET version = version + 1, updated_by = {actor_id}, updated_at = NOW() WHERE id = {pid}"
+                    )
+                    .update()
+                    .await?;
+                    ver_before + 1
+                } else {
+                    ver_before
+                };
+
+                Ok((ver_before, ver_after, deactivated, created, updated, formulas_published))
+            })
             .await?;
-
-            struct ExistingInd {
-                id: i64,
-                code: String,
-                name: String,
-                description: String,
-                data_source: String,
-                weight_e2: i128,
-                min_score: String,
-                max_score: String,
-                app_pos_id: Option<i64>,
-                is_active: bool,
-                formula_type: Option<String>,
-                formula_expression: Option<String>,
-                parameters_json: Option<Value>,
-                f_eff: Option<NaiveDate>,
-            }
-
-            let mut existing_map: HashMap<String, ExistingInd> = HashMap::new();
-            for er in existing_rows {
-                let f_eff_str: Option<String> = er.try_get("f_eff")?;
-                let ind = ExistingInd {
-                    id: er.try_get("id")?,
-                    code: er.try_get::<String>("code")?.to_uppercase(),
-                    name: er.try_get("name")?,
-                    description: er.try_get::<Option<String>>("description")?.unwrap_or_default(),
-                    data_source: er.try_get("data_source")?,
-                    weight_e2: parse_e2(&er.try_get::<String>("w")?),
-                    min_score: er.try_get("min_s")?,
-                    max_score: er.try_get("max_s")?,
-                    app_pos_id: er.try_get("applicable_position_id")?,
-                    is_active: er.try_get("is_active")?,
-                    formula_type: er.try_get("formula_type")?,
-                    formula_expression: er.try_get("formula_expression")?,
-                    parameters_json: er.try_get("parameters_json")?,
-                    f_eff: f_eff_str
-                        .as_deref()
-                        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()),
-                };
-
-                if ind.is_active && !canonical_codes.contains(&ind.code.as_str()) {
-                    deactivated.push(ind.code.clone());
-                    update_indicator_metadata(
-                        ind.id,
-                        UpdateIndicatorPayload {
-                            name: ind.name.clone(),
-                            description: Some(ind.description.clone()),
-                            data_source: ind.data_source.clone(),
-                            weight_pct: format_e2(ind.weight_e2),
-                            min_score: ind.min_score.clone(),
-                            max_score: ind.max_score.clone(),
-                            applicable_position_id: ind.app_pos_id,
-                            is_active: false,
-                        },
-                        &format!(
-                            "Penonaktifan non-destruktif indikator lama {} (digantikan standar Evidence-Based & 5R).",
-                            ind.code
-                        ),
-                        actor_id,
-                        request,
-                    )
-                    .await?;
-                }
-
-                existing_map.insert(ind.code.clone(), ind);
-            }
-
-            for spec in specs {
-                let target_params: Value = serde_json::from_str(spec.parameters_json).unwrap_or_else(|_| json!({}));
-
-                let Some(ex) = existing_map.get(spec.code) else {
-                    created.push(spec.code.to_string());
-                    create_indicator(
-                        CreateIndicatorPayload {
-                            profile_id: pid,
-                            source_module: spec.source,
-                            code: spec.code.to_string(),
-                            name: spec.name.to_string(),
-                            description: Some(spec.description.to_string()),
-                            data_source: spec.data_source.to_string(),
-                            weight_pct: format_e2(spec.weight_e2),
-                            min_score: "0.00".to_string(),
-                            max_score: "100.00".to_string(),
-                            applicable_position_id: None,
-                            effective_date,
-                            is_active: true,
-                            formula_type: spec.formula_type,
-                            formula_expression: spec.formula_expression.to_string(),
-                            parameters_json: target_params,
-                            change_notes: "Formula standar Evidence-Based & 5R (sinkronisasi non-destruktif)."
-                                .to_string(),
-                        },
-                        actor_id,
-                        request,
-                    )
-                    .await?;
-                    continue;
-                };
-
-                let needs_meta = !ex.is_active
-                    || ex.name != spec.name
-                    || ex.description != spec.description
-                    || ex.data_source != spec.data_source
-                    || ex.weight_e2 != spec.weight_e2;
-
-                if needs_meta {
-                    updated.push(spec.code.to_string());
-                    update_indicator_metadata(
-                        ex.id,
-                        UpdateIndicatorPayload {
-                            name: spec.name.to_string(),
-                            description: Some(spec.description.to_string()),
-                            data_source: spec.data_source.to_string(),
-                            weight_pct: format_e2(spec.weight_e2),
-                            min_score: ex.min_score.clone(),
-                            max_score: ex.max_score.clone(),
-                            applicable_position_id: ex.app_pos_id,
-                            is_active: true,
-                        },
-                        reason,
-                        actor_id,
-                        request,
-                    )
-                    .await?;
-                }
-
-                let needs_formula = ex.formula_type.as_deref() != Some(spec.formula_type.as_str())
-                    || ex.formula_expression.as_deref().map(str::trim) != Some(spec.formula_expression.trim())
-                    || !json_eq_loose(ex.parameters_json.as_ref(), &target_params);
-
-                if needs_formula {
-                    formulas_published.push(spec.code.to_string());
-                    let publish_date = match ex.f_eff {
-                        Some(cur_eff) if effective_date < cur_eff => cur_eff,
-                        _ => effective_date,
-                    };
-                    publish_formula_version(
-                        ex.id,
-                        PublishFormulaPayload {
-                            formula_type: spec.formula_type,
-                            formula_expression: spec.formula_expression.to_string(),
-                            parameters_json: target_params,
-                            effective_date: publish_date,
-                            change_notes:
-                                "Penyelarasan formula ke standar Evidence-Based & 5R (versi historis tetap utuh)."
-                                    .to_string(),
-                        },
-                        actor_id,
-                        request,
-                    )
-                    .await?;
-                }
-            }
-        }
 
         let changed =
             !deactivated.is_empty() || !created.is_empty() || !updated.is_empty() || !formulas_published.is_empty();
@@ -1446,13 +1706,6 @@ pub async fn sync_simplified_profiles(
             });
             continue;
         }
-
-        db::query!(
-            "UPDATE assessment_profiles SET version = version + 1, updated_by = {actor_id}, updated_at = NOW() WHERE id = {pid}"
-        )
-        .update()
-        .await?;
-        let ver_after = ver_before + 1;
 
         let audit_old = json!({
             "version": ver_before,

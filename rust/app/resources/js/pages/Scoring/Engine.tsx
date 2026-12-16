@@ -153,10 +153,18 @@ const MODULE_ORDER: Record<string, number> = {
 };
 
 export default function Engine(props: PageProps) {
-    const pageCtx = usePage<{ errors?: Record<string, string> }>();
+    const pageCtx = usePage<{
+        auth?: { user?: { roles?: string[]; permissions?: string[] } | null };
+        errors?: Record<string, string>;
+    }>();
     const flash = (pageCtx.flash ?? {}) as Record<string, unknown>;
     const toast = typeof flash.toast === 'string' ? flash.toast : null;
     const errors = pageCtx.props.errors ?? {};
+    const authUser = pageCtx.props.auth?.user ?? null;
+    const isSuperAdmin = authUser?.roles?.includes('Super Admin') ?? false;
+    const userPerms = authUser?.permissions ?? [];
+    const canViewKpi = Boolean(props.canManageKpi) || isSuperAdmin || userPerms.includes('kpi.view');
+    const canOpenSettingsPeriods = isSuperAdmin || userPerms.includes('settings.manage');
 
     const [search, setSearch] = useState(props.filters.search);
     const [calcReason, setCalcReason] = useState(
@@ -185,6 +193,8 @@ export default function Engine(props: PageProps) {
         null,
     );
     const pollRef = useRef<number | null>(null);
+    const pollInFlightRef = useRef(false);
+    const pollAbortRef = useRef<AbortController | null>(null);
 
     const [perCode, setPerCode] = useState('PER-2026-12');
     const [perName, setPerName] = useState('Penilaian Kinerja Desember 2026');
@@ -201,6 +211,11 @@ export default function Engine(props: PageProps) {
             window.clearInterval(pollRef.current);
             pollRef.current = null;
         }
+        if (pollAbortRef.current) {
+            pollAbortRef.current.abort();
+            pollAbortRef.current = null;
+        }
+        pollInFlightRef.current = false;
     };
 
     const startPolling = (jobKey: string) => {
@@ -224,17 +239,43 @@ export default function Engine(props: PageProps) {
         );
 
         let missedPolls = 0;
+        const startedAt = Date.now();
+        const MAX_MISSED = 20;
+        const MAX_DURATION_MS = 5 * 60 * 1000;
+
+        const failPolling = (msg: string) => {
+            stopPolling();
+            setRunningCalc(false);
+            setProgressState(null);
+            setAsyncBanner({ tone: 'error', text: msg });
+        };
+
         const pollOnce = async () => {
+            if (pollInFlightRef.current) return;
+            if (Date.now() - startedAt > MAX_DURATION_MS) {
+                failPolling('Waktu pantau perhitungan skor habis. Silakan muat ulang halaman untuk memeriksa hasilnya.');
+                return;
+            }
+            pollInFlightRef.current = true;
+            const ctrl = new AbortController();
+            pollAbortRef.current = ctrl;
             try {
                 const resp = await fetch(`/scoring/progress/${encodeURIComponent(jobKey)}`, {
                     headers: { Accept: 'application/json' },
                     credentials: 'same-origin',
+                    signal: ctrl.signal,
                 });
-                if (!resp.ok) return;
+                if (!resp.ok) {
+                    missedPolls += 1;
+                    if (missedPolls >= MAX_MISSED || resp.status === 401 || resp.status === 403) {
+                        failPolling('Gagal memantau progres kalkulasi skor. Sesi mungkin berakhir atau akses ditolak.');
+                    }
+                    return;
+                }
                 const data = (await resp.json()) as ScoringProgressPayload | null;
                 if (!data) {
                     missedPolls += 1;
-                    if (missedPolls >= 20) {
+                    if (missedPolls >= MAX_MISSED) {
                         stopPolling();
                         setRunningCalc(false);
                         setProgressState(null);
@@ -251,14 +292,20 @@ export default function Engine(props: PageProps) {
                         setAsyncBanner({ tone: 'success', text: data.message });
                         router.reload();
                     }, 350);
-                } else if (data.status === 'error') {
-                    stopPolling();
-                    setRunningCalc(false);
-                    setProgressState(null);
-                    setAsyncBanner({ tone: 'error', text: data.message });
+                } else if (data.status === 'error' || data.status === 'failed') {
+                    failPolling(data.message || 'Perhitungan skor gagal diproses.');
                 }
-            } catch {
-                // ignore transient network poll errors while background job runs
+            } catch (err) {
+                if ((err as Error)?.name === 'AbortError') return;
+                missedPolls += 1;
+                if (missedPolls >= MAX_MISSED) {
+                    failPolling('Koneksi ke server terputus saat memantau progres perhitungan skor.');
+                }
+            } finally {
+                pollInFlightRef.current = false;
+                if (pollAbortRef.current === ctrl) {
+                    pollAbortRef.current = null;
+                }
             }
         };
 
@@ -680,14 +727,14 @@ export default function Engine(props: PageProps) {
                                                             : 'Awal Periode'}{' '}
                                                         &amp; Hitung Ulang
                                                     </button>
-                                                ) : (
+                                                ) : canViewKpi ? (
                                                     <Link
                                                         href={`/kpi?profile_id=${n.profile_id}`}
                                                         className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                                                     >
                                                         Lihat di Pengaturan KPI
                                                     </Link>
-                                                )}
+                                                ) : null}
                                             </div>
                                         </div>
                                     ))}
@@ -1189,12 +1236,16 @@ export default function Engine(props: PageProps) {
                 subtitle="Kelola seluruh periode, ubah nama/tanggal periode terbuka, atau pilih periode untuk menghitung ulang skor."
                 footer={
                     <div className="flex items-center justify-between w-full">
-                        <Link
-                            href="/settings?tab=periods"
-                            className="text-xs font-medium text-[#1E4D8C] hover:underline"
-                        >
-                            Buka Halaman Pengaturan Periode →
-                        </Link>
+                        {canOpenSettingsPeriods ? (
+                            <Link
+                                href="/settings?tab=periods"
+                                className="text-xs font-medium text-[#1E4D8C] hover:underline"
+                            >
+                                Buka Halaman Pengaturan Periode →
+                            </Link>
+                        ) : (
+                            <span />
+                        )}
                         <button
                             type="button"
                             onClick={() => {

@@ -143,6 +143,8 @@ pub struct MasterlistUploadInput {
     #[serde(default)]
     include_exited: bool,
     progress_key: Option<String>,
+    #[serde(default)]
+    confirm_overwrite: bool,
 }
 
 #[derive(Serialize)]
@@ -485,10 +487,37 @@ pub async fn index(
 
 /// Reusable JSON search endpoint for the React `EmployeePicker` component.
 /// Searches active/probation employees by Nama Lengkap or NIK Karyawan (`employee_code`) ONLY.
+/// Requires any non-self-service operational/HRD/management permission (blocks Employee self-service scraping).
 pub async fn search(
-    Authenticated(_user): Authenticated<User>,
+    Authenticated(user): Authenticated<User>,
     Query(query): Query<EmployeeSearchQuery>,
 ) -> laravel::Result<Json<Vec<PickerEmployeeOption>>> {
+    let mut allowed = false;
+    for perm in [
+        "employees.view-any",
+        "hrd.view",
+        "production.view",
+        "qc.view",
+        "ie.view",
+        "hse.view",
+        "five-s.view",
+        "scoring.view",
+        "corrections.view-any",
+        "corrections.approve",
+        "movements.view-any",
+        "kartap.view",
+        "ranking.view",
+        "reports.view",
+        "anomalies.view",
+    ] {
+        if user.can(perm).await? {
+            allowed = true;
+            break;
+        }
+    }
+    if !allowed {
+        return Err(laravel::abort(403));
+    }
     let items = employee::search_for_picker(query.q.as_deref().unwrap_or(""), query.limit).await?;
     Ok(Json(items))
 }
@@ -662,6 +691,9 @@ pub async fn import_masterlist(
 ) -> laravel::Result<Redirect> {
     user.require_permission("employees.create").await?;
     let form: MasterlistUploadInput = request.validate().await?;
+    if form.confirm_overwrite {
+        user.require_permission("employees.update").await?;
+    }
 
     let bytes = form.masterlist_file.bytes().await?;
     let filename = form.masterlist_file.client_name();
@@ -677,9 +709,30 @@ pub async fn import_masterlist(
         "Membaca & menyinkronkan sheet Masterlist Excel ke database...",
     );
 
-    let report =
-        masterlist_import::import_from_bytes(&bytes, filename, form.include_exited, Some(user.id), Some(&request))
-            .await?;
+    let report = match masterlist_import::import_from_bytes_confirmed(
+        &bytes,
+        filename,
+        form.include_exited,
+        Some(user.id),
+        Some(&request),
+        form.confirm_overwrite,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            crate::scoring::engine::report_job_progress(
+                pkey,
+                100,
+                0,
+                0,
+                None,
+                "failed",
+                "Impor Masterlist dihentikan / membutuhkan konfirmasi.",
+            );
+            return Err(err);
+        }
+    };
 
     let total_imp = report.created + report.updated;
     crate::scoring::engine::report_job_progress(
@@ -1125,67 +1178,77 @@ async fn render_profile_page(
         }));
     }
 
-    // Contracts list
-    let con_rows = db::query!(
-        "SELECT id, contract_number, contract_type, TO_CHAR(start_date, 'YYYY-MM-DD') AS s_str,
-                TO_CHAR(end_date, 'YYYY-MM-DD') AS e_str, status, document_path, notes
-         FROM employee_contracts
-         WHERE employee_id = {employee_id}
-         ORDER BY start_date DESC, id DESC"
-    )
-    .select()
-    .await?;
-    let mut contracts = Vec::with_capacity(con_rows.len());
-    for cr in con_rows {
-        let ct: String = cr.try_get("contract_type")?;
-        let st: String = cr.try_get("status")?;
-        let has_file = cr
-            .try_get::<Option<String>>("document_path")?
-            .is_some_and(|p| !p.trim().is_empty());
-        contracts.push(json!({
-            "id": cr.try_get::<i64>("id")?,
-            "contract_number": cr.try_get::<String>("contract_number")?,
-            "contract_type": ct,
-            "contract_type_label": ContractType::from_db(&ct).map(|t| t.label()).unwrap_or(&ct),
-            "start_date": cr.try_get::<String>("s_str")?,
-            "end_date": cr.try_get::<Option<String>>("e_str")?,
-            "status": st,
-            "status_label": ContractStatus::from_db(&st).map(|s| s.label()).unwrap_or(&st),
-            "has_file": has_file,
-            "notes": cr.try_get::<Option<String>>("notes")?,
-        }));
+    let is_self = user.employee_id == Some(employee_id);
+    let can_view_contracts = is_self || user.can("contracts.view-any").await? || user.can("contracts.manage").await?;
+    let can_view_documents = is_self || user.can("documents.view-any").await? || user.can("documents.manage").await?;
+
+    // Contracts list (gated by contracts.view-any / contracts.manage or self)
+    let mut contracts = Vec::new();
+    if can_view_contracts {
+        let con_rows = db::query!(
+            "SELECT id, contract_number, contract_type, TO_CHAR(start_date, 'YYYY-MM-DD') AS s_str,
+                    TO_CHAR(end_date, 'YYYY-MM-DD') AS e_str, status, document_path, notes
+             FROM employee_contracts
+             WHERE employee_id = {employee_id}
+             ORDER BY start_date DESC, id DESC"
+        )
+        .select()
+        .await?;
+        contracts.reserve(con_rows.len());
+        for cr in con_rows {
+            let ct: String = cr.try_get("contract_type")?;
+            let st: String = cr.try_get("status")?;
+            let has_file = cr
+                .try_get::<Option<String>>("document_path")?
+                .is_some_and(|p| !p.trim().is_empty());
+            contracts.push(json!({
+                "id": cr.try_get::<i64>("id")?,
+                "contract_number": cr.try_get::<String>("contract_number")?,
+                "contract_type": ct,
+                "contract_type_label": ContractType::from_db(&ct).map(|t| t.label()).unwrap_or(&ct),
+                "start_date": cr.try_get::<String>("s_str")?,
+                "end_date": cr.try_get::<Option<String>>("e_str")?,
+                "status": st,
+                "status_label": ContractStatus::from_db(&st).map(|s| s.label()).unwrap_or(&st),
+                "has_file": has_file,
+                "notes": cr.try_get::<Option<String>>("notes")?,
+            }));
+        }
     }
 
-    // Documents list
-    let doc_rows = db::query!(
-        "SELECT id, document_type, title, document_number, file_path, original_filename, file_size,
-                TO_CHAR(issued_date, 'YYYY-MM-DD') AS iss_str,
-                TO_CHAR(expiry_date, 'YYYY-MM-DD') AS exp_str, notes
-         FROM employee_documents
-         WHERE employee_id = {employee_id}
-         ORDER BY id DESC"
-    )
-    .select()
-    .await?;
-    let mut documents = Vec::with_capacity(doc_rows.len());
-    for dr in doc_rows {
-        let dt: String = dr.try_get("document_type")?;
-        let fp: String = dr.try_get("file_path")?;
-        let fsize: i64 = dr.try_get("file_size")?;
-        let has_file = fsize > 0 && !fp.trim().is_empty() && !fp.starts_with("masterlist:");
-        documents.push(json!({
-            "id": dr.try_get::<i64>("id")?,
-            "document_type": dt,
-            "document_type_label": DocumentType::from_db(&dt).map(|t| t.label()).unwrap_or(&dt),
-            "title": dr.try_get::<String>("title")?,
-            "document_number": dr.try_get::<Option<String>>("document_number")?,
-            "original_filename": dr.try_get::<String>("original_filename")?,
-            "file_size": fsize,
-            "has_file": has_file,
-            "issued_date": dr.try_get::<Option<String>>("iss_str")?,
-            "expiry_date": dr.try_get::<Option<String>>("exp_str")?,
-            "notes": dr.try_get::<Option<String>>("notes")?,
-        }));
+    // Documents list (gated by documents.view-any / documents.manage or self)
+    let mut documents = Vec::new();
+    if can_view_documents {
+        let doc_rows = db::query!(
+            "SELECT id, document_type, title, document_number, file_path, original_filename, file_size,
+                    TO_CHAR(issued_date, 'YYYY-MM-DD') AS iss_str,
+                    TO_CHAR(expiry_date, 'YYYY-MM-DD') AS exp_str, notes
+             FROM employee_documents
+             WHERE employee_id = {employee_id}
+             ORDER BY id DESC"
+        )
+        .select()
+        .await?;
+        documents.reserve(doc_rows.len());
+        for dr in doc_rows {
+            let dt: String = dr.try_get("document_type")?;
+            let fp: String = dr.try_get("file_path")?;
+            let fsize: i64 = dr.try_get("file_size")?;
+            let has_file = fsize > 0 && !fp.trim().is_empty() && !fp.starts_with("masterlist:");
+            documents.push(json!({
+                "id": dr.try_get::<i64>("id")?,
+                "document_type": dt,
+                "document_type_label": DocumentType::from_db(&dt).map(|t| t.label()).unwrap_or(&dt),
+                "title": dr.try_get::<String>("title")?,
+                "document_number": dr.try_get::<Option<String>>("document_number")?,
+                "original_filename": dr.try_get::<String>("original_filename")?,
+                "file_size": fsize,
+                "has_file": has_file,
+                "issued_date": dr.try_get::<Option<String>>("iss_str")?,
+                "expiry_date": dr.try_get::<Option<String>>("exp_str")?,
+                "notes": dr.try_get::<Option<String>>("notes")?,
+            }));
+        }
     }
 
     // Periods & assessment dossier summary
@@ -1622,6 +1685,10 @@ pub async fn download_document(
     if !can_view_employee(&user, employee_id).await? {
         return Err(laravel::abort(403));
     }
+    let is_self = user.employee_id == Some(employee_id);
+    if !is_self && !user.can("documents.view-any").await? && !user.can("documents.manage").await? {
+        return Err(laravel::abort(403));
+    }
 
     let row = db::query!(
         "SELECT employee_id, file_path, original_filename
@@ -1646,6 +1713,10 @@ pub async fn download_contract(
     Authenticated(user): Authenticated<User>,
 ) -> laravel::Result<Response> {
     if !can_view_employee(&user, employee_id).await? {
+        return Err(laravel::abort(403));
+    }
+    let is_self = user.employee_id == Some(employee_id);
+    if !is_self && !user.can("contracts.view-any").await? && !user.can("contracts.manage").await? {
         return Err(laravel::abort(403));
     }
 
@@ -1766,11 +1837,11 @@ pub async fn store_document(
         .to_string();
     let bytes = form.doc_file.bytes().await?;
     let issued_d = match form.doc_issued_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(parse_date_field(raw, "contract_start")?),
+        Some(raw) => Some(parse_date_field(raw, "doc_issued_date")?),
         None => None,
     };
     let expiry_d = match form.doc_expiry_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(parse_date_field(raw, "contract_end")?),
+        Some(raw) => Some(parse_date_field(raw, "doc_expiry_date")?),
         None => None,
     };
 

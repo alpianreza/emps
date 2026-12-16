@@ -270,13 +270,18 @@ impl TrendDirection {
     }
 }
 
-/// Floor calendar months elapsed from `join_date` to `ref_date`, matching PHP `DateTime::diff` (`y * 12 + m`).
+fn is_last_day_of_month(d: NaiveDate) -> bool {
+    d.succ_opt().is_none_or(|next| next.month() != d.month())
+}
+
+/// Floor calendar months elapsed from `join_date` to `ref_date`, handling month-end / leap-day boundaries
+/// cleanly (e.g. `2024-02-29` -> `2026-02-28` = 24 full months).
 pub fn tenure_months(join_date: NaiveDate, ref_date: NaiveDate) -> i32 {
     if join_date > ref_date {
         return 0;
     }
     let total_months = (ref_date.year() - join_date.year()) * 12 + (ref_date.month() as i32 - join_date.month() as i32);
-    if ref_date.day() < join_date.day() {
+    if ref_date.day() < join_date.day() && !(is_last_day_of_month(ref_date) && is_last_day_of_month(join_date)) {
         (total_months - 1).max(0)
     } else {
         total_months.max(0)

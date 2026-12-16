@@ -13,6 +13,7 @@ import OpScoreBoard, {
     type OrgSectionOption,
     statusBadgeClass,
 } from '../../components/OpScoreBoard';
+import { todayIsoLocal } from '../../lib/dateFormat';
 
 interface ChecklistMeta {
     key: string;
@@ -72,7 +73,7 @@ interface PageProps {
     [key: string]: unknown;
 }
 
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = todayIsoLocal();
 
 export default function HsePage({
     canManage,

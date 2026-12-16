@@ -96,11 +96,12 @@ pub async fn sync_all_employees(
     .select()
     .await?;
 
+    let settings = governance::load_settings().await?;
     let mut with_history = 0usize;
     let mut multi_year = 0usize;
     for r in &rows {
         let eid: i64 = r.try_get("id")?;
-        let summary = sync_employee_history(eid, actor_id, false, None).await?;
+        let summary = sync_employee_history_with_settings(eid, &settings, actor_id, false, None).await?;
         if summary.has_history {
             with_history += 1;
         }
@@ -109,6 +110,10 @@ pub async fn sync_all_employees(
         }
     }
 
+    let w_lbl = format!(
+        "{}%/{}%/{}%",
+        settings.historical_weight_latest_12m, settings.historical_weight_prev_12m, settings.historical_weight_earlier
+    );
     let new_v = json!({
         "employees_synced": rows.len(),
         "with_history_count": with_history,
@@ -121,7 +126,9 @@ pub async fn sync_all_employees(
         None,
         None,
         Some(&new_v),
-        Some("Sinkronisasi histori performa multi-tahun seluruh karyawan aktif (pembobotan 50%/30%/20%)"),
+        Some(&format!(
+            "Sinkronisasi histori performa multi-tahun seluruh karyawan aktif (pembobotan {w_lbl})"
+        )),
         None,
         request,
     )
@@ -198,11 +205,14 @@ async fn resolve_positions_held_during_year(
         }]));
     }
 
+    let y_start_date = NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or_else(|| chrono::Local::now().date_naive());
+    let y_end_date = NaiveDate::from_ymd_opt(year, 12, 31).unwrap_or(y_start_date);
     let mut list = Vec::with_capacity(mov_rows.len());
     for mr in mov_rows {
         let eff_str: String = mr.try_get("eff_str")?;
-        let probe =
-            NaiveDate::parse_from_str(&eff_str, "%Y-%m-%d").unwrap_or_else(|_| chrono::Local::now().date_naive());
+        let eff_d = NaiveDate::parse_from_str(&eff_str, "%Y-%m-%d").unwrap_or(y_start_date);
+        // Clamp probe date into the evaluated year so prior-year movements resolve that year's active KPI profile.
+        let probe = eff_d.max(y_start_date).min(y_end_date);
         let profile = resolve_profile_for_employee(employee_id, probe).await?;
         list.push(json!({
             "department": mr.try_get::<String>("dept_name")?,
@@ -219,6 +229,17 @@ async fn resolve_positions_held_during_year(
 
 pub async fn sync_employee_history(
     employee_id: i64,
+    actor_id: Option<i64>,
+    write_audit: bool,
+    request: Option<&Request>,
+) -> laravel::Result<HistoricalSummary> {
+    let settings = governance::load_settings().await?;
+    sync_employee_history_with_settings(employee_id, &settings, actor_id, write_audit, request).await
+}
+
+async fn sync_employee_history_with_settings(
+    employee_id: i64,
+    settings: &governance::SystemSettingsValues,
     actor_id: Option<i64>,
     write_audit: bool,
     request: Option<&Request>,
@@ -245,6 +266,9 @@ pub async fn sync_employee_history(
     .await?;
 
     if rows.is_empty() {
+        db::query!("DELETE FROM employee_performance_history WHERE employee_id = {employee_id}")
+            .delete()
+            .await?;
         return Ok(HistoricalSummary {
             has_history: false,
             years_count: 0,
@@ -282,7 +306,6 @@ pub async fn sync_employee_history(
         });
     }
 
-    let settings = governance::load_settings().await?;
     let w_latest_e2 = i128::from(settings.historical_weight_latest_12m) * 100;
     let w_prev_e2 = i128::from(settings.historical_weight_prev_12m) * 100;
     let w_earlier_e2 = i128::from(settings.historical_weight_earlier) * 100;
@@ -383,7 +406,20 @@ pub async fn sync_employee_history(
     };
     let trend_str = trend_dir.as_str().to_string();
 
+    let keep_years_json = serde_json::to_string(&drafts.iter().map(|d| d.assessment_year).collect::<Vec<_>>())?;
+
     db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "DELETE FROM employee_performance_history
+             WHERE employee_id = {employee_id}
+               AND assessment_year NOT IN (
+                   SELECT value::smallint FROM jsonb_array_elements_text(CAST({keep_years_json} AS jsonb))
+               )"
+        )
+        .delete()
+        .await?;
+
         for d in drafts {
             let y_idx = d.year_index;
             let a_yr = d.assessment_year;
@@ -538,9 +574,38 @@ pub async fn get_employee_historical_summary(employee_id: i64) -> laravel::Resul
     };
 
     let weighting_scheme_label = if years_count >= 3 {
-        "Standar 3+ Thn (50% / 30% / 20%)".to_string()
+        let w_latest = timeline
+            .last()
+            .map(|t| t.applied_weight_pct.as_str())
+            .unwrap_or("50.00");
+        let w_prev = timeline
+            .get(years_count - 2)
+            .map(|t| t.applied_weight_pct.as_str())
+            .unwrap_or("30.00");
+        let earlier_e2: i128 = timeline[..years_count - 2]
+            .iter()
+            .map(|t| parse_e2(&t.applied_weight_pct))
+            .sum();
+        format!(
+            "Standar 3+ Thn ({}% / {}% / {}%)",
+            w_latest.trim_end_matches(".00"),
+            w_prev.trim_end_matches(".00"),
+            format_e2(earlier_e2).trim_end_matches(".00")
+        )
     } else if years_count == 2 {
-        "Normalisasi 2 Thn (62.5% / 37.5%)".to_string()
+        let w_latest = timeline
+            .last()
+            .map(|t| t.applied_weight_pct.as_str())
+            .unwrap_or("62.50");
+        let w_prev = timeline
+            .first()
+            .map(|t| t.applied_weight_pct.as_str())
+            .unwrap_or("37.50");
+        format!(
+            "Normalisasi 2 Thn ({}% / {}%)",
+            w_latest.trim_end_matches('0').trim_end_matches('.'),
+            w_prev.trim_end_matches('0').trim_end_matches('.')
+        )
     } else {
         "Normalisasi 1 Thn (100%)".to_string()
     };
@@ -557,13 +622,17 @@ pub async fn get_employee_historical_summary(employee_id: i64) -> laravel::Resul
 }
 
 /// Bulk lookup historical cumulative scores, year counts, and trends indexed by `employee_id`.
+/// Uses `DISTINCT ON (employee_id) ... ORDER BY assessment_year DESC` so trend & cumulative score
+/// always come from the latest synced year rather than alphabetical `MAX()`.
 pub async fn load_historical_lookup() -> laravel::Result<HashMap<i64, (usize, Option<String>, TrendDirection)>> {
     let rows = db::query!(
-        "SELECT employee_id, COUNT(*) AS ycnt,
-                CAST(MAX(cumulative_score) AS text) AS cum_str,
-                MAX(trend_direction) AS tr_str
+        "SELECT DISTINCT ON (employee_id)
+                employee_id,
+                COUNT(*) OVER (PARTITION BY employee_id)::bigint AS ycnt,
+                CAST(cumulative_score AS text) AS cum_str,
+                trend_direction AS tr_str
          FROM employee_performance_history
-         GROUP BY employee_id"
+         ORDER BY employee_id ASC, assessment_year DESC, id DESC"
     )
     .select()
     .await?;

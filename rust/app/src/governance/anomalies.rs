@@ -6,8 +6,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::audit;
-use crate::hrd::scoring::{format_e2, parse_e2, round2_from_e4};
-use crate::scoring::engine::verify_snapshot_row;
+use crate::hrd::scoring::{format_e2, parse_e2};
+use crate::scoring::engine::verify_snapshots_for_period;
 
 const AUDITABLE_PERIOD: &str = r"App\Modules\Scoring\Models\AssessmentPeriod";
 const AUDITABLE_ANOMALY: &str = r"App\Modules\Governance\Models\AnomalyAlert";
@@ -264,6 +264,81 @@ pub async fn run_reconciliation_scan(
         }
     }
 
+    // 3b. Cross-Check Line Production Output vs Line QC Inspected Qty per Department (single stage: finishing > endline > inline)
+    let line_prod_tot_rows = db::query!(
+        "SELECT department_id, COALESCE(SUM(actual_output), 0)::bigint AS tot_out
+         FROM line_production_records
+         WHERE record_date >= CAST({s_str} AS date)
+           AND record_date <= CAST({e_str} AS date)
+         GROUP BY department_id"
+    )
+    .select()
+    .await?;
+    let mut line_prod_totals: HashMap<i64, i64> = HashMap::new();
+    for r in line_prod_tot_rows {
+        line_prod_totals.insert(r.try_get("department_id")?, r.try_get("tot_out")?);
+    }
+
+    let line_qc_tot_rows = db::query!(
+        "SELECT department_id,
+                COALESCE(SUM(CASE WHEN stage = 'finishing' THEN inspection_qty ELSE 0 END), 0)::bigint AS fin_qc,
+                COALESCE(SUM(CASE WHEN stage = 'endline' THEN inspection_qty ELSE 0 END), 0)::bigint AS end_qc,
+                COALESCE(SUM(CASE WHEN stage NOT IN ('finishing', 'endline') THEN inspection_qty ELSE 0 END), 0)::bigint AS inl_qc
+         FROM line_qc_inspections
+         WHERE employee_id IS NULL
+           AND inspection_date >= CAST({s_str} AS date)
+           AND inspection_date <= CAST({e_str} AS date)
+         GROUP BY department_id"
+    )
+    .select()
+    .await?;
+    for r in line_qc_tot_rows {
+        let dept_id: i64 = r.try_get("department_id")?;
+        let fin_qc: i64 = r.try_get("fin_qc")?;
+        let end_qc: i64 = r.try_get("end_qc")?;
+        let inl_qc: i64 = r.try_get("inl_qc")?;
+        let qc_qty = if fin_qc > 0 {
+            fin_qc
+        } else if end_qc > 0 {
+            end_qc
+        } else {
+            inl_qc
+        };
+        let prod_qty = *line_prod_totals.get(&dept_id).unwrap_or(&0);
+        if qc_qty > prod_qty {
+            let excess = qc_qty - prod_qty;
+            let summary = format!(
+                "Total qty inspeksi QC line ({qc_qty} pcs) melebihi total output produksi line ({prod_qty} pcs) pada periode {p_code}."
+            );
+            let details = json!({
+                "department_id": dept_id,
+                "qc_inspected_qty": qc_qty,
+                "production_output_qty": prod_qty,
+                "excess_qty": excess,
+            });
+            let emp_id: Option<i64> = db::query!(
+                "SELECT id FROM employees
+                 WHERE department_id = {dept_id}
+                   AND deleted_at IS NULL
+                   AND employment_status IN ('active', 'probation')
+                 ORDER BY id ASC LIMIT 1"
+            )
+            .scalar()
+            .await?;
+            if let Some(emp_id) = emp_id {
+                rec.push(
+                    emp_id,
+                    "line_qc_exceeds_production",
+                    "high",
+                    &format!("LQCVSP-{dept_id}"),
+                    &summary,
+                    &details,
+                )
+                .await?;
+            }
+        }
+    }
+
     // 4 & 5. Score Volatility (> 20 pts vs previous COMPLETE period) & Missing Required Sources
     let res_rows = db::query!(
         "SELECT id, employee_id, completeness_status,
@@ -275,6 +350,30 @@ pub async fn run_reconciliation_scan(
     )
     .select()
     .await?;
+
+    // Batch-load the latest prior complete period score per employee in ONE query (eliminates N+1!)
+    let prev_rows = db::query!(
+        "SELECT DISTINCT ON (ar.employee_id)
+                ar.employee_id, ar.assessment_period_id,
+                CAST(ar.final_score AS text) AS fs_str, ap.code
+         FROM assessment_results ar
+         INNER JOIN assessment_periods ap ON ap.id = ar.assessment_period_id
+         WHERE ar.assessment_period_id <> {period_id}
+           AND ar.completeness_status = 'complete'
+           AND ar.final_score IS NOT NULL
+           AND (ap.end_date < CAST({e_str} AS date)
+                OR (ap.end_date = CAST({e_str} AS date) AND ap.id < {period_id}))
+         ORDER BY ar.employee_id ASC, ap.end_date DESC, ap.id DESC"
+    )
+    .select()
+    .await?;
+    let mut prev_by_emp: HashMap<i64, (i64, String, String)> = HashMap::with_capacity(prev_rows.len());
+    for pr in prev_rows {
+        let eid: i64 = pr.try_get("employee_id")?;
+        if let Some(fs_str) = pr.try_get::<Option<String>>("fs_str")? {
+            prev_by_emp.insert(eid, (pr.try_get("assessment_period_id")?, fs_str, pr.try_get("code")?));
+        }
+    }
 
     for r in res_rows {
         let res_id: i64 = r.try_get("id")?;
@@ -314,31 +413,13 @@ pub async fn run_reconciliation_scan(
             continue;
         }
 
-        let prev_row = db::query!(
-            "SELECT ar.assessment_period_id, CAST(ar.final_score AS text) AS fs_str, ap.code
-             FROM assessment_results ar
-             INNER JOIN assessment_periods ap ON ap.id = ar.assessment_period_id
-             WHERE ar.employee_id = {emp_id}
-               AND ar.assessment_period_id <> {period_id}
-               AND ar.completeness_status = 'complete'
-               AND ar.final_score IS NOT NULL
-               AND ap.end_date < CAST({e_str} AS date)
-             ORDER BY ap.end_date DESC, ap.id DESC
-             LIMIT 1"
-        )
-        .select_one()
-        .await?;
-
-        if let Some(pr) = prev_row
-            && let Some(prev_fs) = pr.try_get::<Option<String>>("fs_str")?
+        if let Some((prev_pid, prev_fs, prev_code)) = prev_by_emp.get(&emp_id)
             && let Some(curr_fs) = fs_opt
         {
             let curr_e2 = parse_e2(&curr_fs);
-            let prev_e2 = parse_e2(&prev_fs);
+            let prev_e2 = parse_e2(prev_fs);
             let diff_e2 = curr_e2 - prev_e2;
             if diff_e2.abs() > 2000 {
-                let prev_pid: i64 = pr.try_get("assessment_period_id")?;
-                let prev_code: String = pr.try_get("code")?;
                 let curr_str = format_e2(curr_e2);
                 let prev_str = format_e2(prev_e2);
                 let diff_str = format_e2(diff_e2);
@@ -364,26 +445,13 @@ pub async fn run_reconciliation_scan(
         }
     }
 
-    // 6. Mass SHA-256 Snapshot Integrity Verification
-    let snap_rows = db::query!(
-        "SELECT id, employee_id, version_number, snapshot_hash
-         FROM assessment_snapshots
-         WHERE assessment_period_id = {period_id}
-         ORDER BY id ASC"
-    )
-    .select()
-    .await?;
-
+    // 6. Mass SHA-256 Snapshot Integrity Verification (single batch query!)
+    let snap_checks = verify_snapshots_for_period(period_id).await?;
     let mut intact = 0usize;
     let mut corrupted = 0usize;
-    let total_snaps = snap_rows.len();
-    for s in snap_rows {
-        let snap_id: i64 = s.try_get("id")?;
-        let emp_id: i64 = s.try_get("employee_id")?;
-        let ver: i32 = s.try_get("version_number")?;
-        let hash: String = s.try_get("snapshot_hash")?;
-
-        if verify_snapshot_row(snap_id).await? {
+    let total_snaps = snap_checks.len();
+    for (snap_id, emp_id, ver, hash, is_intact) in snap_checks {
+        if is_intact {
             intact += 1;
         } else {
             corrupted += 1;
@@ -431,7 +499,6 @@ pub async fn run_reconciliation_scan(
     )
     .await?;
 
-    let _ = round2_from_e4(0);
     Ok(summary)
 }
 

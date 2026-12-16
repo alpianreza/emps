@@ -276,7 +276,7 @@ async fn hrd_template_legacy_storage_fallback_documents_and_contracts(app: Appli
     tpl.assert_ok()
         .assert_header_contains("content-type", "text/csv")
         .assert_download("template_fingerprint_epms.csv");
-    assert!(tpl.text().contains("employee_code,date,clock_in,clock_out,device_id"));
+    assert!(tpl.text().contains(",MASUK,") && tpl.text().contains(",PULANG,"));
 
     // 2. Contract upload + download + PKWTT status conversion
     let con_pdf = b"%PDF-1.4\nKontrak PKWTT Resmi\n%%EOF".to_vec();

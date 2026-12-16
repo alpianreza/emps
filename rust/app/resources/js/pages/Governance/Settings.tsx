@@ -788,6 +788,11 @@ export default function GovernanceSettings({
                                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
                             />
                         </div>
+                        {(errors.role_name || errors.is_active || errors.reason) && (
+                            <p className="text-xs text-red-600">
+                                {errors.role_name ?? errors.is_active ?? errors.reason}
+                            </p>
+                        )}
                         <div className="epms-modal-footer">
                             <button
                                 type="button"
@@ -837,6 +842,11 @@ export default function GovernanceSettings({
                                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
                             />
                         </div>
+                        {(errors.reason || errors.period) && (
+                            <p className="text-xs text-red-600">
+                                {errors.reason ?? errors.period}
+                            </p>
+                        )}
                         <div className="epms-modal-footer">
                             <button
                                 type="button"
@@ -927,6 +937,19 @@ export default function GovernanceSettings({
                                 />
                             </div>
                         </div>
+                        {(errors.name ||
+                            errors.period_type ||
+                            errors.start_date ||
+                            errors.end_date ||
+                            errors.period) && (
+                            <p className="text-xs text-red-600">
+                                {errors.name ??
+                                    errors.period_type ??
+                                    errors.start_date ??
+                                    errors.end_date ??
+                                    errors.period}
+                            </p>
+                        )}
                         <div className="epms-modal-footer">
                             <button
                                 type="button"

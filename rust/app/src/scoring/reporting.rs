@@ -152,6 +152,21 @@ async fn build_metadata(
     })
 }
 
+/// Neutralize spreadsheet formula injection (`=`, `+`, `-`, `@`, tab, CR) on exported text cells
+/// while leaving pure numeric values (e.g. `-12.34`) intact.
+fn sanitize_xlsx_cell(raw: &str) -> std::borrow::Cow<'_, str> {
+    let Some(first) = raw.chars().next() else {
+        return std::borrow::Cow::Borrowed(raw);
+    };
+    let risky = matches!(first, '=' | '+' | '@' | '\t' | '\r')
+        || (first == '-' && raw.trim().parse::<f64>().is_err());
+    if risky {
+        std::borrow::Cow::Owned(format!("'{raw}"))
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    }
+}
+
 pub fn build_styled_excel(
     sheet_title: &str,
     meta: &ReportMetadata,
@@ -297,8 +312,9 @@ pub fn build_styled_excel(
         let r_idx = header_row + 1 + (r_offset as u32);
         for c_idx in 0..headings.len() {
             let val = row.get(c_idx).map(String::as_str).unwrap_or("");
+            let safe_val = sanitize_xlsx_cell(val);
             sheet
-                .write_string_with_format(r_idx, c_idx as u16, val, &fmt_cell)
+                .write_string_with_format(r_idx, c_idx as u16, safe_val.as_ref(), &fmt_cell)
                 .map_err(|e| laravel::Error::msg(e.to_string()))?;
         }
     }
@@ -309,6 +325,20 @@ pub fn build_styled_excel(
     sheet.autofit();
 
     wb.save_to_buffer().map_err(|e| laravel::Error::msg(e.to_string()))
+}
+
+async fn build_styled_excel_async(
+    sheet_title: String,
+    meta: ReportMetadata,
+    headings: Vec<String>,
+    rows: Vec<Vec<String>>,
+) -> laravel::Result<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        let heading_refs: Vec<&str> = headings.iter().map(String::as_str).collect();
+        build_styled_excel(&sheet_title, &meta, &heading_refs, &rows)
+    })
+    .await
+    .map_err(|e| laravel::Error::msg(format!("Gagal menghasilkan file Excel: {e}")))?
 }
 
 fn build_table_pdf(
@@ -502,14 +532,6 @@ pub async fn export_employee_dossier_pdf(
     )
     .await?;
 
-    // Live 6-source evaluation for exact indicator breakdown
-    let ev_hrd = hrd_scoring::evaluate_employee(employee_id, p_start, p_end).await?;
-    let ev_prod = production::evaluate(employee_id, p_start, p_end).await?;
-    let ev_qc = qc::evaluate(employee_id, p_start, p_end).await?;
-    let ev_ie = ie::evaluate(employee_id, p_start, p_end).await?;
-    let ev_hse = hse::evaluate(employee_id, p_start, p_end).await?;
-    let ev_5s = five_s::evaluate(employee_id, p_start, p_end).await?;
-
     let mut applied_weights: Value = json!({});
     if let Some(ref rr) = res_row {
         applied_weights = rr
@@ -518,6 +540,69 @@ pub async fn export_employee_dossier_pdf(
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_else(|| json!({}));
     }
+
+    // Use persisted assessment_results + snapshot weights whenever available so locked dossiers
+    // match their SHA-256 snapshot; fall back to live evaluation only when no result exists yet.
+    let src_entries: [(&str, &str, bool, Option<String>); 6] = if let Some(ref rr) = res_row {
+        let persisted = |key: &'static str, col: &'static str| -> (bool, Option<String>) {
+            let sc = rr
+                .try_get::<Option<String>>(col)
+                .ok()
+                .flatten()
+                .and_then(|s| format_opt_e2(Some(&s)));
+            let w_complete = applied_weights
+                .get(key)
+                .and_then(|v| v.get("is_complete"))
+                .and_then(Value::as_bool);
+            let w_pct = applied_weights
+                .get(key)
+                .and_then(|v| v.get("weight_pct"))
+                .and_then(Value::as_str)
+                .map(parse_e2)
+                .unwrap_or(0);
+            if w_pct == 0 && sc.is_none() {
+                (true, Some("N/A (0%)".into()))
+            } else {
+                (w_complete.unwrap_or(sc.is_some()), sc)
+            }
+        };
+        let (h_ok, h_sc) = persisted("hrd", "s_hrd");
+        let (p_ok, p_sc) = persisted("production", "s_prod");
+        let (q_ok, q_sc) = persisted("qc", "s_qc");
+        let (i_ok, i_sc) = persisted("ie", "s_ie");
+        let (s_ok, s_sc) = persisted("hse", "s_hse");
+        let (f_ok, f_sc) = persisted("five_s", "s_5s");
+        [
+            ("hrd", "HRD (Absensi, Disiplin, Pelatihan)", h_ok, h_sc),
+            ("production", "Production / SPV", p_ok, p_sc),
+            ("qc", "Quality Control (QC)", q_ok, q_sc),
+            ("ie", "IE & Skill Matrix", i_ok, i_sc),
+            ("hse", "K3 / HSE", s_ok, s_sc),
+            ("five_s", "Audit 5R", f_ok, f_sc),
+        ]
+    } else {
+        let (ev_hrd, ev_prod, ev_qc, ev_ie, ev_hse, ev_5s) = tokio::try_join!(
+            hrd_scoring::evaluate_employee(employee_id, p_start, p_end),
+            production::evaluate(employee_id, p_start, p_end),
+            qc::evaluate(employee_id, p_start, p_end),
+            ie::evaluate(employee_id, p_start, p_end),
+            hse::evaluate(employee_id, p_start, p_end),
+            five_s::evaluate(employee_id, p_start, p_end),
+        )?;
+        [
+            (
+                "hrd",
+                "HRD (Absensi, Disiplin, Pelatihan)",
+                ev_hrd.as_ref().is_some_and(|e| e.is_complete),
+                ev_hrd.and_then(|e| e.total_score),
+            ),
+            ("production", "Production / SPV", ev_prod.is_complete, ev_prod.total_score),
+            ("qc", "Quality Control (QC)", ev_qc.is_complete, ev_qc.total_score),
+            ("ie", "IE & Skill Matrix", ev_ie.is_complete, ev_ie.total_score),
+            ("hse", "K3 / HSE", ev_hse.is_complete, ev_hse.total_score),
+            ("five_s", "Audit 5R", ev_5s.is_complete, ev_5s.total_score),
+        ]
+    };
 
     let hist = historical::get_employee_historical_summary(employee_id).await?;
     let rec_row = if let Some(ref p) = period {
@@ -611,24 +696,6 @@ pub async fn export_employee_dossier_pdf(
     ]);
 
     pdf.draw_section_banner("2. RINCIAN 6 SUMBER PENILAIAN TERINTEGRASI");
-    let src_entries: [(&str, &str, bool, Option<String>); 6] = [
-        (
-            "hrd",
-            "HRD (Absensi, Disiplin, Pelatihan)",
-            ev_hrd.as_ref().is_some_and(|e| e.is_complete),
-            ev_hrd.and_then(|e| e.total_score),
-        ),
-        (
-            "production",
-            "Production / SPV",
-            ev_prod.is_complete,
-            ev_prod.total_score,
-        ),
-        ("qc", "Quality Control (QC)", ev_qc.is_complete, ev_qc.total_score),
-        ("ie", "IE & Skill Matrix", ev_ie.is_complete, ev_ie.total_score),
-        ("hse", "K3 / HSE", ev_hse.is_complete, ev_hse.total_score),
-        ("five_s", "Audit 5R", ev_5s.is_complete, ev_5s.total_score),
-    ];
 
     let src_rows: Vec<Vec<String>> = src_entries
         .iter()
@@ -1299,14 +1366,35 @@ pub async fn export_historical_performance(
     .select()
     .await?;
 
-    let year_rows =
-        db::query!("SELECT DISTINCT assessment_year FROM employee_performance_history ORDER BY assessment_year ASC")
-            .select()
-            .await?;
-    let years: Vec<i16> = year_rows
-        .into_iter()
-        .filter_map(|r| r.try_get::<i16>("assessment_year").ok())
-        .collect();
+    // Batch-load all employee_performance_history rows in ONE query (eliminates N+1!)
+    let all_hist_rows = db::query!(
+        "SELECT employee_id, assessment_year,
+                CAST(average_score AS text) AS avg_str,
+                CAST(applied_weight_pct AS text) AS w_str,
+                CAST(cumulative_score AS text) AS cum_str,
+                trend_direction
+         FROM employee_performance_history
+         ORDER BY employee_id ASC, assessment_year ASC"
+    )
+    .select()
+    .await?;
+
+    type HistYearTuple = (i16, String, String, String, String);
+    let mut years_set: std::collections::BTreeSet<i16> = std::collections::BTreeSet::new();
+    let mut hist_by_emp: HashMap<i64, Vec<HistYearTuple>> = HashMap::new();
+    for hr in all_hist_rows {
+        let eid: i64 = hr.try_get("employee_id")?;
+        let yr: i16 = hr.try_get("assessment_year")?;
+        years_set.insert(yr);
+        hist_by_emp.entry(eid).or_default().push((
+            yr,
+            format_e2(parse_e2(&hr.try_get::<String>("avg_str")?)),
+            format_e2(parse_e2(&hr.try_get::<String>("w_str")?)),
+            format_e2(parse_e2(&hr.try_get::<String>("cum_str")?)),
+            hr.try_get("trend_direction")?,
+        ));
+    }
+    let years: Vec<i16> = years_set.into_iter().collect();
 
     struct HistOut {
         cum_e2: i128,
@@ -1321,31 +1409,49 @@ pub async fn export_historical_performance(
             continue;
         }
         let eid: i64 = er.try_get("id")?;
-        let summary = historical::get_employee_historical_summary(eid).await?;
-        if !summary.has_history {
+        let Some(emp_hist) = hist_by_emp.get(&eid) else {
+            continue;
+        };
+        if emp_hist.is_empty() {
             continue;
         }
-        let ymap: HashMap<i16, String> = summary
-            .timeline
-            .iter()
-            .map(|t| (t.assessment_year, t.average_score.clone()))
-            .collect();
+        let years_count = emp_hist.len();
+        let ymap: HashMap<i16, &str> = emp_hist.iter().map(|(y, avg, _, _, _)| (*y, avg.as_str())).collect();
+        let last = emp_hist.last().unwrap();
+        let scheme_label = if years_count >= 3 {
+            let w_latest = last.2.trim_end_matches(".00");
+            let w_prev = emp_hist[years_count - 2].2.trim_end_matches(".00");
+            let earlier_e2: i128 = emp_hist[..years_count - 2].iter().map(|t| parse_e2(&t.2)).sum();
+            format!(
+                "Standar 3+ Thn ({w_latest}% / {w_prev}% / {}%)",
+                format_e2(earlier_e2).trim_end_matches(".00")
+            )
+        } else if years_count == 2 {
+            format!(
+                "Normalisasi 2 Thn ({}% / {}%)",
+                last.2.trim_end_matches('0').trim_end_matches('.'),
+                emp_hist[0].2.trim_end_matches('0').trim_end_matches('.')
+            )
+        } else {
+            "Normalisasi 1 Thn (100%)".to_string()
+        };
 
         let mut cells = vec![
             er.try_get("employee_code")?,
             er.try_get("full_name")?,
             er.try_get("dept_name")?,
             er.try_get("pos_name")?,
-            summary.years_count.to_string(),
-            summary.weighting_scheme_label.clone(),
+            years_count.to_string(),
+            scheme_label,
         ];
         for y in &years {
-            cells.push(ymap.get(y).cloned().unwrap_or_else(|| "—".into()));
+            cells.push(ymap.get(y).map(|s| (*s).to_string()).unwrap_or_else(|| "—".into()));
         }
-        let cum_str = summary.cumulative_score.unwrap_or_else(|| "0.00".into());
+        let cum_str = last.3.clone();
         let cum_e2 = parse_e2(&cum_str);
+        let trend_dir = crate::scoring::TrendDirection::from_db(&last.4);
         cells.push(cum_str);
-        cells.push(summary.trend_direction.label().to_string());
+        cells.push(trend_dir.label().to_string());
         entries.push(HistOut { cum_e2, cells });
     }
     entries.sort_by_key(|a| std::cmp::Reverse(a.cum_e2));
@@ -1405,7 +1511,7 @@ pub async fn export_historical_performance(
         );
         Ok((format!("{base_name}.pdf"), bytes))
     } else {
-        let bytes = build_styled_excel("Histori Multi-Tahun", &meta, &heading_refs, &out_rows)?;
+        let bytes = build_styled_excel_async("Histori Multi-Tahun".into(), meta, headings, out_rows).await?;
         Ok((format!("{base_name}.xlsx"), bytes))
     }
 }
@@ -1464,7 +1570,8 @@ pub async fn export_hrd_summary_xlsx(
     }
 
     let leave_rows = db::query!(
-        "SELECT employee_id, COALESCE(SUM(total_days), 0)::bigint AS days_sum
+        "SELECT employee_id,
+                COALESCE(SUM((LEAST(end_date, CAST({end_str} AS date)) - GREATEST(start_date, CAST({start_str} AS date)) + 1)), 0)::bigint AS days_sum
          FROM leave_records
          WHERE approval_status = 'approved'
            AND start_date <= CAST({end_str} AS date)
@@ -1481,8 +1588,9 @@ pub async fn export_hrd_summary_xlsx(
     let sp_rows = db::query!(
         "SELECT employee_id, letter_type, letter_number
          FROM disciplinary_records
-         WHERE status IN ('active', 'expired')
+         WHERE status = 'active'
            AND issued_date <= CAST({end_str} AS date)
+           AND (valid_until IS NULL OR valid_until >= CAST({start_str} AS date))
          ORDER BY issued_date ASC, id ASC"
     )
     .select()
@@ -1566,7 +1674,13 @@ pub async fn export_hrd_summary_xlsx(
         "Cuti Disetujui (Hari)",
         "Status SP Aktif",
     ];
-    let bytes = build_styled_excel(&format!("Rekap HRD {}", period.code), &meta, &headings, &out_rows)?;
+    let bytes = build_styled_excel_async(
+        format!("Rekap HRD {}", period.code),
+        meta,
+        headings.into_iter().map(str::to_string).collect(),
+        out_rows,
+    )
+    .await?;
     Ok((format!("YHS-EPMS-HRD-Rekap-{}.xlsx", period.code), bytes))
 }
 
@@ -1587,11 +1701,12 @@ pub async fn export_production_smv_xlsx(
     let prod_rows = db::query!(
         "SELECT pr.employee_id, e.employee_code, e.full_name, e.department_id,
                 COALESCE(d.name, '—') AS dept_name, COALESCE(s.name, '—') AS sec_name,
+                TO_CHAR(pr.record_date, 'YYYY-MM-DD') AS rec_date,
                 pr.actual_output, pr.rework_qty,
                 CAST(pr.adjusted_target_snapshot AS text) AS tgt_str,
                 CAST(pr.earned_standard_minutes AS text) AS earned_str
          FROM production_records pr
-         INNER JOIN employees e ON e.id = pr.employee_id
+         INNER JOIN employees e ON e.id = pr.employee_id AND e.deleted_at IS NULL
          LEFT JOIN departments d ON d.id = e.department_id
          LEFT JOIN sections s ON s.id = e.section_id
          WHERE pr.record_date >= CAST({start_str} AS date)
@@ -1630,7 +1745,7 @@ pub async fn export_production_smv_xlsx(
         name: String,
         dept: String,
         sec: String,
-        days: usize,
+        dates: std::collections::HashSet<String>,
         out: i64,
         rwk: i64,
         tgt_e2: i128,
@@ -1650,21 +1765,24 @@ pub async fn export_production_smv_xlsx(
             name: pr.try_get("full_name")?,
             dept: pr.try_get("dept_name")?,
             sec: pr.try_get("sec_name")?,
-            days: 0,
+            dates: std::collections::HashSet::new(),
             out: 0,
             rwk: 0,
             tgt_e2: 0,
             earned_e4: 0,
         });
-        entry.days += 1;
+        entry.dates.insert(pr.try_get::<String>("rec_date")?);
         entry.out += i64::from(pr.try_get::<i32>("actual_output")?);
         entry.rwk += i64::from(pr.try_get::<i32>("rework_qty")?);
         entry.tgt_e2 += parse_e2(&pr.try_get::<String>("tgt_str")?);
         entry.earned_e4 += parse_e4(&pr.try_get::<String>("earned_str")?);
     }
 
-    let mut out_rows = Vec::new();
-    for (eid, agg) in grouped {
+    let mut grouped_vec: Vec<(i64, ProdAgg)> = grouped.into_iter().collect();
+    grouped_vec.sort_by(|a, b| a.1.code.cmp(&b.1.code));
+
+    let mut out_rows = Vec::with_capacity(grouped_vec.len());
+    for (eid, agg) in grouped_vec {
         let ach = if agg.tgt_e2 > 0 {
             format_e2(round2_from_e6((i128::from(agg.out) * 10_000_000_000) / agg.tgt_e2))
         } else {
@@ -1683,7 +1801,7 @@ pub async fn export_production_smv_xlsx(
             agg.name,
             agg.dept,
             agg.sec,
-            agg.days.to_string(),
+            agg.dates.len().to_string(),
             agg.out.to_string(),
             format_e2(agg.tgt_e2),
             format!("{ach}%"),
@@ -1731,7 +1849,13 @@ pub async fn export_production_smv_xlsx(
         "Downtime Non-Operator (Mnt)",
         "Downtime Operator (Mnt)",
     ];
-    let bytes = build_styled_excel("Produksi SMV", &meta, &headings, &out_rows)?;
+    let bytes = build_styled_excel_async(
+        "Produksi SMV".into(),
+        meta,
+        headings.into_iter().map(str::to_string).collect(),
+        out_rows,
+    )
+    .await?;
     Ok((format!("YHS-EPMS-Produksi-SMV-{}.xlsx", period.code), bytes))
 }
 
@@ -1825,8 +1949,11 @@ pub async fn export_qc_defect_xlsx(
         entry.dqty += i64::from(ir.try_get::<i32>("defect_qty")?);
     }
 
-    let mut out_rows = Vec::new();
-    for (eid, agg) in grouped {
+    let mut grouped_vec: Vec<(i64, QcAgg)> = grouped.into_iter().collect();
+    grouped_vec.sort_by(|a, b| a.1.code.cmp(&b.1.code));
+
+    let mut out_rows = Vec::with_capacity(grouped_vec.len());
+    for (eid, agg) in grouped_vec {
         let fpy_pct = if agg.iqty > 0 {
             format_e2(round2_from_e6(
                 (i128::from(agg.fpy) * 100_000_000) / i128::from(agg.iqty),
@@ -1895,7 +2022,13 @@ pub async fn export_qc_defect_xlsx(
         "Catatan Root Cause Non-Op (Laporan)",
         "Kasus Repeated (Laporan)",
     ];
-    let bytes = build_styled_excel("Atribusi Cacat QC", &meta, &headings, &out_rows)?;
+    let bytes = build_styled_excel_async(
+        "Atribusi Cacat QC".into(),
+        meta,
+        headings.into_iter().map(str::to_string).collect(),
+        out_rows,
+    )
+    .await?;
     Ok((format!("YHS-EPMS-QC-Atribusi-{}.xlsx", period.code), bytes))
 }
 
@@ -2087,6 +2220,12 @@ pub async fn export_ie_hse_five_s_xlsx(
         "Audit 5R Individu",
         "Rata-Rata Skor 5R",
     ];
-    let bytes = build_styled_excel("IE Skill HSE 5R", &meta, &headings, &out_rows)?;
+    let bytes = build_styled_excel_async(
+        "IE Skill HSE 5R".into(),
+        meta,
+        headings.into_iter().map(str::to_string).collect(),
+        out_rows,
+    )
+    .await?;
     Ok((format!("YHS-EPMS-IE-HSE-5R-{}.xlsx", period.code), bytes))
 }

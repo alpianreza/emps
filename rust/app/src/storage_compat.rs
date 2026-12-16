@@ -82,6 +82,12 @@ pub async fn delete_private_file(raw_path: &str) -> laravel::Result<()> {
     {
         let _ = disk.delete(&clean).await;
     }
+    for root in legacy_php_private_roots() {
+        let candidate = root.join(&clean);
+        if fs::try_exists(&candidate).await.unwrap_or(false) {
+            let _ = fs::remove_file(&candidate).await;
+        }
+    }
     Ok(())
 }
 
@@ -127,5 +133,6 @@ pub async fn download_private_response(raw_path: &str, preferred_name: &str) -> 
     Ok(Response::new(bytes)
         .with_header("content-type", mime)
         .with_header("content-disposition", format!("attachment; filename=\"{dl_name}\""))
+        .with_header("x-content-type-options", "nosniff")
         .with_header("cache-control", "no-store"))
 }

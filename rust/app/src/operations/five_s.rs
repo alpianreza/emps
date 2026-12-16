@@ -421,7 +421,7 @@ pub async fn update_finding_status(
     }
 
     let row = db::query!(
-        "SELECT f.status, f.corrective_action, TO_CHAR(a.audit_date, 'YYYY-MM-DD') AS ad_str, a.is_locked
+        "SELECT f.five_s_audit_id, f.status, f.corrective_action, TO_CHAR(a.audit_date, 'YYYY-MM-DD') AS ad_str, a.is_locked
          FROM audit_findings f
          INNER JOIN five_s_audits a ON a.id = f.five_s_audit_id
          WHERE f.id = {finding_id} LIMIT 1"
@@ -430,6 +430,7 @@ pub async fn update_finding_status(
     .await?
     .ok_or_else(|| laravel::abort(404))?;
 
+    let audit_id: i64 = row.try_get("five_s_audit_id")?;
     let is_locked: bool = row.try_get("is_locked")?;
     if is_locked {
         invalid!(status => "Temuan audit 5S pada periode terkunci tidak dapat diubah langsung; gunakan Correction Request.");
@@ -448,26 +449,51 @@ pub async fn update_finding_status(
     };
     let is_closing = matches!(new_status, "closed" | "dismissed");
     let closed_by = if is_closing { Some(actor_id) } else { None };
+    let new_status_tx = new_status.to_string();
+    let ca_tx = ca_final.clone();
 
-    if is_closing {
+    db::transaction(async move |tx| {
+        if is_closing {
+            db::query!(
+                tx,
+                "UPDATE audit_findings
+                 SET status = {new_status_tx}, closed_at = NOW(), closed_by = {closed_by},
+                     corrective_action = {ca_tx}, updated_at = NOW()
+                 WHERE id = {finding_id}"
+            )
+            .update()
+            .await?;
+        } else {
+            db::query!(
+                tx,
+                "UPDATE audit_findings
+                 SET status = {new_status_tx}, closed_at = NULL, closed_by = NULL,
+                     corrective_action = {ca_tx}, updated_at = NOW()
+                 WHERE id = {finding_id}"
+            )
+            .update()
+            .await?;
+        }
+
+        // Keep parent five_s_audits.status synchronized with remaining open/in_progress findings
+        let open_remaining: i64 = db::query!(
+            tx,
+            "SELECT COUNT(*) FROM audit_findings
+             WHERE five_s_audit_id = {audit_id} AND status IN ('open', 'in_progress')"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        let parent_status = if open_remaining == 0 { "closed" } else { "open" };
         db::query!(
-            "UPDATE audit_findings
-             SET status = {new_status}, closed_at = NOW(), closed_by = {closed_by},
-                 corrective_action = {ca_final}, updated_at = NOW()
-             WHERE id = {finding_id}"
+            tx,
+            "UPDATE five_s_audits SET status = {parent_status}, updated_at = NOW() WHERE id = {audit_id}"
         )
         .update()
         .await?;
-    } else {
-        db::query!(
-            "UPDATE audit_findings
-             SET status = {new_status}, closed_at = NULL, closed_by = NULL,
-                 corrective_action = {ca_final}, updated_at = NOW()
-             WHERE id = {finding_id}"
-        )
-        .update()
-        .await?;
-    }
+        Ok(())
+    })
+    .await?;
 
     let old_v = json!({ "status": old_status });
     let new_v = json!({ "status": new_status, "corrective_action": ca_final });

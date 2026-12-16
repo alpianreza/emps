@@ -42,8 +42,12 @@ pub async fn create() -> Page {
 pub async fn store(auth: Auth<User>, form: ValidRequest<LoginInput>) -> laravel::Result<Redirect> {
     let identifier = form.login.trim().to_string();
     let limit = Limit::per_minute(10);
-    let throttle_key = format!("login:{}|{}", identifier.to_lowercase(), form.request().ip());
+    let ip_limit = Limit::per_minute(40);
+    let client_ip = form.request().ip();
+    let throttle_key = format!("login:{}|{}", identifier.to_lowercase(), client_ip);
+    let ip_throttle_key = format!("login_ip:{client_ip}");
 
+    rate_limit::check(&ip_throttle_key, ip_limit).await??;
     rate_limit::check(&throttle_key, limit).await??;
 
     let user = User::resolve_by_identifier(&identifier).await?;
@@ -55,6 +59,7 @@ pub async fn store(auth: Auth<User>, form: ValidRequest<LoginInput>) -> laravel:
 
     if !valid {
         rate_limit::hit(&throttle_key, limit).await?;
+        rate_limit::hit(&ip_throttle_key, ip_limit).await?;
         invalid!(login => "NIK / Email atau kata sandi salah, atau akun sedang dinonaktifkan.");
     }
 
@@ -87,6 +92,10 @@ pub async fn store(auth: Auth<User>, form: ValidRequest<LoginInput>) -> laravel:
         Some(form.request()),
     )
     .await?;
+
+    if user.must_change_password {
+        return Ok(Redirect::to("/change-password"));
+    }
 
     if user.is_self_service_only().await? {
         return Ok(Redirect::to("/my-profile"));

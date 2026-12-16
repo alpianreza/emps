@@ -24,6 +24,7 @@ import AppHeader, { type SharedUser } from '../../components/AppHeader';
 import CircularProgressOverlay from '../../components/CircularProgressOverlay';
 import InfoTooltip from '../../components/InfoTooltip';
 import Modal from '../../components/Modal';
+import { todayIsoLocal } from '../../lib/dateFormat';
 import {
     buildFormulaPreviewLines,
     defaultFormulaTemplateForType,
@@ -231,7 +232,7 @@ interface PageProps {
     [key: string]: unknown;
 }
 
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = todayIsoLocal();
 
 function SlideOverDrawer({
     open,
@@ -374,12 +375,19 @@ export default function KpiIndex({
         text: string;
     } | null>(null);
     const dynPollRef = useRef<number | null>(null);
+    const dynInFlightRef = useRef(false);
+    const dynAbortRef = useRef<AbortController | null>(null);
 
     function stopDynPolling() {
         if (dynPollRef.current !== null) {
             window.clearInterval(dynPollRef.current);
             dynPollRef.current = null;
         }
+        if (dynAbortRef.current) {
+            dynAbortRef.current.abort();
+            dynAbortRef.current = null;
+        }
+        dynInFlightRef.current = false;
     }
 
     useEffect(() => () => stopDynPolling(), []);
@@ -395,13 +403,39 @@ export default function KpiIndex({
             currentItem: null,
         });
 
+        let missedPolls = 0;
+        const startedAt = Date.now();
+        const MAX_MISSED = 25;
+        const MAX_DURATION_MS = 5 * 60 * 1000;
+
+        const abortWithTimeout = (msg: string) => {
+            stopDynPolling();
+            setDynSync((prev) => ({ ...prev, open: false }));
+            setDynSyncBanner({ tone: 'error', text: msg });
+        };
+
         const tick = async () => {
+            if (dynInFlightRef.current) return;
+            if (Date.now() - startedAt > MAX_DURATION_MS) {
+                abortWithTimeout('Waktu pantau sinkronisasi habis. Silakan muat ulang halaman untuk memeriksa hasil terbaru.');
+                return;
+            }
+            dynInFlightRef.current = true;
+            const ctrl = new AbortController();
+            dynAbortRef.current = ctrl;
             try {
                 const resp = await fetch(`/jobs/progress/${encodeURIComponent(key)}`, {
                     headers: { Accept: 'application/json' },
                     credentials: 'same-origin',
+                    signal: ctrl.signal,
                 });
-                if (!resp.ok) return;
+                if (!resp.ok) {
+                    missedPolls += 1;
+                    if (missedPolls >= MAX_MISSED || resp.status === 401 || resp.status === 403) {
+                        abortWithTimeout('Gagal memantau progres sinkronisasi. Sesi mungkin berakhir atau akses ditolak.');
+                    }
+                    return;
+                }
                 const data = (await resp.json()) as {
                     total: number;
                     processed: number;
@@ -412,7 +446,14 @@ export default function KpiIndex({
                     status: string;
                     message: string;
                 } | null;
-                if (!data) return;
+                if (!data) {
+                    missedPolls += 1;
+                    if (missedPolls >= MAX_MISSED) {
+                        abortWithTimeout('Status proses tidak ditemukan di server. Silakan muat ulang halaman.');
+                    }
+                    return;
+                }
+                missedPolls = 0;
                 setDynSync((prev) => ({
                     ...prev,
                     percent: data.percent,
@@ -423,17 +464,26 @@ export default function KpiIndex({
                     pending: data.total > 0 ? data.pending : undefined,
                     currentItem: data.current_employee,
                 }));
-                if (data.status === 'done' || data.status === 'error') {
+                if (data.status === 'done' || data.status === 'error' || data.status === 'failed') {
                     stopDynPolling();
                     setDynSync((prev) => ({ ...prev, open: false }));
                     setDynSyncBanner({
                         tone: data.status === 'done' ? 'success' : 'error',
-                        text: data.message,
+                        text: data.message || (data.status === 'done' ? 'Sinkronisasi selesai.' : 'Sinkronisasi gagal.'),
                     });
                     router.reload();
                 }
-            } catch {
-                // ignore transient network errors
+            } catch (err) {
+                if ((err as Error)?.name === 'AbortError') return;
+                missedPolls += 1;
+                if (missedPolls >= MAX_MISSED) {
+                    abortWithTimeout('Koneksi ke server terputus saat memantau progres sinkronisasi.');
+                }
+            } finally {
+                dynInFlightRef.current = false;
+                if (dynAbortRef.current === ctrl) {
+                    dynAbortRef.current = null;
+                }
             }
         };
 

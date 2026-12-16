@@ -4,10 +4,13 @@ use std::path::Path;
 use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use laravel::db;
 use laravel::prelude::Request;
+use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
 
 use crate::audit;
+use crate::governance;
+use crate::hrd::holiday;
 use crate::hrd::{
     AttendanceStatus, DEDUP_WINDOW_SECONDS, FRIDAY_BREAK_MINUTES, FRIDAY_END, GRACE_MINUTES, MORNING_OVERTIME_CUTOFF,
     REGULAR_BREAK_MINUTES, REGULAR_END, REGULAR_NET_MINUTES, REGULAR_START, indonesian_weekday_name, is_friday,
@@ -48,6 +51,7 @@ struct EmployeeMeta {
     id: i64,
     dept_code: String,
     join_date: Option<NaiveDate>,
+    exit_date: Option<NaiveDate>,
 }
 
 #[derive(Clone, Debug)]
@@ -157,9 +161,34 @@ pub async fn import_from_bytes(
     actor_id: Option<i64>,
     request: Option<&Request>,
 ) -> laravel::Result<FingerprintImportReport> {
-    // Load employees indexed by exact uppercase code & numeric PIN suffix
+    import_from_bytes_inner(bytes, original_filename, actor_id, request, true).await
+}
+
+pub async fn import_from_bytes_confirmed(
+    bytes: &[u8],
+    original_filename: &str,
+    actor_id: Option<i64>,
+    request: Option<&Request>,
+    confirm_overwrite: bool,
+) -> laravel::Result<FingerprintImportReport> {
+    import_from_bytes_inner(bytes, original_filename, actor_id, request, confirm_overwrite).await
+}
+
+async fn import_from_bytes_inner(
+    bytes: &[u8],
+    original_filename: &str,
+    actor_id: Option<i64>,
+    request: Option<&Request>,
+    confirm_overwrite: bool,
+) -> laravel::Result<FingerprintImportReport> {
+    // Load employees indexed by exact uppercase code & numeric PIN suffix (+ exit dates for exited workers)
     let emp_rows = db::query!(
-        "SELECT e.id, e.employee_code, COALESCE(d.code, '') AS dept_code, TO_CHAR(e.join_date, 'YYYY-MM-DD') AS join_date
+        "SELECT e.id, e.employee_code, COALESCE(d.code, '') AS dept_code,
+                TO_CHAR(e.join_date, 'YYYY-MM-DD') AS join_date,
+                (SELECT TO_CHAR(MIN(m.effective_date), 'YYYY-MM-DD')
+                 FROM employee_movements m
+                 WHERE m.employee_id = e.id
+                   AND m.to_employment_status IN ('resigned', 'terminated', 'retired')) AS exit_date
          FROM employees e
          LEFT JOIN departments d ON d.id = e.department_id
          WHERE e.deleted_at IS NULL"
@@ -169,6 +198,7 @@ pub async fn import_from_bytes(
 
     let mut by_exact: HashMap<String, EmployeeMeta> = HashMap::with_capacity(emp_rows.len());
     let mut by_numeric: HashMap<String, EmployeeMeta> = HashMap::with_capacity(emp_rows.len());
+    let mut ambiguous_numeric: HashSet<String> = HashSet::new();
 
     for row in emp_rows {
         let code = row.try_get::<String>("employee_code")?.trim().to_uppercase();
@@ -176,15 +206,30 @@ pub async fn import_from_bytes(
         let join_date = join_date_str
             .as_deref()
             .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+        let exit_date_str: Option<String> = row.try_get("exit_date")?;
+        let exit_date = exit_date_str
+            .as_deref()
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
 
         let meta = EmployeeMeta {
             id: row.try_get("id")?,
             dept_code: row.try_get::<String>("dept_code")?.trim().to_uppercase(),
             join_date,
+            exit_date,
         };
 
-        if let Some(digits) = extract_trailing_digits(&code) {
-            by_numeric.insert(digits, meta.clone());
+        if let Some(digits) = extract_trailing_digits(&code)
+            && !ambiguous_numeric.contains(&digits)
+        {
+            match by_numeric.entry(digits.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    entry.remove();
+                    ambiguous_numeric.insert(digits);
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(meta.clone());
+                }
+            }
         }
         by_exact.insert(code, meta);
     }
@@ -288,13 +333,22 @@ pub async fn import_from_bytes(
     let min_date = *dates_sorted.first().expect("non-empty dates");
     let max_date = *dates_sorted.last().expect("non-empty dates");
 
-    let last_completed_date =
-        if pulang_count_per_date.get(&max_date).copied().unwrap_or(0) < 20 && dates_sorted.len() > 1 {
-            dates_sorted[dates_sorted.len() - 2]
-        } else {
-            max_date
-        };
+    let pulang_threshold = (matched_emp_map.len() / 4).clamp(1, 20);
+    let last_completed_date = dates_sorted
+        .iter()
+        .rev()
+        .copied()
+        .find(|d| pulang_count_per_date.get(d).copied().unwrap_or(0) >= pulang_threshold)
+        .unwrap_or_else(|| {
+            if dates_sorted.len() > 1 {
+                dates_sorted[dates_sorted.len() - 2]
+            } else {
+                max_date
+            }
+        });
 
+    let locked_ranges = governance::locked_date_ranges().await?;
+    let holidays = holiday::holiday_dates_in_range(min_date, max_date).await?;
     let min_str = min_date.format("%Y-%m-%d").to_string();
     let max_str = max_date.format("%Y-%m-%d").to_string();
     let matched_emp_ids: Vec<i64> = matched_emp_map.keys().copied().collect();
@@ -307,7 +361,7 @@ pub async fn import_from_bytes(
          WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({matched_ids_json} AS jsonb)))
            AND attendance_date >= CAST({min_str} AS date)
            AND attendance_date <= CAST({max_str} AS date)
-           AND (is_locked = true OR source IN ('manual_verified', 'leave_sync'))"
+           AND (is_locked = true OR source IN ('manual_verified', 'leave_sync', 'hrd_absence_excel'))"
     )
     .select()
     .await?;
@@ -375,7 +429,15 @@ pub async fn import_from_bytes(
 
         if emp.dept_code == "SEC" {
             security_employees += 1;
-            let res = process_security_employee(emp, &events, min_date, max_date, &protected_records, actor_id);
+            let res = process_security_employee(
+                emp,
+                &events,
+                min_date,
+                max_date,
+                &protected_records,
+                &locked_ranges,
+                actor_id,
+            );
             schedule_rows.extend(res.schedules);
             for rec in res.records {
                 security_shifts_imported += 1;
@@ -396,6 +458,8 @@ pub async fn import_from_bytes(
                 last_completed_date,
                 &protected_records,
                 &excused_leave_dates,
+                &holidays,
+                &locked_ranges,
                 actor_id,
             );
             schedule_rows.extend(res.schedules);
@@ -412,6 +476,76 @@ pub async fn import_from_bytes(
             morning_overtime_days += res.morning_overtime_days;
             holiday_overtime_days += res.holiday_overtime_days;
             skipped_protected += res.skipped_protected;
+        }
+    }
+
+    if !confirm_overwrite && (!attendance_rows.is_empty() || !schedule_rows.is_empty()) {
+        #[derive(Serialize)]
+        struct AttendanceKey<'a> {
+            employee_id: i64,
+            attendance_date: &'a str,
+        }
+        #[derive(Serialize)]
+        struct ScheduleKey<'a> {
+            employee_id: i64,
+            work_date: &'a str,
+        }
+
+        let mut existing_attendance: i64 = 0;
+        for chunk in attendance_rows.chunks(5000) {
+            let keys: Vec<AttendanceKey<'_>> = chunk
+                .iter()
+                .map(|r| AttendanceKey {
+                    employee_id: r.employee_id,
+                    attendance_date: &r.attendance_date,
+                })
+                .collect();
+            let attendance_payload = serde_json::to_string(&keys)?;
+            let count: i64 = db::query!(
+                "SELECT COUNT(*)::bigint AS count
+                 FROM attendance_records
+                 WHERE (employee_id, attendance_date) IN (
+                    SELECT r.employee_id, r.attendance_date
+                    FROM jsonb_to_recordset(CAST({attendance_payload} AS jsonb)) AS r(employee_id bigint, attendance_date date)
+                 )
+                   AND is_locked = false
+                   AND source NOT IN ('manual_verified', 'leave_sync', 'hrd_absence_excel')"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            existing_attendance += count;
+        }
+
+        let mut existing_schedules: i64 = 0;
+        for chunk in schedule_rows.chunks(5000) {
+            let keys: Vec<ScheduleKey<'_>> = chunk
+                .iter()
+                .map(|r| ScheduleKey {
+                    employee_id: r.employee_id,
+                    work_date: &r.work_date,
+                })
+                .collect();
+            let schedule_payload = serde_json::to_string(&keys)?;
+            let count: i64 = db::query!(
+                "SELECT COUNT(*)::bigint AS count
+                 FROM attendance_schedules
+                 WHERE (employee_id, work_date) IN (
+                    SELECT r.employee_id, r.work_date
+                    FROM jsonb_to_recordset(CAST({schedule_payload} AS jsonb)) AS r(employee_id bigint, work_date date)
+                 )"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            existing_schedules += count;
+        }
+
+        if existing_attendance > 0 || existing_schedules > 0 {
+            invalid!(confirm_overwrite => format!(
+                "Impor fingerprint akan menimpa {} absensi dan {} jadwal yang sudah ada. Konfirmasi timpaan diperlukan.",
+                existing_attendance, existing_schedules
+            ));
         }
     }
 
@@ -488,7 +622,9 @@ pub async fn import_from_bytes(
                     raw_payload = EXCLUDED.raw_payload,
                     notes = EXCLUDED.notes,
                     recorded_by = EXCLUDED.recorded_by,
-                    updated_at = NOW()"
+                    updated_at = NOW()
+                 WHERE attendance_records.is_locked = false
+                   AND attendance_records.source NOT IN ('manual_verified', 'leave_sync', 'hrd_absence_excel')"
             )
             .insert()
             .await?;
@@ -641,6 +777,10 @@ struct DailyPunch {
     punches: Vec<String>,
 }
 
+fn is_date_in_locked_ranges(date: NaiveDate, locked_ranges: &[(NaiveDate, NaiveDate, String)]) -> bool {
+    locked_ranges.iter().any(|(s, e, _)| date >= *s && date <= *e)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_regular_employee(
     emp: &EmployeeMeta,
@@ -650,6 +790,8 @@ fn process_regular_employee(
     last_completed_date: NaiveDate,
     protected: &HashSet<(i64, NaiveDate)>,
     excused_leaves: &HashSet<(i64, NaiveDate)>,
+    holidays: &HashSet<NaiveDate>,
+    locked_ranges: &[(NaiveDate, NaiveDate, String)],
     actor_id: Option<i64>,
 ) -> RegularProcessResult {
     let mut by_date: HashMap<NaiveDate, DailyPunch> = HashMap::new();
@@ -674,6 +816,20 @@ fn process_regular_employee(
         }
     }
 
+    // Sanitize morning double-tap / accidental PULANG button before or within 30m of MASUK
+    for p in by_date.values_mut() {
+        match (p.clock_in, p.clock_out) {
+            (Some(in_ts), Some(out_ts)) if (out_ts - in_ts) <= Duration::minutes(30) => {
+                p.clock_out = None;
+            }
+            (None, Some(out_ts)) if out_ts.hour() < 11 => {
+                p.clock_in = Some(out_ts);
+                p.clock_out = None;
+            }
+            _ => {}
+        }
+    }
+
     let mut schedules = Vec::new();
     let mut records = Vec::new();
     let mut morning_overtime_days = 0usize;
@@ -687,13 +843,22 @@ fn process_regular_employee(
 
     let mut day = min_date;
     while day <= max_date {
-        if emp.join_date.is_some_and(|jd| day < jd) {
+        if emp.join_date.is_some_and(|jd| day < jd) || emp.exit_date.is_some_and(|ed| day >= ed) {
+            day += Duration::days(1);
+            continue;
+        }
+        if is_date_in_locked_ranges(day, locked_ranges) || protected.contains(&(emp.id, day)) {
+            if by_date.contains_key(&day) {
+                skipped_protected += 1;
+            }
             day += Duration::days(1);
             continue;
         }
 
         let date_str = day.format("%Y-%m-%d").to_string();
         let weekend = is_weekend(day);
+        let is_holiday = holidays.contains(&day);
+        let off_day = weekend || is_holiday;
         let friday = is_friday(day);
         let completed = day <= last_completed_date;
         let punch = by_date.get(&day);
@@ -704,7 +869,9 @@ fn process_regular_employee(
         } else {
             REGULAR_BREAK_MINUTES
         };
-        let day_shift_code = if weekend {
+        let day_shift_code = if is_holiday {
+            "OFF-HOLIDAY"
+        } else if weekend {
             "OFF-WEEKEND"
         } else if friday {
             "SHIFT-JUMAT"
@@ -719,27 +886,19 @@ fn process_regular_employee(
                 shift_code: day_shift_code.to_string(),
                 scheduled_start: REGULAR_START.to_string(),
                 scheduled_end: day_end_str.to_string(),
-                scheduled_minutes: if weekend { 0 } else { REGULAR_NET_MINUTES },
-                break_minutes: if weekend { 0 } else { day_break_min },
-                is_working_day: !weekend,
+                scheduled_minutes: if off_day { 0 } else { REGULAR_NET_MINUTES },
+                break_minutes: if off_day { 0 } else { day_break_min },
+                is_working_day: !off_day,
                 source: "fingerprint_import",
                 created_by: actor_id,
             });
-        }
-
-        if protected.contains(&(emp.id, day)) {
-            if punch.is_some() {
-                skipped_protected += 1;
-            }
-            day += Duration::days(1);
-            continue;
         }
 
         if let Some(p) = punch {
             let clock_in = p.clock_in.map(|t| t.format("%H:%M:%S").to_string());
             let clock_out = p.clock_out.map(|t| t.format("%H:%M:%S").to_string());
 
-            if weekend {
+            if off_day {
                 holiday_overtime_days += 1;
                 let actual_work = compute_regular_worked_minutes(p.clock_in, p.clock_out, REGULAR_BREAK_MINUTES);
                 records.push(AttendanceUpsertRow {
@@ -755,7 +914,7 @@ fn process_regular_employee(
                     source: "fingerprint_import",
                     raw_payload: json!({
                         "format": "raw_machine_csv",
-                        "shift_code": "OFF-WEEKEND",
+                        "shift_code": day_shift_code,
                         "is_holiday_overtime": true,
                         "punches": p.punches,
                     }),
@@ -772,7 +931,8 @@ fn process_regular_employee(
             let morning_cutoff = day.and_time(morning_cutoff_t);
 
             let mut late_minutes = 0i16;
-            let mut early_leave_minutes = 0i16;
+            // Policy: early-leave penalty removed — only late check-in is penalized.
+            let early_leave_minutes = 0i16;
             let mut is_morning_ot = false;
             let mut morning_ot_min = 0i64;
             let mut notes_parts: Vec<String> = Vec::new();
@@ -792,10 +952,6 @@ fn process_regular_employee(
             }
 
             if let Some(out_ts) = p.clock_out {
-                let diff_early = (sched_end - out_ts).num_minutes();
-                if diff_early > 0 {
-                    early_leave_minutes = diff_early.clamp(0, i16::MAX as i64) as i16;
-                }
                 let after_ot = (out_ts - sched_end).num_minutes();
                 if after_ot >= 30 {
                     notes_parts.push(format!("Lembur Sore (+{after_ot} mnt)"));
@@ -806,11 +962,9 @@ fn process_regular_employee(
                 notes_parts.push("Hanya scan masuk (tanpa scan pulang)".to_string());
             }
 
-            let actual_work = if p.clock_out.is_some() {
+            let actual_work = if p.clock_in.is_some() && p.clock_out.is_some() {
                 compute_regular_worked_minutes(p.clock_in, p.clock_out, day_break_min)
             } else {
-                // Employees (especially All-In) often clock IN without clocking OUT:
-                // credit 8-hour standard net working time minus lateness so WHC is never falsely 0m.
                 (REGULAR_NET_MINUTES - late_minutes).max(0)
             };
             let status = if late_minutes > 0 {
@@ -852,7 +1006,7 @@ fn process_regular_employee(
                 },
                 recorded_by: actor_id,
             });
-        } else if !weekend && completed && !excused_leaves.contains(&(emp.id, day)) {
+        } else if !off_day && completed && !excused_leaves.contains(&(emp.id, day)) {
             records.push(AttendanceUpsertRow {
                 employee_id: emp.id,
                 attendance_date: date_str,
@@ -906,6 +1060,7 @@ fn process_security_employee(
     min_date: NaiveDate,
     max_date: NaiveDate,
     protected: &HashSet<(i64, NaiveDate)>,
+    locked_ranges: &[(NaiveDate, NaiveDate, String)],
     actor_id: Option<i64>,
 ) -> SecurityProcessResult {
     let mut sessions_by_date: HashMap<NaiveDate, SecuritySession> = HashMap::new();
@@ -940,7 +1095,9 @@ fn process_security_employee(
                 if next.status == "MASUK" && hours_diff >= 4.0 {
                     break;
                 }
-                if next.status == "PULANG" && hours_diff >= 1.5 {
+                let is_checkout_scan = next.status == "PULANG"
+                    || (next.status == "UNKNOWN" && (5..=11).contains(&next.ts.hour()));
+                if is_checkout_scan && hours_diff >= 1.5 {
                     out_ts = Some(next.ts);
                     consumed[j] = true;
                     punches.push(format!("{} {}", next.ts.format("%Y-%m-%d %H:%M:%S"), next.raw_status));
@@ -964,14 +1121,22 @@ fn process_security_employee(
                     punches,
                 },
             );
-        } else if ev.status == "PULANG" {
+        } else if ev.status == "PULANG" || ev.status == "UNKNOWN" {
             let out_ts = ev.ts;
             if out_ts.date() == min_date && out_ts.hour() <= 10 {
                 continue;
             }
-            let d = out_ts.date();
+            let shift = detect_security_shift_from_out(out_ts);
+            let d = if (shift.overnight && out_ts.hour() < 12) || (shift.code == SEC_S2.code && out_ts.hour() < 3) {
+                out_ts.date() - Duration::days(1)
+            } else {
+                out_ts.date()
+            };
+            if d < min_date {
+                continue;
+            }
             sessions_by_date.entry(d).or_insert_with(|| SecuritySession {
-                shift: detect_security_shift_from_out(out_ts),
+                shift,
                 clock_in: None,
                 clock_out: Some(out_ts),
                 punches: vec![format!("{} {}", out_ts.format("%Y-%m-%d %H:%M:%S"), ev.raw_status)],
@@ -985,7 +1150,14 @@ fn process_security_employee(
 
     let mut day = min_date;
     while day <= max_date {
-        if emp.join_date.is_some_and(|jd| day < jd) {
+        if emp.join_date.is_some_and(|jd| day < jd) || emp.exit_date.is_some_and(|ed| day >= ed) {
+            day += Duration::days(1);
+            continue;
+        }
+        if is_date_in_locked_ranges(day, locked_ranges) || protected.contains(&(emp.id, day)) {
+            if sessions_by_date.contains_key(&day) {
+                skipped_protected += 1;
+            }
             day += Duration::days(1);
             continue;
         }
@@ -1022,23 +1194,12 @@ fn process_security_employee(
             created_by: actor_id,
         });
 
-        if protected.contains(&(emp.id, day)) {
-            skipped_protected += 1;
-            day += Duration::days(1);
-            continue;
-        }
-
         let start_t = NaiveTime::parse_from_str(shift.start, "%H:%M:%S").unwrap();
-        let end_t = NaiveTime::parse_from_str(shift.end, "%H:%M:%S").unwrap();
         let sched_start = day.and_time(start_t);
-        let sched_end = if shift.overnight {
-            (day + Duration::days(1)).and_time(end_t)
-        } else {
-            day.and_time(end_t)
-        };
 
         let mut late_minutes = 0i16;
-        let mut early_leave_minutes = 0i16;
+        // Policy: early-leave penalty removed — only late check-in is penalized.
+        let early_leave_minutes = 0i16;
         let mut notes_parts = vec![format!("{} ({}–{})", shift.code, &shift.start[..5], &shift.end[..5])];
 
         if let Some(in_ts) = sess.clock_in {
@@ -1050,19 +1211,14 @@ fn process_security_employee(
             notes_parts.push("hanya scan pulang".to_string());
         }
 
-        if let Some(out_ts) = sess.clock_out {
-            let diff_early = (sched_end - out_ts).num_minutes();
-            if diff_early > 0 {
-                early_leave_minutes = diff_early.clamp(0, i16::MAX as i64) as i16;
-            }
-        } else {
+        if sess.clock_out.is_none() {
             notes_parts.push("belum/tanpa scan pulang".to_string());
         }
 
         let actual_work = if let (Some(in_ts), Some(out_ts)) = (sess.clock_in, sess.clock_out) {
             (out_ts - in_ts).num_minutes().clamp(0, i16::MAX as i64) as i16
         } else {
-            (REGULAR_NET_MINUTES - late_minutes - early_leave_minutes).max(0)
+            (REGULAR_NET_MINUTES - late_minutes).max(0)
         };
 
         let status = if late_minutes > 0 {

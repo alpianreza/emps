@@ -173,7 +173,26 @@ pub async fn store_evidence_file(folder: &str, original_name: &str, bytes: Vec<u
         })
         .collect();
     let stamp = chrono::Utc::now().timestamp_millis();
-    let rel_path = format!("{folder}/{stamp}-{safe_orig}");
+    let prefix = format!("{folder}/{stamp}-");
+    let max_name_len = 255usize.saturating_sub(prefix.len()).max(8);
+    let truncated_orig = if safe_orig.len() > max_name_len {
+        if let Some(dot_idx) = safe_orig.rfind('.') {
+            let ext = &safe_orig[dot_idx..];
+            if ext.len() < max_name_len && ext.len() <= 12 {
+                let stem_len = max_name_len - ext.len();
+                format!("{}{}", &safe_orig[..stem_len], ext)
+            } else {
+                safe_orig[..max_name_len].to_string()
+            }
+        } else {
+            safe_orig[..max_name_len].to_string()
+        }
+    } else if safe_orig.is_empty() {
+        "evidence.bin".to_string()
+    } else {
+        safe_orig
+    };
+    let rel_path = format!("{prefix}{truncated_orig}");
     storage::disk("local")?.put(&rel_path, bytes).await?;
     Ok(rel_path)
 }
@@ -190,6 +209,8 @@ pub struct LineAttendanceResolution {
 
 /// Shared resolver mapping an employee's attended dates (`present` / `late`) to their
 /// historical `department_id` via immutable `employee_movements`.
+/// Keeps all actual attended dates (including Saturday/holiday overtime shifts) so operators
+/// working overtime on a running production line are properly credited.
 pub async fn resolve_line_attendance(
     employee_id: i64,
     start: NaiveDate,

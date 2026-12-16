@@ -14,9 +14,9 @@ use crate::http::handlers::op_common::{OP_PER_PAGE, fetch_org_options, parse_ymd
 use crate::kpi::{AssessmentSource, SourceWeightInput, update_source_weights};
 use crate::models::User;
 use crate::scoring::engine::{
-    ScoringProgressSnapshot, calculate_employee_for_period, calculate_period_with_progress,
+    ScoringProgressSnapshot, SnapshotHashFields, calculate_employee_for_period, calculate_period_with_progress,
     get_active_period_progress_key, get_scoring_progress, resolve_effective_weight_version,
-    start_period_calculation_async, verify_snapshot_row,
+    start_period_calculation_async, verify_snapshot_hash_fields,
 };
 use crate::scoring::permanent::{
     PermanentRecSummary, RankFilters, evaluate_employee_for_period, generate_for_period, load_recommendation_by_id,
@@ -300,7 +300,7 @@ async fn load_pending_effective_weights(
              SELECT version, effective_date
              FROM assessment_weights
              WHERE assessment_profile_id = p.id
-             ORDER BY version DESC
+             ORDER BY effective_date DESC, version DESC, id DESC
              LIMIT 1
          ) w ON TRUE
          WHERE p.is_active = true
@@ -556,7 +556,7 @@ pub async fn scoring_index(
         }
 
         let snap_rows = db::query!(
-            "SELECT id, version_number, calculation_run_id, completeness_status,
+            "SELECT id, employee_id, assessment_period_id, version_number, calculation_run_id, completeness_status,
                     CAST(final_score_snapshot AS text) AS fs, snapshot_hash,
                     TO_CHAR(created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS') || ' WIB' AS c_ts,
                     CAST(weights_snapshot_json AS text) AS w_json,
@@ -572,7 +572,6 @@ pub async fn scoring_index(
 
         for sr in snap_rows {
             let sid: i64 = sr.try_get("id")?;
-            let ok = verify_snapshot_row(sid).await.unwrap_or(false);
             let parse_v = |col: &str, fallback: Value| -> Value {
                 sr.try_get::<Option<String>>(col)
                     .ok()
@@ -580,19 +579,41 @@ pub async fn scoring_index(
                     .and_then(|s| serde_json::from_str(&s).ok())
                     .unwrap_or(fallback)
             };
+            let w_val = parse_v("w_json", json!({}));
+            let f_val = parse_v("f_json", json!({}));
+            let m_val = parse_v("m_json", json!({}));
+            let i_val = parse_v("i_json", json!({}));
+            let run_id: String = sr.try_get("calculation_run_id")?;
+            let comp_status: String = sr.try_get("completeness_status")?;
+            let fs_opt: Option<String> = sr.try_get("fs")?;
+            let snap_hash: String = sr.try_get("snapshot_hash")?;
+            let ver_num: i32 = sr.try_get("version_number")?;
+            let ok = verify_snapshot_hash_fields(SnapshotHashFields {
+                employee_id: sr.try_get("employee_id")?,
+                period_id: sr.try_get("assessment_period_id")?,
+                calculation_run_id: &run_id,
+                version_number: ver_num,
+                completeness_status: &comp_status,
+                final_score_4dp: fs_opt.as_deref(),
+                weights_snapshot: &w_val,
+                formula_versions: &f_val,
+                source_metrics: &m_val,
+                indicator_breakdown: &i_val,
+                stored_hash: &snap_hash,
+            });
             detail_snapshots.push(SnapshotDetailRow {
                 id: sid,
-                version_number: sr.try_get("version_number")?,
-                calculation_run_id: sr.try_get("calculation_run_id")?,
-                completeness_status: sr.try_get("completeness_status")?,
-                final_score_snapshot: format_opt_e2(sr.try_get::<Option<String>>("fs")?.as_deref()),
-                snapshot_hash: sr.try_get("snapshot_hash")?,
+                version_number: ver_num,
+                calculation_run_id: run_id,
+                completeness_status: comp_status,
+                final_score_snapshot: format_opt_e2(fs_opt.as_deref()),
+                snapshot_hash: snap_hash,
                 integrity_valid: ok,
                 created_at: sr.try_get::<Option<String>>("c_ts")?.unwrap_or_default(),
-                weights_snapshot_json: parse_v("w_json", json!({})),
-                formula_versions_json: parse_v("f_json", json!({})),
-                source_metrics_json: parse_v("m_json", json!({})),
-                indicator_breakdown_json: parse_v("i_json", json!({})),
+                weights_snapshot_json: w_val,
+                formula_versions_json: f_val,
+                source_metrics_json: m_val,
+                indicator_breakdown_json: i_val,
             });
         }
     }
@@ -647,9 +668,34 @@ pub async fn calculation_progress(
 }
 
 pub async fn job_progress(
-    Authenticated(_user): Authenticated<User>,
+    Authenticated(user): Authenticated<User>,
     Params(key): Params<String>,
 ) -> laravel::Result<Json<Option<ScoringProgressSnapshot>>> {
+    let mut allowed = false;
+    for perm in [
+        "scoring.view",
+        "scoring.run",
+        "kpi.view",
+        "kpi.manage",
+        "employees.view-any",
+        "employees.create",
+        "hrd.view",
+        "hrd.manage",
+        "production.view",
+        "production.manage",
+        "qc.view",
+        "qc.manage",
+        "ie.view",
+        "ie.manage",
+    ] {
+        if user.can(perm).await? {
+            allowed = true;
+            break;
+        }
+    }
+    if !allowed {
+        return Err(laravel::abort(403));
+    }
     Ok(Json(get_scoring_progress(&key)))
 }
 
@@ -1219,7 +1265,7 @@ pub async fn permanent_index(
     let paged_recs: Vec<PermanentRecSummary> = recs.into_iter().skip(offset).take(OP_PER_PAGE as usize).collect();
 
     let detail_rec = if let Some(did) = query.detail {
-        Some(load_recommendation_by_id(did).await?)
+        load_recommendation_by_id(did).await.ok()
     } else {
         None
     };

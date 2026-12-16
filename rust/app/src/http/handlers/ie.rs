@@ -52,7 +52,7 @@ pub struct StoreSkillAssessmentInput {
     skill_category_id: i64,
     #[validate(required)]
     assessment_date: String,
-    #[validate(required, min_value(0), max_value(4))]
+    #[validate(required, min_value(1), max_value(4))]
     new_level: i16,
     evidence_notes: Option<String>,
     verification_notes: Option<String>,
@@ -429,40 +429,80 @@ pub async fn index(
         });
     }
 
-    let mat_rows = db::query!(
-        "SELECT es.id, es.employee_id, e.employee_code, e.full_name,
-                e.department_id AS emp_dept_id, COALESCE(d.name, '-') AS emp_dept_name,
-                es.skill_category_id, sc.code AS cat_code, sc.name AS cat_name,
-                sc.skill_type, es.current_level, CAST(es.current_score AS text) AS cur_score,
-                TO_CHAR(es.last_assessed_at, 'YYYY-MM-DD') AS assessed_at
-         FROM employee_skills es
-         INNER JOIN employees e ON e.id = es.employee_id
-         LEFT JOIN departments d ON d.id = e.department_id
-         INNER JOIN skill_categories sc ON sc.id = es.skill_category_id
-         WHERE sc.is_active = true
-           AND e.deleted_at IS NULL
-           AND e.employment_status IN ('active', 'probation')
-         ORDER BY d.name ASC, e.full_name ASC, sc.name ASC"
-    )
-    .select()
-    .await?;
-    let mut matrix = Vec::with_capacity(mat_rows.len());
-    for r in mat_rows {
-        matrix.push(SkillMatrixRow {
-            id: r.try_get("id")?,
-            employee_id: r.try_get("employee_id")?,
-            employee_code: r.try_get("employee_code")?,
-            employee_name: r.try_get("full_name")?,
-            employee_department_id: r.try_get("emp_dept_id")?,
-            employee_department_name: r.try_get("emp_dept_name")?,
-            skill_category_id: r.try_get("skill_category_id")?,
-            category_code: r.try_get("cat_code")?,
-            category_name: r.try_get("cat_name")?,
-            skill_type: r.try_get("skill_type")?,
-            current_level: r.try_get("current_level")?,
-            current_score: r.try_get("cur_score")?,
-            last_assessed_at: r.try_get("assessed_at")?,
-        });
+    let mut matrix = Vec::new();
+    if active_tab == "matrix" {
+        let mat_rows = db::query!(
+            "SELECT es.id, es.employee_id, e.employee_code, e.full_name,
+                    e.department_id AS emp_dept_id, COALESCE(d.name, '-') AS emp_dept_name,
+                    es.skill_category_id, sc.code AS cat_code, sc.name AS cat_name,
+                    sc.skill_type, es.current_level, CAST(es.current_score AS text) AS cur_score,
+                    TO_CHAR(es.last_assessed_at, 'YYYY-MM-DD') AS assessed_at
+             FROM employee_skills es
+             INNER JOIN employees e ON e.id = es.employee_id
+             LEFT JOIN departments d ON d.id = e.department_id
+             INNER JOIN skill_categories sc ON sc.id = es.skill_category_id
+             WHERE sc.is_active = true
+               AND e.deleted_at IS NULL
+               AND e.employment_status IN ('active', 'probation')
+             ORDER BY d.name ASC, e.full_name ASC, sc.name ASC"
+        )
+        .select()
+        .await?;
+        matrix.reserve(mat_rows.len());
+        for r in mat_rows {
+            matrix.push(SkillMatrixRow {
+                id: r.try_get("id")?,
+                employee_id: r.try_get("employee_id")?,
+                employee_code: r.try_get("employee_code")?,
+                employee_name: r.try_get("full_name")?,
+                employee_department_id: r.try_get("emp_dept_id")?,
+                employee_department_name: r.try_get("emp_dept_name")?,
+                skill_category_id: r.try_get("skill_category_id")?,
+                category_code: r.try_get("cat_code")?,
+                category_name: r.try_get("cat_name")?,
+                skill_type: r.try_get("skill_type")?,
+                current_level: r.try_get("current_level")?,
+                current_score: r.try_get("cur_score")?,
+                last_assessed_at: r.try_get("assessed_at")?,
+            });
+        }
+    } else if !board.rows.is_empty() {
+        let board_emp_ids: Vec<i64> = board.rows.iter().map(|r| r.employee.id).collect();
+        let ids_json = serde_json::to_string(&board_emp_ids)?;
+        let mat_rows = db::query!(
+            "SELECT es.id, es.employee_id, e.employee_code, e.full_name,
+                    e.department_id AS emp_dept_id, COALESCE(d.name, '-') AS emp_dept_name,
+                    es.skill_category_id, sc.code AS cat_code, sc.name AS cat_name,
+                    sc.skill_type, es.current_level, CAST(es.current_score AS text) AS cur_score,
+                    TO_CHAR(es.last_assessed_at, 'YYYY-MM-DD') AS assessed_at
+             FROM employee_skills es
+             INNER JOIN employees e ON e.id = es.employee_id
+             LEFT JOIN departments d ON d.id = e.department_id
+             INNER JOIN skill_categories sc ON sc.id = es.skill_category_id
+             WHERE sc.is_active = true
+               AND e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
+             ORDER BY e.full_name ASC, sc.name ASC"
+        )
+        .select()
+        .await?;
+        matrix.reserve(mat_rows.len());
+        for r in mat_rows {
+            matrix.push(SkillMatrixRow {
+                id: r.try_get("id")?,
+                employee_id: r.try_get("employee_id")?,
+                employee_code: r.try_get("employee_code")?,
+                employee_name: r.try_get("full_name")?,
+                employee_department_id: r.try_get("emp_dept_id")?,
+                employee_department_name: r.try_get("emp_dept_name")?,
+                skill_category_id: r.try_get("skill_category_id")?,
+                category_code: r.try_get("cat_code")?,
+                category_name: r.try_get("cat_name")?,
+                skill_type: r.try_get("skill_type")?,
+                current_level: r.try_get("current_level")?,
+                current_score: r.try_get("cur_score")?,
+                last_assessed_at: r.try_get("assessed_at")?,
+            });
+        }
     }
 
     let vf = ver_filter.clone();
@@ -815,12 +855,14 @@ pub async fn import_matrix(Authenticated(user): Authenticated<User>, request: Re
     let bytes = form.matrix_file.bytes().await?;
     let orig_name = form.matrix_file.client_name().to_string();
 
-    let report = ie::import_skill_matrix_bytes_with_progress(
+    let can_verify = user.can("ie.verify").await?;
+    let report = ie::import_skill_matrix_bytes_with_options(
         &bytes,
         &orig_name,
         form.department_id,
         fallback_date,
         user.id,
+        can_verify,
         Some(&request),
         form.progress_key.as_deref(),
     )

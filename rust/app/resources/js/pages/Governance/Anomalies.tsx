@@ -60,6 +60,7 @@ const ST_BADGE: Record<string, string> = {
 };
 
 export default function Anomalies() {
+    const page = usePage<PageProps>();
     const {
         canResolve,
         periods,
@@ -68,9 +69,9 @@ export default function Anomalies() {
         alerts,
         stats,
         snapshotHealth,
-        flash,
         errors,
-    } = usePage<PageProps>().props;
+    } = page.props;
+    const flash = (page.flash ?? page.props.flash ?? {}) as { toast?: string };
 
     const [scanning, setScanning] = useState(false);
     const [resolvingId, setResolvingId] = useState<number | null>(null);
@@ -147,14 +148,16 @@ export default function Anomalies() {
                                 </option>
                             ))}
                         </select>
-                        <button
-                            type="button"
-                            onClick={runScan}
-                            disabled={scanning || !selectedPeriodId}
-                            className="rounded-lg bg-slate-900 text-white px-4 py-2 text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-                        >
-                            {scanning ? 'Memindai...' : 'Jalankan Pemindaian Periode'}
-                        </button>
+                        {canResolve && (
+                            <button
+                                type="button"
+                                onClick={runScan}
+                                disabled={scanning || !selectedPeriodId}
+                                className="rounded-lg bg-slate-900 text-white px-4 py-2 text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                            >
+                                {scanning ? 'Memindai...' : 'Jalankan Pemindaian Periode'}
+                            </button>
+                        )}
                     </div>
                 </div>
 

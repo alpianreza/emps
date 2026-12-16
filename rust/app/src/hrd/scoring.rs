@@ -4,7 +4,7 @@ use chrono::{Duration, NaiveDate};
 use laravel::db;
 use serde::Serialize;
 
-use crate::hrd::{AttendanceStatus, DisciplinaryLetterType, TrainingTier};
+use crate::hrd::{AttendanceStatus, DisciplinaryLetterType, TrainingTier, holiday};
 
 const CANONICAL_INDICATORS: [(&str, &str, i128); 5] = [
     ("HRD-ATT", "Kehadiran", 4000),
@@ -63,6 +63,7 @@ pub struct HrdEvaluation {
 
 struct EmployeeOrg {
     department_id: i64,
+    dept_code: String,
     section_id: Option<i64>,
     position_id: i64,
     job_family: Option<String>,
@@ -92,7 +93,6 @@ struct ScheduleEntry {
 struct RecordEntry {
     status: Option<AttendanceStatus>,
     late_minutes: i64,
-    early_leave_minutes: i64,
 }
 
 struct DisciplinaryEntry {
@@ -131,9 +131,15 @@ fn parse_disciplinary_rule_config(params: &serde_json::Value) -> DisciplinaryRul
             return fallback;
         };
         let raw = if let Some(n) = v.as_f64() {
+            if !n.is_finite() {
+                return fallback;
+            }
             (n * 100.0).round() as i128
         } else if let Some(s) = v.as_str() {
-            parse_e2(s)
+            match try_parse_e2(s) {
+                Some(parsed) => parsed,
+                None => return fallback,
+            }
         } else {
             return fallback;
         };
@@ -380,9 +386,10 @@ pub async fn evaluate_employees_batch(
 
     // 1. Load target employees, join_date, and their current position job_family
     let emp_rows = db::query!(
-        "SELECT e.id, e.department_id, e.section_id, e.position_id, p.job_family,
+        "SELECT e.id, e.department_id, COALESCE(d.code, '') AS dept_code, e.section_id, e.position_id, p.job_family,
                 TO_CHAR(e.join_date, 'YYYY-MM-DD') AS join_date_str
          FROM employees e
+         LEFT JOIN departments d ON d.id = e.department_id
          LEFT JOIN positions p ON p.id = e.position_id
          WHERE e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))"
     )
@@ -400,6 +407,7 @@ pub async fn evaluate_employees_batch(
             id,
             EmployeeOrg {
                 department_id: row.try_get("department_id")?,
+                dept_code: row.try_get::<String>("dept_code")?.trim().to_uppercase(),
                 section_id: row.try_get("section_id")?,
                 position_id: row.try_get("position_id")?,
                 job_family: row.try_get("job_family")?,
@@ -414,8 +422,10 @@ pub async fn evaluate_employees_batch(
     // 2. Historical movement assignment at period_end (matches Employee::assignmentAt($end))
     let mov_rows = db::query!(
         "SELECT DISTINCT ON (m.employee_id)
-                m.employee_id, m.to_department_id, m.to_section_id, m.to_position_id, p.job_family
+                m.employee_id, m.to_department_id, COALESCE(d.code, '') AS dept_code,
+                m.to_section_id, m.to_position_id, p.job_family
          FROM employee_movements m
+         LEFT JOIN departments d ON d.id = m.to_department_id
          LEFT JOIN positions p ON p.id = m.to_position_id
          WHERE m.employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({ids_json} AS jsonb)))
            AND m.effective_date <= CAST({end_str} AS date)
@@ -428,11 +438,13 @@ pub async fn evaluate_employees_batch(
     for row in mov_rows {
         let emp_id: i64 = row.try_get("employee_id")?;
         let dept_id: i64 = row.try_get("to_department_id")?;
+        let dept_code: String = row.try_get::<String>("dept_code")?.trim().to_uppercase();
         let sec_id: Option<i64> = row.try_get("to_section_id")?;
         let pos_id: i64 = row.try_get("to_position_id")?;
         let mov_family: Option<String> = row.try_get("job_family")?;
         if let Some(org) = org_by_emp.get_mut(&emp_id) {
             org.department_id = dept_id;
+            org.dept_code = dept_code;
             org.section_id = sec_id;
             org.position_id = pos_id;
             if mov_family.is_some() {
@@ -440,6 +452,8 @@ pub async fn evaluate_employees_batch(
             }
         }
     }
+
+    let holidays = holiday::holiday_dates_in_range(period_start, period_end).await?;
 
     // 3. Active KPI assessment profiles valid at period_end
     let profile_rows = db::query!(
@@ -553,40 +567,14 @@ pub async fn evaluate_employees_batch(
         let date_str: String = row.try_get("a_date")?;
         let status_str: String = row.try_get("status")?;
         let late_minutes: i16 = row.try_get("late_minutes")?;
-        let early_leave_minutes: i16 = row.try_get("early_leave_minutes")?;
         if let Ok(d) = NaiveDate::parse_from_str(&date_str, "%Y-%m-%d") {
             records_by_emp.entry(emp_id).or_default().insert(
                 d,
                 RecordEntry {
                     status: AttendanceStatus::from_db(&status_str),
                     late_minutes: i64::from(late_minutes),
-                    early_leave_minutes: i64::from(early_leave_minutes),
                 },
             );
-        }
-    }
-
-    // 6b. Daily production line target attainment in [start, end]:
-    //     When a production line hits its daily output target (actual_output >= target_output),
-    //     line workers permitted to finish early do NOT get penalized for early leave.
-    let target_rows = db::query!(
-        "SELECT department_id, TO_CHAR(record_date, 'YYYY-MM-DD') AS r_date
-         FROM line_production_records
-         WHERE record_date >= CAST({start_str} AS date)
-           AND record_date <= CAST({end_str} AS date)
-         GROUP BY department_id, record_date
-         HAVING COALESCE(SUM(target_output), 0) > 0
-            AND COALESCE(SUM(actual_output), 0) >= COALESCE(SUM(target_output), 0)"
-    )
-    .select()
-    .await?;
-
-    let mut target_met_line_dates: HashSet<(i64, NaiveDate)> = HashSet::with_capacity(target_rows.len());
-    for row in target_rows {
-        let dept_id: i64 = row.try_get("department_id")?;
-        let date_str: String = row.try_get("r_date")?;
-        if let Ok(d) = NaiveDate::parse_from_str(&date_str, "%Y-%m-%d") {
-            target_met_line_dates.insert((dept_id, d));
         }
     }
 
@@ -732,16 +720,26 @@ pub async fn evaluate_employees_batch(
         let profile = resolve_profile(&profiles, org);
         let weights = resolve_weights(profile.map(|p| p.id), &overrides_by_profile);
 
+        let is_security = org.dept_code == holiday::SECURITY_DEPT_CODE;
         let all_schedules = schedules_by_emp.get(&emp_id).map(Vec::as_slice).unwrap_or(&[]);
-        // Exclude pre-join schedules for mid-period new hires so denominator only counts post-join workdays
+        // Exclude pre-join schedules for mid-period new hires AND national holidays (for non-Security)
         let schedules: Vec<&ScheduleEntry> = all_schedules
             .iter()
-            .filter(|s| org.join_date.is_none_or(|jd| s.work_date >= jd))
+            .filter(|s| {
+                org.join_date.is_none_or(|jd| s.work_date >= jd)
+                    && (is_security || !holidays.contains(&s.work_date))
+            })
             .collect();
         let records = records_by_emp.get(&emp_id);
-        let records_count = records.map_or(0, |m| {
-            m.keys().filter(|d| org.join_date.is_none_or(|jd| **d >= jd)).count()
-        });
+        let excused_dates = excused_dates_by_emp.get(&emp_id);
+        // Count only attendance records / excused leaves that actually cover scheduled working days
+        let records_count = schedules
+            .iter()
+            .filter(|s| {
+                records.is_some_and(|m| m.contains_key(&s.work_date))
+                    || excused_dates.is_some_and(|ex| ex.contains(&s.work_date))
+            })
+            .count();
 
         // Completeness guard: missing operational data is NEVER scored as 0
         let mut missing_reasons = Vec::new();
@@ -784,8 +782,6 @@ pub async fn evaluate_employees_batch(
             continue;
         }
 
-        let excused_dates = excused_dates_by_emp.get(&emp_id);
-
         let scheduled_working_days = schedules.len();
         let mut present_on_time_days: usize = 0;
         let mut late_days: usize = 0;
@@ -793,8 +789,6 @@ pub async fn evaluate_employees_batch(
         let mut sick_verified_days: usize = 0;
         let mut unexcused_absent_days: usize = 0;
         let mut total_late_minutes: i64 = 0;
-        let mut total_early_leave_minutes: i64 = 0;
-        let mut target_exempt_days: usize = 0;
         let mut expected_attended_minutes: i64 = 0;
         let mut compliant_worked_minutes: i64 = 0;
 
@@ -814,17 +808,8 @@ pub async fn evaluate_employees_batch(
                             0
                         };
                         expected_attended_minutes += sched.scheduled_minutes;
-                        let line_target_met = target_met_line_dates.contains(&(org.department_id, sched.work_date));
-                        let eff_early = if rec.early_leave_minutes > 0 && line_target_met {
-                            target_exempt_days += 1;
-                            0
-                        } else {
-                            let el = rec.early_leave_minutes.max(0);
-                            total_early_leave_minutes += el;
-                            el
-                        };
-                        let day_worked =
-                            (sched.scheduled_minutes - eff_late - eff_early).clamp(0, sched.scheduled_minutes);
+                        // Policy: only late check-in reduces compliant worked minutes (no early-leave penalty)
+                        let day_worked = (sched.scheduled_minutes - eff_late).clamp(0, sched.scheduled_minutes);
                         compliant_worked_minutes += day_worked;
                     }
                     Some(AttendanceStatus::SickVerified) => {
@@ -852,9 +837,10 @@ pub async fn evaluate_employees_batch(
         let total_excused_days = excused_days + sick_verified_days;
         let required_non_excused_days = attended_days + unexcused_absent_days;
 
-        // 1. HRD-ATT (25%): Progressive Alpha penalty bounded above by linear ratio
-        let non_alpha_days = scheduled_working_days.saturating_sub(unexcused_absent_days);
-        let linear_att_e2 = pct_e2(non_alpha_days as i64, scheduled_working_days as i64);
+        // 1. HRD-ATT (40%): Progressive Alpha penalty bounded above by linear ratio over covered working days
+        let effective_att_denom = (attended_days + total_excused_days + unexcused_absent_days).max(1);
+        let non_alpha_days = effective_att_denom.saturating_sub(unexcused_absent_days);
+        let linear_att_e2 = pct_e2(non_alpha_days as i64, effective_att_denom as i64);
         let progressive_att_e2: i128 = match unexcused_absent_days {
             0 => 10_000,
             1 => 8_500,
@@ -1034,22 +1020,10 @@ pub async fn evaluate_employees_batch(
                     format!("{core_docs_fulfilled}/4 berkas administrasi inti terpenuhi (KTP, KK, Ijazah, Kontrak/SK)"),
                 ),
                 "HRD-WHC" => {
-                    let mut note_bits = Vec::new();
-                    if total_late_minutes > 0 {
-                        note_bits.push(format!("terlambat -{total_late_minutes}m"));
-                    }
-                    if total_early_leave_minutes > 0 {
-                        note_bits.push(format!("pulang cepat -{total_early_leave_minutes}m"));
-                    }
-                    if target_exempt_days > 0 {
-                        note_bits.push(format!(
-                            "{target_exempt_days}h pulang cepat target line tercapai (tidak dipotong)"
-                        ));
-                    }
-                    let suffix = if note_bits.is_empty() {
-                        String::new()
+                    let suffix = if total_late_minutes > 0 {
+                        format!(" (terlambat -{total_late_minutes}m)")
                     } else {
-                        format!(" ({})", note_bits.join(", "))
+                        String::new()
                     };
                     (
                         work_hour_score_e2,
@@ -1167,12 +1141,18 @@ fn resolve_profile<'a>(profiles: &'a [ProfileRow], org: &EmployeeOrg) -> Option<
         return Some(p);
     }
 
-    // Priority 4: Job family template (+ canonical Masterlist aliases)
+    // Priority 4: Job family template (+ canonical Masterlist aliases), NEVER leaking position-scoped profiles
     if let Some(ref jf) = org.job_family {
-        let alias = normalize_job_family_alias(jf);
+        let jf_lower = jf.trim().to_ascii_lowercase();
+        let alias = normalize_job_family_alias(&jf_lower);
+        let matches_jf = |p: &ProfileRow| {
+            let p_jf = p.job_family.trim().to_ascii_lowercase();
+            p_jf == jf_lower || alias.is_some_and(|a| p_jf == a)
+        };
         if let Some(p) = profiles
             .iter()
-            .find(|p| p.job_family == *jf || alias.is_some_and(|a| p.job_family == a))
+            .find(|p| p.position_id.is_none() && p.section_id.is_none() && matches_jf(p))
+            .or_else(|| profiles.iter().find(|p| p.position_id.is_none() && matches_jf(p)))
         {
             return Some(p);
         }
@@ -1187,14 +1167,20 @@ pub fn normalize_job_family_alias(job_family: &str) -> Option<&'static str> {
         "production_cutting" => Some("cutting"),
         "production_finishing" => Some("finishing"),
         "production_packing" => Some("packing"),
+        "production_embroidery" => Some("embroidery"),
+        "production_printing" => Some("printing"),
+        "washing" | "after_washing" => Some("laundry"),
         "maintenance_tech" => Some("maintenance"),
         "admin_staff" => Some("administration"),
         "hrd_staff" => Some("hrd"),
         "qc_inspector" => Some("qc"),
         "ie_staff" => Some("ie"),
+        "ppic_staff" => Some("ppic"),
+        "hse_officer" => Some("hse"),
         "warehouse_staff" => Some("warehouse"),
         "sample_maker" => Some("sample_room"),
-        "general_affairs" => Some("driver"),
+        "security_guard" | "security" => Some("security"),
+        "general_affairs" | "driver" => Some("driver"),
         _ => None,
     }
 }
@@ -1270,33 +1256,57 @@ pub fn clamp_e4(val_e4: i128) -> i128 {
     val_e4.clamp(0, 1_000_000)
 }
 
-pub fn parse_e4(raw: &str) -> i128 {
+/// Strict decimal parser to scale-4 integer: rejects NaN, inf, scientific notation, commas, and overflow.
+pub fn try_parse_e4(raw: &str) -> Option<i128> {
     let s = raw.trim();
     if s.is_empty() {
-        return 0;
+        return None;
     }
     let (neg, rest) = match s.strip_prefix('-') {
         Some(r) => (true, r),
         None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
-    let mut parts = rest.splitn(2, '.');
-    let whole: i128 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-    let frac_str = parts.next().unwrap_or("");
-    let digits: Vec<u8> = frac_str
-        .bytes()
-        .take_while(|b| b.is_ascii_digit())
-        .map(|b| b - b'0')
-        .collect();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut parts = rest.split('.');
+    let whole_str = parts.next()?;
+    let frac_str = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
+    if whole_str.is_empty() && frac_str.is_none_or(str::is_empty) {
+        return None;
+    }
+    if !whole_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let whole: i128 = if whole_str.is_empty() {
+        0
+    } else {
+        whole_str.parse().ok()?
+    };
+    let frac = frac_str.unwrap_or("");
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits: Vec<u8> = frac.bytes().map(|b| b - b'0').collect();
     let d1 = i128::from(*digits.first().unwrap_or(&0));
     let d2 = i128::from(*digits.get(1).unwrap_or(&0));
     let d3 = i128::from(*digits.get(2).unwrap_or(&0));
     let d4 = i128::from(*digits.get(3).unwrap_or(&0));
     let d5 = i128::from(*digits.get(4).unwrap_or(&0));
-    let mut val = whole * 10_000 + d1 * 1_000 + d2 * 100 + d3 * 10 + d4;
+    let mut val = whole
+        .checked_mul(10_000)?
+        .checked_add(d1 * 1_000 + d2 * 100 + d3 * 10 + d4)?;
     if d5 >= 5 {
-        val += 1;
+        val = val.checked_add(1)?;
     }
-    if neg && val != 0 { -val } else { val }
+    if neg && val != 0 { val.checked_neg() } else { Some(val) }
+}
+
+pub fn parse_e4(raw: &str) -> i128 {
+    try_parse_e4(raw).unwrap_or(0)
 }
 
 pub fn format_e4(val_e4: i128) -> String {
@@ -1311,32 +1321,54 @@ pub fn format_e4(val_e4: i128) -> String {
     }
 }
 
-/// Parse a decimal string such as `"25.00"`, `"5"`, or `"12.345"` to exact scale-2 integer.
-pub fn parse_e2(raw: &str) -> i128 {
+/// Strict decimal parser to scale-2 integer: rejects NaN, inf, scientific notation, commas, and overflow.
+pub fn try_parse_e2(raw: &str) -> Option<i128> {
     let s = raw.trim();
     if s.is_empty() {
-        return 0;
+        return None;
     }
     let (neg, rest) = match s.strip_prefix('-') {
         Some(r) => (true, r),
         None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
-    let mut parts = rest.splitn(2, '.');
-    let whole: i128 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-    let frac_str = parts.next().unwrap_or("");
-    let digits: Vec<u8> = frac_str
-        .bytes()
-        .take_while(|b| b.is_ascii_digit())
-        .map(|b| b - b'0')
-        .collect();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut parts = rest.split('.');
+    let whole_str = parts.next()?;
+    let frac_str = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
+    if whole_str.is_empty() && frac_str.is_none_or(str::is_empty) {
+        return None;
+    }
+    if !whole_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let whole: i128 = if whole_str.is_empty() {
+        0
+    } else {
+        whole_str.parse().ok()?
+    };
+    let frac = frac_str.unwrap_or("");
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits: Vec<u8> = frac.bytes().map(|b| b - b'0').collect();
     let d1 = i128::from(*digits.first().unwrap_or(&0));
     let d2 = i128::from(*digits.get(1).unwrap_or(&0));
     let d3 = i128::from(*digits.get(2).unwrap_or(&0));
-    let mut cents = whole * 100 + d1 * 10 + d2;
+    let mut cents = whole.checked_mul(100)?.checked_add(d1 * 10 + d2)?;
     if d3 >= 5 {
-        cents += 1;
+        cents = cents.checked_add(1)?;
     }
-    if neg && cents != 0 { -cents } else { cents }
+    if neg && cents != 0 { cents.checked_neg() } else { Some(cents) }
+}
+
+/// Parse a decimal string such as `"25.00"`, `"5"`, or `"12.345"` to exact scale-2 integer.
+pub fn parse_e2(raw: &str) -> i128 {
+    try_parse_e2(raw).unwrap_or(0)
 }
 
 pub fn format_e2(val_e2: i128) -> String {

@@ -9,9 +9,11 @@ use serde_json::json;
 
 use crate::audit;
 use crate::governance;
-use crate::hrd::scoring::{format_e2, format_e4, parse_e2, parse_e4, round2_from_e6};
+use crate::hrd::scoring::{format_e2, format_e4, parse_e2, parse_e4, round2_from_e6, try_parse_e4};
 use crate::kpi::AssessmentSource;
-use crate::kpi::runtime::{numeric_param_e4, resolve_for_module, resolve_profile_for_employee};
+use crate::kpi::runtime::{
+    numeric_param_e4, resolve_for_module, resolve_profile_for_department, resolve_profile_for_employee,
+};
 use crate::operations::{
     IndicatorRawInput, ModuleEvaluation, clamp_e6_by_def, finalize_evaluation, format_param_factor,
     invalid_config_evaluation, pct_i128_e2, pending_evaluation, resolve_line_attendance,
@@ -51,6 +53,15 @@ pub async fn save_order(
     actor_id: i64,
     request: Option<&Request>,
 ) -> laravel::Result<i64> {
+    if payload.order_qty <= 0 {
+        invalid!(order_qty => "Jumlah order produksi harus lebih besar dari 0.");
+    }
+    if payload.completed_qty.is_some_and(|v| v < 0) {
+        invalid!(completed_qty => "Jumlah output selesai tidak boleh bernilai negatif.");
+    }
+    if payload.due_date < payload.start_date {
+        invalid!(due_date => "Tanggal target selesai (due_date) tidak boleh lebih awal dari tanggal mulai.");
+    }
     let status = match payload.status.as_deref() {
         Some(s @ ("planned" | "in_progress" | "completed" | "delayed" | "cancelled")) => s.to_string(),
         _ => "in_progress".to_string(),
@@ -59,11 +70,18 @@ pub async fn save_order(
     let buyer = payload.buyer_name.trim().to_string();
     let style_c = payload.style_code.trim().to_ascii_uppercase();
     let style_n = payload.style_name.trim().to_string();
-    let diff_e4 = payload
-        .difficulty_factor
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .map_or(10_000, parse_e4);
+    let diff_e4 = match payload.difficulty_factor.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(raw) => {
+            let Some(v) = try_parse_e4(raw) else {
+                invalid!(difficulty_factor => "Faktor kesulitan order harus berupa angka desimal valid.");
+            };
+            if !(1..=999_999).contains(&v) {
+                invalid!(difficulty_factor => "Faktor kesulitan order harus antara 0.0001 hingga 99.9999.");
+            }
+            v
+        }
+        None => 10_000,
+    };
     let diff_str = format_e4(diff_e4);
     let start_str = payload.start_date.format("%Y-%m-%d").to_string();
     let due_str = payload.due_date.format("%Y-%m-%d").to_string();
@@ -189,10 +207,24 @@ pub async fn save_operation(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
     {
-        Some(raw) => format_e4(parse_e4(raw)),
+        Some(raw) => {
+            let Some(v) = try_parse_e4(raw) else {
+                invalid!(difficulty_multiplier => "Multiplier kesulitan operasi harus berupa angka desimal valid.");
+            };
+            if !(1..=999_999).contains(&v) {
+                invalid!(difficulty_multiplier => "Multiplier kesulitan operasi harus antara 0.0001 hingga 99.9999.");
+            }
+            format_e4(v)
+        }
         None => default_multiplier_for_difficulty(&diff_lvl).to_string(),
     };
-    let smv_str = format_e4(parse_e4(&payload.standard_smv));
+    let Some(smv_e4) = try_parse_e4(&payload.standard_smv) else {
+        invalid!(standard_smv => "Nilai SMV standar harus berupa angka desimal valid.");
+    };
+    if smv_e4 <= 0 || smv_e4 > 9_999_999_999 {
+        invalid!(standard_smv => "Nilai SMV standar harus lebih besar dari 0.");
+    }
+    let smv_str = format_e4(smv_e4);
     let op_code = payload.operation_code.trim().to_ascii_uppercase();
     let op_name = payload.operation_name.trim().to_string();
     let mach_opt = payload
@@ -201,7 +233,23 @@ pub async fn save_operation(
         .map(|s| s.trim().to_string());
 
     let did = payload.department_id;
+    let dept_ok: i64 = db::query!("SELECT COUNT(*) FROM departments WHERE id = {did}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    if dept_ok == 0 {
+        invalid!(department_id => "Departemen operasi produksi tidak ditemukan.");
+    }
     let sec = payload.section_id;
+    if let Some(sid) = sec {
+        let sec_ok: i64 = db::query!("SELECT COUNT(*) FROM sections WHERE id = {sid}")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+        if sec_ok == 0 {
+            invalid!(section_id => "Seksi operasi produksi tidak ditemukan.");
+        }
+    }
     let act = payload.is_active;
 
     let (op_id, is_new, old_snap) = if let Some(id) = payload.id {
@@ -946,7 +994,7 @@ pub async fn update_line_production(
     request: Option<&Request>,
 ) -> laravel::Result<()> {
     let existing = db::query!(
-        "SELECT department_id, style_code, TO_CHAR(record_date, 'YYYY-MM-DD') AS rdate,
+        "SELECT department_id, production_order_id, style_code, TO_CHAR(record_date, 'YYYY-MM-DD') AS rdate,
                 target_output, actual_output, standard_manpower, actual_manpower,
                 standard_working_minutes, actual_working_minutes, notes
          FROM line_production_records WHERE id = {id} LIMIT 1"
@@ -977,12 +1025,25 @@ pub async fn update_line_production(
         invalid!(actual_working_minutes => "Jam kerja aktual line harus antara 1 hingga 960 menit.");
     }
 
+    let did = payload.department_id;
+    let dept_exists: i64 = db::query!("SELECT COUNT(*) FROM departments WHERE id = {did}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    if dept_exists == 0 {
+        invalid!(department_id => "Departemen / line tidak ditemukan.");
+    }
+
+    let old_order_id: Option<i64> = existing.try_get("production_order_id")?;
+    let old_actual_out: i32 = existing.try_get("actual_output")?;
+
     let old_v = json!({
         "department_id": existing.try_get::<i64>("department_id")?,
+        "production_order_id": old_order_id,
         "record_date": old_date_str,
         "style_code": existing.try_get::<Option<String>>("style_code")?,
         "target_output": existing.try_get::<i32>("target_output")?,
-        "actual_output": existing.try_get::<i32>("actual_output")?,
+        "actual_output": old_actual_out,
         "standard_manpower": existing.try_get::<i16>("standard_manpower")?,
         "actual_manpower": existing.try_get::<i16>("actual_manpower")?,
         "standard_working_minutes": existing.try_get::<i16>("standard_working_minutes")?,
@@ -990,7 +1051,7 @@ pub async fn update_line_production(
         "notes": existing.try_get::<Option<String>>("notes")?,
     });
 
-    let did = payload.department_id;
+    let new_order_id = payload.production_order_id.or(old_order_id);
     let st = payload
         .style_code
         .as_deref()
@@ -1006,17 +1067,68 @@ pub async fn update_line_production(
     let std_min = payload.standard_working_minutes;
     let act_min = payload.actual_working_minutes;
     let rwk = payload.rework_qty;
+    let st_tx = st.clone();
+    let date_tx = date_str.clone();
+    let notes_tx = notes_opt.clone();
 
-    db::query!(
-        "UPDATE line_production_records
-         SET department_id = {did}, style_code = {st}, record_date = CAST({date_str} AS date),
-             target_output = {tgt}, actual_output = {act_out},
-             standard_manpower = {std_mp}, actual_manpower = {act_mp},
-             standard_working_minutes = {std_min}, actual_working_minutes = {act_min},
-             rework_qty = {rwk}, notes = {notes_opt}, recorded_by = {actor_id}, updated_at = NOW()
-         WHERE id = {id}"
-    )
-    .update()
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "UPDATE line_production_records
+             SET department_id = {did}, production_order_id = {new_order_id}, style_code = {st_tx},
+                 record_date = CAST({date_tx} AS date),
+                 target_output = {tgt}, actual_output = {act_out},
+                 standard_manpower = {std_mp}, actual_manpower = {act_mp},
+                 standard_working_minutes = {std_min}, actual_working_minutes = {act_min},
+                 rework_qty = {rwk}, notes = {notes_tx}, recorded_by = {actor_id}, updated_at = NOW()
+             WHERE id = {id}"
+        )
+        .update()
+        .await?;
+
+        if old_order_id == new_order_id {
+            if let Some(oid) = new_order_id {
+                let delta = act_out - old_actual_out;
+                if delta != 0 {
+                    db::query!(
+                        tx,
+                        "UPDATE production_orders
+                         SET completed_qty = GREATEST(0, completed_qty + {delta}), updated_at = NOW()
+                         WHERE id = {oid}"
+                    )
+                    .update()
+                    .await?;
+                }
+            }
+        } else {
+            if let Some(old_oid) = old_order_id
+                && old_actual_out > 0
+            {
+                db::query!(
+                    tx,
+                    "UPDATE production_orders
+                     SET completed_qty = GREATEST(0, completed_qty - {old_actual_out}), updated_at = NOW()
+                     WHERE id = {old_oid}"
+                )
+                .update()
+                .await?;
+            }
+            if let Some(new_oid) = new_order_id
+                && act_out > 0
+            {
+                db::query!(
+                    tx,
+                    "UPDATE production_orders
+                     SET completed_qty = completed_qty + {act_out}, updated_at = NOW()
+                     WHERE id = {new_oid}"
+                )
+                .update()
+                .await?;
+            }
+        }
+
+        Ok(())
+    })
     .await?;
 
     if let Some(ref style_val) = st {
@@ -1108,14 +1220,17 @@ struct LineCalcResult {
     consistency_score_e6: i128,
 }
 
-fn compute_line_non_smv_scores(
-    records: &[LineProdRow],
+struct LineScoreParams {
     tgt_cap_e6: i128,
     prd_cap_e6: i128,
     consistency_threshold_e4: i128,
-    min_e6: i128,
+    tgt_min_e6: i128,
+    prd_min_e6: i128,
+    cst_min_e6: i128,
     max_consistency_e6: i128,
-) -> LineCalcResult {
+}
+
+fn compute_line_non_smv_scores(records: &[LineProdRow], p: &LineScoreParams) -> LineCalcResult {
     let mut total_actual: i64 = 0;
     let mut total_target: i64 = 0;
     let mut consistent_days = 0usize;
@@ -1164,7 +1279,7 @@ fn compute_line_non_smv_scores(
         } else {
             0
         };
-        if day_ach_e6 >= consistency_threshold_e4 * 100 {
+        if day_ach_e6 >= p.consistency_threshold_e4 * 100 {
             consistent_days += 1;
         }
 
@@ -1177,17 +1292,17 @@ fn compute_line_non_smv_scores(
     }
 
     let target_raw_pct_e2 = pct_i128_e2(i128::from(total_actual), i128::from(total_target));
-    let target_score_e6 = (target_raw_pct_e2 * 10_000).clamp(min_e6, tgt_cap_e6);
+    let target_score_e6 = (target_raw_pct_e2 * 10_000).clamp(p.tgt_min_e6, p.tgt_cap_e6);
 
     let prod_raw_pct_e2 = if working_days_count > 0 {
         round2_from_e6(sum_daily_prod_e6 / (working_days_count as i128))
     } else {
         0
     };
-    let productivity_score_e6 = (prod_raw_pct_e2 * 10_000).clamp(min_e6, prd_cap_e6);
+    let productivity_score_e6 = (prod_raw_pct_e2 * 10_000).clamp(p.prd_min_e6, p.prd_cap_e6);
 
     let cons_e2 = pct_i128_e2(consistent_days as i128, working_days_count as i128);
-    let consistency_score_e6 = (cons_e2 * 10_000).clamp(min_e6, max_consistency_e6);
+    let consistency_score_e6 = (cons_e2 * 10_000).clamp(p.cst_min_e6, p.max_consistency_e6);
 
     LineCalcResult {
         working_days_count,
@@ -1261,11 +1376,59 @@ pub async fn evaluate_line_summary(
         });
     }
 
-    let calc = compute_line_non_smv_scores(&recs, 100_000_000, 100_000_000, 950_000, 0, 100_000_000);
+    let profile = resolve_profile_for_department(department_id, period_end).await?;
+    // Line summary always evaluates the Non-SMV 3-indicator contract (PROD-TGT, PROD-PRD, PROD-CST).
+    let cfg = resolve_for_module(profile.as_ref(), AssessmentSource::Production, period_end, false).await?;
     let cnt = recs.len() as i128;
-    let w_sum_e4 = ((calc.target_score_e6 * 4500) / 1_000_000)
-        + ((calc.productivity_score_e6 * 3500) / 1_000_000)
-        + ((calc.consistency_score_e6 * 2000) / 1_000_000);
+    let scorable_recs: Vec<LineProdRow> = recs.iter().filter(|r| r.target_output > 0).cloned().collect();
+    let total_actual_all: i64 = recs.iter().map(|r| r.actual_output).sum();
+    let unique_days_all: HashSet<&str> = recs.iter().map(|r| r.record_date.as_str()).collect();
+
+    if !cfg.is_valid || scorable_recs.is_empty() {
+        return Ok(LineProductionSummary {
+            has_data: true,
+            working_days_count: unique_days_all.len(),
+            records_count: recs.len(),
+            total_target_output: 0,
+            total_actual_output: total_actual_all,
+            target_achievement_score: None,
+            manpower_productivity_score: None,
+            target_consistency_score: None,
+            total_score: None,
+            consistent_days: 0,
+            consistency_threshold_pct: "95".into(),
+            avg_actual_manpower: format_e2(crate::operations::round2_from_e4_local((sum_act_mp * 10_000) / cnt)),
+            avg_standard_manpower: format_e2(crate::operations::round2_from_e4_local((sum_std_mp * 10_000) / cnt)),
+        });
+    }
+
+    let tgt_def = cfg.find("PROD-TGT");
+    let prd_def = cfg.find("PROD-PRD");
+    let cst_def = cfg.find("PROD-CST");
+    let tgt_cap_e4 = tgt_def.map_or(1_000_000, |d| {
+        numeric_param_e4(&d.parameters, "cap_max", d.max_score_e2 * 100, 10_000, 2_000_000)
+    });
+    let prd_cap_e4 = prd_def.map_or(1_000_000, |d| {
+        numeric_param_e4(&d.parameters, "cap_max", d.max_score_e2 * 100, 10_000, 2_000_000)
+    });
+    let cst_thresh_e4 = cst_def.map_or(950_000, |d| {
+        numeric_param_e4(&d.parameters, "consistency_threshold_pct", 950_000, 10_000, 1_500_000)
+    });
+    let calc = compute_line_non_smv_scores(
+        &scorable_recs,
+        &LineScoreParams {
+            tgt_cap_e6: tgt_cap_e4 * 100,
+            prd_cap_e6: prd_cap_e4 * 100,
+            consistency_threshold_e4: cst_thresh_e4,
+            tgt_min_e6: tgt_def.map_or(0, |d| d.min_score_e2 * 10_000),
+            prd_min_e6: prd_def.map_or(0, |d| d.min_score_e2 * 10_000),
+            cst_min_e6: cst_def.map_or(0, |d| d.min_score_e2 * 10_000),
+            max_consistency_e6: cst_def.map_or(100_000_000, |d| d.max_score_e2 * 10_000),
+        },
+    );
+    let w_sum_e4 = ((calc.target_score_e6 * tgt_def.map_or(4500, |d| d.weight_e2)) / 1_000_000)
+        + ((calc.productivity_score_e6 * prd_def.map_or(3500, |d| d.weight_e2)) / 1_000_000)
+        + ((calc.consistency_score_e6 * cst_def.map_or(2000, |d| d.weight_e2)) / 1_000_000);
 
     Ok(LineProductionSummary {
         has_data: true,
@@ -1280,7 +1443,7 @@ pub async fn evaluate_line_summary(
             w_sum_e4.clamp(0, 1_000_000),
         ))),
         consistent_days: calc.consistent_days,
-        consistency_threshold_pct: "95".into(),
+        consistency_threshold_pct: format_param_factor(cst_thresh_e4),
         avg_actual_manpower: format_e2(crate::operations::round2_from_e4_local((sum_act_mp * 10_000) / cnt)),
         avg_standard_manpower: format_e2(crate::operations::round2_from_e4_local((sum_std_mp * 10_000) / cnt)),
     })
@@ -1542,13 +1705,15 @@ async fn evaluate_line_non_smv(
 
     let start_str = start.format("%Y-%m-%d").to_string();
     let end_str = end.format("%Y-%m-%d").to_string();
+    let dept_ids_json = serde_json::to_string(&att.department_ids)?;
 
     let rows = db::query!(
         "SELECT department_id, TO_CHAR(record_date, 'YYYY-MM-DD') AS rec_date,
                 target_output, actual_output,
                 standard_manpower, actual_manpower, standard_working_minutes, actual_working_minutes
          FROM line_production_records
-         WHERE record_date >= CAST({start_str} AS date)
+         WHERE department_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({dept_ids_json} AS jsonb)))
+           AND record_date >= CAST({start_str} AS date)
            AND record_date <= CAST({end_str} AS date)
          ORDER BY record_date ASC"
     )
@@ -1556,14 +1721,20 @@ async fn evaluate_line_non_smv(
     .await?;
 
     let mut matched = Vec::new();
+    let mut waiting_target_count = 0usize;
     for r in rows {
         let did: i64 = r.try_get("department_id")?;
         let d: String = r.try_get("rec_date")?;
         if att.date_to_department.get(&d) == Some(&did) {
+            let tgt = i64::from(r.try_get::<i32>("target_output")?);
+            if tgt <= 0 {
+                waiting_target_count += 1;
+                continue;
+            }
             matched.push(LineProdRow {
                 department_id: did,
                 record_date: d,
-                target_output: i64::from(r.try_get::<i32>("target_output")?),
+                target_output: tgt,
                 actual_output: i64::from(r.try_get::<i32>("actual_output")?),
                 standard_manpower: i64::from(r.try_get::<i16>("standard_manpower")?),
                 actual_manpower: i64::from(r.try_get::<i16>("actual_manpower")?),
@@ -1575,17 +1746,26 @@ async fn evaluate_line_non_smv(
 
     if matched.is_empty() {
         let line_names: Vec<&str> = att.department_names.values().map(String::as_str).collect();
-        return Ok(pending_evaluation(
-            cfg,
+        let reason = if waiting_target_count > 0 {
+            format!(
+                "Output QC Finishing tersedia untuk line ({}), namun jadwal Target Produksi (Weekly Target) belum diimpor sehingga nilai produksi belum dapat dihitung.",
+                line_names.join(", ")
+            )
+        } else {
             format!(
                 "Belum ada catatan output produksi harian line ({}) pada hari hadir karyawan periode ini.",
                 line_names.join(", ")
-            ),
+            )
+        };
+        return Ok(pending_evaluation(
+            cfg,
+            reason,
             json!({
                 "scoring_mode": "line_non_smv",
                 "attended_days_count": att.attended_days_count,
                 "matched_line_days": 0,
                 "records_count": 0,
+                "waiting_target_rows": waiting_target_count,
                 "lines_covered": line_names,
             }),
         ));
@@ -1607,11 +1787,15 @@ async fn evaluate_line_non_smv(
 
     let calc = compute_line_non_smv_scores(
         &matched,
-        tgt_cap_e4 * 100,
-        prd_cap_e4 * 100,
-        cst_thresh_e4,
-        tgt_def.map_or(0, |d| d.min_score_e2 * 10_000),
-        cst_def.map_or(100_000_000, |d| d.max_score_e2 * 10_000),
+        &LineScoreParams {
+            tgt_cap_e6: tgt_cap_e4 * 100,
+            prd_cap_e6: prd_cap_e4 * 100,
+            consistency_threshold_e4: cst_thresh_e4,
+            tgt_min_e6: tgt_def.map_or(0, |d| d.min_score_e2 * 10_000),
+            prd_min_e6: prd_def.map_or(0, |d| d.min_score_e2 * 10_000),
+            cst_min_e6: cst_def.map_or(0, |d| d.min_score_e2 * 10_000),
+            max_consistency_e6: cst_def.map_or(100_000_000, |d| d.max_score_e2 * 10_000),
+        },
     );
 
     let mut by_dept: BTreeMap<i64, Vec<&LineProdRow>> = BTreeMap::new();

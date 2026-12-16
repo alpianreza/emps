@@ -58,7 +58,7 @@ export default function Dashboard(props: PageProps) {
         { href: '/employees', title: 'Master Karyawan', desc: 'Data karyawan, riwayat mutasi, kontrak, dan impor Masterlist Excel.', show: can('employees.view-any') },
         { href: '/kpi', title: 'Konfigurasi KPI & Bobot', desc: 'Atur profil jabatan, bobot indikator, dan rumus penilaian.', show: can('kpi.view') },
         { href: '/corrections', title: 'Pengajuan Koreksi Data', desc: 'Pengajuan perubahan data dengan persetujuan berjenjang.', show: can('corrections.submit') || can('corrections.view-any') || can('corrections.approve') },
-        { href: '/audit-logs', title: 'Log Audit & Pengaturan', desc: 'Riwayat aktivitas sistem, hak akses pengguna, dan periode penilaian.', show: can('audit-logs.view') || can('settings.manage') },
+        { href: can('audit-logs.view') ? '/audit-logs' : '/settings', title: 'Log Audit & Pengaturan', desc: 'Riwayat aktivitas sistem, hak akses pengguna, dan periode penilaian.', show: can('audit-logs.view') || can('settings.manage') },
     ].filter((m) => m.show);
 
     return (

@@ -121,8 +121,9 @@ pub struct CreateIndicatorInput {
     is_active: bool,
     #[validate(required)]
     formula_type: String,
-    #[validate(required)]
+    #[validate(required, max_length(2000))]
     formula_expression: String,
+    #[validate(max_length(8000))]
     parameters_json: Option<String>,
     change_notes: Option<String>,
     #[serde(default)]
@@ -157,8 +158,9 @@ pub struct UpdateIndicatorInput {
 pub struct PublishFormulaInput {
     #[validate(required)]
     formula_type: String,
-    #[validate(required)]
+    #[validate(required, max_length(2000))]
     formula_expression: String,
+    #[validate(max_length(8000))]
     parameters_json: Option<String>,
     #[validate(required)]
     effective_date: String,
@@ -318,31 +320,27 @@ pub async fn index(
     let source_filter = query.source.filter(|s| AssessmentSource::from_db(s).is_some());
     let show_archived = query.show_archived;
 
-    // Active/probation employee count per department (matches KpiManager.php)
-    let dept_cnt_rows = db::query!(
-        "SELECT d.id, d.code, COUNT(e.id) AS cnt
-         FROM departments d
-         LEFT JOIN employees e
-           ON e.department_id = d.id
-          AND e.deleted_at IS NULL
-          AND e.employment_status IN ('active', 'probation')
-         GROUP BY d.id, d.code"
+    // Compute real covered employee counts per profile using the exact runtime `match_profile` resolver.
+    let today = chrono::Local::now().date_naive();
+    let profile_candidates = kpi::runtime::load_active_profiles_at(today).await?;
+    let active_emp_rows = db::query!(
+        "SELECT e.department_id, e.section_id, e.position_id, p.job_family
+         FROM employees e
+         LEFT JOIN positions p ON p.id = e.position_id
+         WHERE e.deleted_at IS NULL
+           AND e.employment_status IN ('active', 'probation')"
     )
     .select()
     .await?;
 
-    let mut dept_active_counts: HashMap<i64, i64> = HashMap::new();
-    let mut sewing_active_total: i64 = 0;
-    let mut washing_active_total: i64 = 0;
-    for r in dept_cnt_rows {
-        let did: i64 = r.try_get("id")?;
-        let dcode: String = r.try_get("code")?;
-        let cnt: i64 = r.try_get("cnt")?;
-        dept_active_counts.insert(did, cnt);
-        if dcode.starts_with("SEW-") {
-            sewing_active_total += cnt;
-        } else if dcode == "WSH" || dcode == "AWSH" {
-            washing_active_total += cnt;
+    let mut covered_by_profile: HashMap<i64, i64> = HashMap::new();
+    for er in active_emp_rows {
+        let did: i64 = er.try_get("department_id")?;
+        let sid: Option<i64> = er.try_get("section_id")?;
+        let pid: i64 = er.try_get("position_id")?;
+        let jf: Option<String> = er.try_get("job_family")?;
+        if let Some(matched) = kpi::runtime::match_profile(&profile_candidates, did, sid, pid, jf.as_deref()) {
+            *covered_by_profile.entry(matched.id).or_insert(0) += 1;
         }
     }
 
@@ -371,33 +369,15 @@ pub async fn index(
 
     let mut profiles = Vec::with_capacity(prof_rows.len());
     for row in prof_rows {
+        let prof_id: i64 = row.try_get("id")?;
         let code: String = row.try_get("code")?;
         let name: String = row.try_get("name")?;
         let department_id: Option<i64> = row.try_get("department_id")?;
-        let dept_cnt = department_id
-            .and_then(|id| dept_active_counts.get(&id).copied())
-            .unwrap_or(0);
-        let covered_employees_count = match code.as_str() {
-            "KPI-SEWING" => {
-                if sewing_active_total > 0 {
-                    sewing_active_total
-                } else {
-                    dept_cnt
-                }
-            }
-            "KPI-WASHING" | "KPI-LAUNDRY" => {
-                if washing_active_total > 0 {
-                    washing_active_total
-                } else {
-                    dept_cnt
-                }
-            }
-            _ => dept_cnt,
-        };
+        let covered_employees_count = covered_by_profile.get(&prof_id).copied().unwrap_or(0);
         let display_name = strip_template_prefix(&name);
 
         profiles.push(ProfileSummary {
-            id: row.try_get("id")?,
+            id: prof_id,
             code,
             name,
             display_name,
@@ -957,19 +937,31 @@ pub async fn store_indicator(
     .await?;
 
     if form.auto_recalculate && user.can("scoring.run").await? {
-        let job_key = start_kpi_dynamic_recalc_async(
-            Some(profile_id),
-            eff_date,
-            Some(user.id),
-            format!("Sinkronisasi dinamis otomatis setelah menambah indikator KPI {ind_code}."),
-            form.progress_key.unwrap_or_default(),
-        )
-        .await?;
-        inertia::flash("kpiRecalcJobKey", job_key)?;
-        inertia::flash(
-            "toast",
-            "Indikator KPI baru disimpan. Skor periode terbuka & histori sedang diselaraskan otomatis.",
-        )?;
+        let mod_sum_e2 = active_module_weight_sum_e2(profile_id, source_module.as_str()).await?;
+        if mod_sum_e2 == 10_000 {
+            let job_key = start_kpi_dynamic_recalc_async(
+                Some(profile_id),
+                eff_date,
+                Some(user.id),
+                format!("Sinkronisasi dinamis otomatis setelah menambah indikator KPI {ind_code}."),
+                form.progress_key.unwrap_or_default(),
+            )
+            .await?;
+            inertia::flash("kpiRecalcJobKey", job_key)?;
+            inertia::flash(
+                "toast",
+                "Indikator KPI baru disimpan. Skor periode terbuka & histori sedang diselaraskan otomatis.",
+            )?;
+        } else {
+            inertia::flash(
+                "toast",
+                format!(
+                    "Indikator KPI baru disimpan. Rekalkulasi otomatis ditunda karena total bobot indikator aktif modul {} saat ini {}% (harus tepat 100.00%).",
+                    source_module.short_label(),
+                    format_e2(mod_sum_e2)
+                ),
+            )?;
+        }
     } else {
         inertia::flash("toast", "Indikator KPI & formula v1 berhasil ditambahkan.")?;
     }
@@ -984,10 +976,19 @@ pub async fn update_indicator(
     user.require_permission("kpi.manage").await?;
     let form: UpdateIndicatorInput = request.validate().await?;
 
-    let profile_id: Option<i64> =
-        db::query!("SELECT assessment_profile_id FROM assessment_indicators WHERE id = {id} LIMIT 1")
-            .scalar()
-            .await?;
+    let ind_meta = db::query!(
+        "SELECT assessment_profile_id, source_module FROM assessment_indicators WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?;
+    let profile_id: Option<i64> = match &ind_meta {
+        Some(r) => Some(r.try_get("assessment_profile_id")?),
+        None => None,
+    };
+    let source_module_str: Option<String> = match &ind_meta {
+        Some(r) => Some(r.try_get("source_module")?),
+        None => None,
+    };
 
     let reason_copy = form.reason.clone();
     kpi::update_indicator_metadata(
@@ -1010,24 +1011,39 @@ pub async fn update_indicator(
 
     if form.auto_recalculate
         && user.can("scoring.run").await?
-        && let Some(pid) = profile_id
+        && let (Some(pid), Some(src_str)) = (profile_id, source_module_str.as_deref())
     {
-        let job_key = start_kpi_dynamic_recalc_async(
-            Some(pid),
-            NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
-            Some(user.id),
-            format!(
-                "Sinkronisasi dinamis otomatis setelah pembaruan indikator KPI: {}",
-                reason_copy.trim()
-            ),
-            form.progress_key.unwrap_or_default(),
-        )
-        .await?;
-        inertia::flash("kpiRecalcJobKey", job_key)?;
-        inertia::flash(
-            "toast",
-            "Indikator KPI diperbarui. Skor periode terbuka & histori sedang diselaraskan otomatis.",
-        )?;
+        let mod_sum_e2 = active_module_weight_sum_e2(pid, src_str).await?;
+        if mod_sum_e2 == 10_000 {
+            let job_key = start_kpi_dynamic_recalc_async(
+                Some(pid),
+                NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
+                Some(user.id),
+                format!(
+                    "Sinkronisasi dinamis otomatis setelah pembaruan indikator KPI: {}",
+                    reason_copy.trim()
+                ),
+                form.progress_key.unwrap_or_default(),
+            )
+            .await?;
+            inertia::flash("kpiRecalcJobKey", job_key)?;
+            inertia::flash(
+                "toast",
+                "Indikator KPI diperbarui. Skor periode terbuka & histori sedang diselaraskan otomatis.",
+            )?;
+        } else {
+            let src_label = AssessmentSource::from_db(src_str)
+                .map(|s| s.short_label())
+                .unwrap_or(src_str);
+            inertia::flash(
+                "toast",
+                format!(
+                    "Indikator KPI diperbarui. Rekalkulasi otomatis ditunda karena total bobot indikator aktif modul {} saat ini {}% (harus tepat 100.00%).",
+                    src_label,
+                    format_e2(mod_sum_e2)
+                ),
+            )?;
+        }
     } else {
         inertia::flash("toast", "Metadata indikator KPI berhasil diperbarui.")?;
     }
@@ -1113,7 +1129,7 @@ pub async fn sync_simplified(Authenticated(user): Authenticated<User>, request: 
 
     // Use earliest open period's start_date so synced KPI rules immediately cover all open periods
     let earliest_open_start: Option<String> = db::query!(
-        "SELECT TO_CHAR(MIN(start_date), 'YYYY-MM-DD') FROM assessment_periods WHERE status IN ('open', 'reopened')"
+        "SELECT COALESCE(TO_CHAR(MIN(start_date), 'YYYY-MM-DD'), '') FROM assessment_periods WHERE status IN ('open', 'reopened')"
     )
     .scalar()
     .await?;
@@ -1146,6 +1162,20 @@ pub async fn sync_simplified(Authenticated(user): Authenticated<User>, request: 
     }
 
     Ok(Redirect::back())
+}
+
+async fn active_module_weight_sum_e2(profile_id: i64, source_module: &str) -> laravel::Result<i128> {
+    let sum_text: String = db::query!(
+        "SELECT COALESCE(CAST(SUM(weight_pct) AS text), '0.00')
+         FROM assessment_indicators
+         WHERE assessment_profile_id = {profile_id}
+           AND source_module = {source_module}
+           AND is_active = true"
+    )
+    .scalar()
+    .await?
+    .unwrap_or_else(|| "0.00".to_string());
+    Ok(parse_e2(&sum_text))
 }
 
 fn parse_ymd(raw: &str, field: &str) -> laravel::Result<NaiveDate> {

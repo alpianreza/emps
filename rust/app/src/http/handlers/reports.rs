@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::http::handlers::op_common::fetch_org_options;
 use crate::models::{ROLE_SUPER_ADMIN, User};
 use crate::scoring::reporting;
+use crate::storage_compat;
 
 #[laravel::query]
 pub struct ReportFilterQuery {
@@ -36,10 +37,21 @@ struct EmployeeSelectOption {
 }
 
 fn binary_download_response(filename: &str, bytes: Vec<u8>, mime: &str) -> Response {
+    let safe_name = storage_compat::sanitize_download_name(filename, "report.bin");
     Response::new(bytes)
         .with_header("content-type", mime)
-        .with_header("content-disposition", format!("attachment; filename=\"{filename}\""))
+        .with_header("content-disposition", format!("attachment; filename=\"{safe_name}\""))
+        .with_header("x-content-type-options", "nosniff")
         .with_header("cache-control", "no-store")
+}
+
+async fn require_any_permission(user: &User, perms: &[&str]) -> laravel::Result<()> {
+    for perm in perms {
+        if user.can(perm).await? {
+            return Ok(());
+        }
+    }
+    Err(laravel::abort(403))
 }
 
 async fn actor_display_label(user: &User) -> laravel::Result<String> {
@@ -209,8 +221,7 @@ pub async fn employee_dossier_pdf(
     if !is_self {
         let can_view = user.has_role(ROLE_SUPER_ADMIN).await?
             || user.can("reports.export").await?
-            || user.can("reports.view").await?
-            || user.can("employees.view-any").await?;
+            || (user.can("reports.view").await? && user.can("employees.view-any").await?);
         if !can_view {
             return Err(laravel::abort(403));
         }
@@ -235,6 +246,7 @@ pub async fn period_scoring(
     request: Request,
 ) -> laravel::Result<Response> {
     user.require_permission("reports.export").await?;
+    user.require_permission("scoring.view").await?;
     if !matches!(format.as_str(), "pdf" | "xlsx") {
         return Err(laravel::abort(404));
     }
@@ -264,6 +276,7 @@ pub async fn permanent_recommendations(
     request: Request,
 ) -> laravel::Result<Response> {
     user.require_permission("reports.export").await?;
+    user.require_permission("kartap.view").await?;
     if !matches!(format.as_str(), "pdf" | "xlsx") {
         return Err(laravel::abort(404));
     }
@@ -293,6 +306,7 @@ pub async fn employee_ranking(
     request: Request,
 ) -> laravel::Result<Response> {
     user.require_permission("reports.export").await?;
+    user.require_permission("ranking.view").await?;
     if !matches!(format.as_str(), "pdf" | "xlsx") {
         return Err(laravel::abort(404));
     }
@@ -324,6 +338,7 @@ pub async fn historical_performance(
     request: Request,
 ) -> laravel::Result<Response> {
     user.require_permission("reports.export").await?;
+    user.require_permission("scoring.view").await?;
     if !matches!(format.as_str(), "pdf" | "xlsx") {
         return Err(laravel::abort(404));
     }
@@ -350,6 +365,7 @@ pub async fn hrd_summary_xlsx(
     request: Request,
 ) -> laravel::Result<Response> {
     user.require_permission("reports.export").await?;
+    require_any_permission(&user, &["hrd.view", "scoring.view"]).await?;
     let period_id = resolve_period_id_or_404(query.period_id).await?;
     let actor_label = actor_display_label(&user).await?;
     let (filename, bytes) = reporting::export_hrd_summary_xlsx(
@@ -373,6 +389,7 @@ pub async fn production_smv_xlsx(
     request: Request,
 ) -> laravel::Result<Response> {
     user.require_permission("reports.export").await?;
+    require_any_permission(&user, &["production.view", "scoring.view"]).await?;
     let period_id = resolve_period_id_or_404(query.period_id).await?;
     let actor_label = actor_display_label(&user).await?;
     let (filename, bytes) = reporting::export_production_smv_xlsx(
@@ -396,6 +413,7 @@ pub async fn qc_defect_xlsx(
     request: Request,
 ) -> laravel::Result<Response> {
     user.require_permission("reports.export").await?;
+    require_any_permission(&user, &["qc.view", "scoring.view"]).await?;
     let period_id = resolve_period_id_or_404(query.period_id).await?;
     let actor_label = actor_display_label(&user).await?;
     let (filename, bytes) = reporting::export_qc_defect_xlsx(
@@ -419,6 +437,7 @@ pub async fn ie_hse_five_s_xlsx(
     request: Request,
 ) -> laravel::Result<Response> {
     user.require_permission("reports.export").await?;
+    require_any_permission(&user, &["ie.view", "hse.view", "five-s.view", "scoring.view"]).await?;
     let period_id = resolve_period_id_or_404(query.period_id).await?;
     let actor_label = actor_display_label(&user).await?;
     let (filename, bytes) = reporting::export_ie_hse_five_s_xlsx(

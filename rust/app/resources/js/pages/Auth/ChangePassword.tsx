@@ -11,7 +11,9 @@ interface PageProps {
 }
 
 export default function ChangePassword() {
-    const { auth, flash, errors } = usePage<PageProps>().props;
+    const page = usePage<PageProps>();
+    const { auth, errors } = page.props;
+    const flash = (page.flash ?? page.props.flash ?? {}) as { toast?: string };
     const [currentPassword, setCurrentPassword] = useState('');
     const [newPassword, setNewPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');

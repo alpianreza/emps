@@ -62,6 +62,7 @@ export type ActiveNavId =
     | 'employees'
     | 'history'
     | 'hrd'
+    | 'holidays'
     | 'production'
     | 'qc'
     | 'ie'
@@ -251,6 +252,13 @@ export default function AppHeader({ active }: AppHeaderProps) {
                     href: '/hrd',
                     label: 'Penilaian HRD',
                     icon: ClipboardCheck,
+                    show: hasPerm('hrd.view'),
+                },
+                {
+                    id: 'holidays',
+                    href: '/hrd/holidays',
+                    label: 'Kalender Hari Libur',
+                    icon: CalendarRange,
                     show: hasPerm('hrd.view'),
                 },
                 {

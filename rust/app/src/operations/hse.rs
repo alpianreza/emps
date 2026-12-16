@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::audit;
 use crate::governance;
-use crate::hrd::scoring::{format_e2, parse_e2, parse_e4};
+use crate::hrd::scoring::{format_e2, parse_e4, try_parse_e2};
 use crate::kpi::AssessmentSource;
 use crate::kpi::runtime::{resolve_for_module, resolve_profile_for_employee};
 use crate::operations::{
@@ -147,8 +147,8 @@ pub async fn record_inspection(
         invalid!(employee_id => "Audit HSE dengan atribusi area_only tidak boleh mengikat employee_id individu.");
     }
 
-    if payload.hazard_reported_count < 0 {
-        invalid!(hazard_reported_count => "Jumlah laporan bahaya tidak boleh bernilai negatif.");
+    if !(0..=i32::from(i16::MAX)).contains(&payload.hazard_reported_count) {
+        invalid!(hazard_reported_count => "Jumlah laporan bahaya harus berada di antara 0 hingga 32767.");
     }
 
     let checklist_errs = validate_checklist_completeness(&payload.checklist);
@@ -300,7 +300,9 @@ pub async fn record_violation(
 
     let penalty_str = match payload.penalty_points.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(raw) => {
-            let e2 = parse_e2(raw);
+            let Some(e2) = try_parse_e2(raw) else {
+                invalid!(penalty_points => "Poin penalti pelanggaran K3 harus berupa angka desimal valid.");
+            };
             if !(0..=10_000).contains(&e2) {
                 invalid!(penalty_points => "Poin penalti pelanggaran K3 harus berada di antara 0 hingga 100.");
             }

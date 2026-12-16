@@ -38,12 +38,14 @@ export default function EmployeePicker({
 
     useEffect(() => {
         if (!open) return;
+        const ctrl = new AbortController();
         const timer = setTimeout(async () => {
             setLoading(true);
             try {
                 const params = new URLSearchParams({ q: query.trim(), limit: '15' });
                 const res = await fetch(`/employees/search?${params.toString()}`, {
                     headers: { Accept: 'application/json' },
+                    signal: ctrl.signal,
                 });
                 if (res.ok) {
                     const data: PickerEmployee[] = await res.json();
@@ -51,12 +53,19 @@ export default function EmployeePicker({
                         excludeId ? data.filter((item) => item.id !== excludeId) : data,
                     );
                 }
+            } catch {
+                // ignore aborted or transient network errors
             } finally {
-                setLoading(false);
+                if (!ctrl.signal.aborted) {
+                    setLoading(false);
+                }
             }
         }, 180);
 
-        return () => clearTimeout(timer);
+        return () => {
+            clearTimeout(timer);
+            ctrl.abort();
+        };
     }, [query, open, excludeId]);
 
     return (
@@ -68,9 +77,10 @@ export default function EmployeePicker({
                     onFocus={() => setOpen(true)}
                     onBlur={() => setTimeout(() => setOpen(false), 180)}
                     onChange={(e) => {
-                        setQuery(e.target.value);
+                        const nextText = e.target.value;
+                        setQuery(nextText);
                         setOpen(true);
-                        if (e.target.value.trim() === '') {
+                        if (value !== null && nextText !== (selectedLabel ?? '')) {
                             onChange(null, null);
                         }
                     }}

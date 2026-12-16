@@ -64,6 +64,16 @@ pub async fn save_department(
         .filter(|s| !s.is_empty());
     let is_active = payload.is_active;
 
+    if let Some(pid) = parent_id {
+        let parent_exists: i64 = db::query!("SELECT COUNT(*) FROM departments WHERE id = {pid}")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+        if parent_exists == 0 {
+            invalid!(parent_id => "Departemen induk yang dipilih tidak ditemukan.");
+        }
+    }
+
     if let (Some(dept_id), Some(pid)) = (payload.id, parent_id) {
         if pid == dept_id {
             invalid!(parent_id => "Departemen tidak dapat menjadi induk bagi dirinya sendiri.");
@@ -104,12 +114,32 @@ pub async fn save_department(
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
+        let was_active: bool = existing.try_get("is_active")?;
+        if was_active && !is_active {
+            let active_emps: i64 = db::query!(
+                "SELECT COUNT(*) FROM employees
+                 WHERE department_id = {dept_id}
+                   AND deleted_at IS NULL
+                   AND employment_status IN ('active', 'probation')"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            if active_emps > 0 {
+                invalid!(
+                    is_active => format!(
+                        "Departemen tidak dapat dinonaktifkan karena masih memiliki {active_emps} karyawan aktif."
+                    )
+                );
+            }
+        }
+
         let old = json!({
             "code": existing.try_get::<String>("code")?,
             "name": existing.try_get::<String>("name")?,
             "parent_id": existing.try_get::<Option<i64>>("parent_id")?,
             "description": existing.try_get::<Option<String>>("description")?,
-            "is_active": existing.try_get::<bool>("is_active")?,
+            "is_active": was_active,
         });
 
         db::query!(
@@ -232,6 +262,14 @@ pub async fn save_section(
         .filter(|s| !s.is_empty());
     let is_active = payload.is_active;
 
+    let dept_exists: i64 = db::query!("SELECT COUNT(*) FROM departments WHERE id = {department_id}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    if dept_exists == 0 {
+        invalid!(department_id => "Departemen yang dipilih tidak ditemukan.");
+    }
+
     let exclude_id = payload.id.unwrap_or(-1);
     let dup: i64 = db::query!("SELECT COUNT(*) FROM sections WHERE UPPER(code) = {code} AND id <> {exclude_id}")
         .scalar()
@@ -249,12 +287,40 @@ pub async fn save_section(
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
+        let old_dept_id: i64 = existing.try_get("department_id")?;
+        let was_active: bool = existing.try_get("is_active")?;
+        if (was_active && !is_active) || old_dept_id != department_id {
+            let active_emps: i64 = db::query!(
+                "SELECT COUNT(*) FROM employees
+                 WHERE section_id = {sec_id}
+                   AND deleted_at IS NULL
+                   AND employment_status IN ('active', 'probation')"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            if active_emps > 0 {
+                if was_active && !is_active {
+                    invalid!(
+                        is_active => format!(
+                            "Bagian tidak dapat dinonaktifkan karena masih memiliki {active_emps} karyawan aktif."
+                        )
+                    );
+                }
+                invalid!(
+                    department_id => format!(
+                        "Departemen bagian tidak dapat diubah karena masih memiliki {active_emps} karyawan aktif."
+                    )
+                );
+            }
+        }
+
         let old = json!({
-            "department_id": existing.try_get::<i64>("department_id")?,
+            "department_id": old_dept_id,
             "code": existing.try_get::<String>("code")?,
             "name": existing.try_get::<String>("name")?,
             "description": existing.try_get::<Option<String>>("description")?,
-            "is_active": existing.try_get::<bool>("is_active")?,
+            "is_active": was_active,
         });
 
         db::query!(
@@ -374,6 +440,20 @@ pub async fn save_position(
     let name = payload.name.trim().to_string();
     let level = payload.level.clamp(1, 10);
     let job_family = payload.job_family.trim().to_lowercase();
+    if job_family.is_empty()
+        || !job_family
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    {
+        invalid!(job_family => "Rumpun jabatan (job family) hanya boleh berisi huruf kecil, angka, garis bawah, atau tanda hubung.");
+    }
+    let dept_exists: i64 = db::query!("SELECT COUNT(*) FROM departments WHERE id = {department_id}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    if dept_exists == 0 {
+        invalid!(department_id => "Departemen yang dipilih tidak ditemukan.");
+    }
     let desc = payload
         .description
         .map(|s| s.trim().to_string())
@@ -411,15 +491,43 @@ pub async fn save_position(
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
+        let old_dept_id: i64 = existing.try_get("department_id")?;
+        let was_active: bool = existing.try_get("is_active")?;
+        if (was_active && !is_active) || old_dept_id != department_id {
+            let active_emps: i64 = db::query!(
+                "SELECT COUNT(*) FROM employees
+                 WHERE position_id = {pos_id}
+                   AND deleted_at IS NULL
+                   AND employment_status IN ('active', 'probation')"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            if active_emps > 0 {
+                if was_active && !is_active {
+                    invalid!(
+                        is_active => format!(
+                            "Jabatan tidak dapat dinonaktifkan karena masih ditempati oleh {active_emps} karyawan aktif."
+                        )
+                    );
+                }
+                invalid!(
+                    department_id => format!(
+                        "Departemen jabatan tidak dapat diubah karena masih ditempati oleh {active_emps} karyawan aktif."
+                    )
+                );
+            }
+        }
+
         let old = json!({
-            "department_id": existing.try_get::<i64>("department_id")?,
+            "department_id": old_dept_id,
             "section_id": existing.try_get::<Option<i64>>("section_id")?,
             "code": existing.try_get::<String>("code")?,
             "name": existing.try_get::<String>("name")?,
             "level": existing.try_get::<i16>("level")?,
             "job_family": existing.try_get::<String>("job_family")?,
             "description": existing.try_get::<Option<String>>("description")?,
-            "is_active": existing.try_get::<bool>("is_active")?,
+            "is_active": was_active,
         });
 
         db::query!(
@@ -559,12 +667,32 @@ pub async fn save_work_location(
                 .await?
                 .ok_or_else(|| laravel::abort(404))?;
 
+        let was_active: bool = existing.try_get("is_active")?;
+        if was_active && !is_active {
+            let active_emps: i64 = db::query!(
+                "SELECT COUNT(*) FROM employees
+                 WHERE work_location_id = {loc_id}
+                   AND deleted_at IS NULL
+                   AND employment_status IN ('active', 'probation')"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            if active_emps > 0 {
+                invalid!(
+                    is_active => format!(
+                        "Lokasi kerja tidak dapat dinonaktifkan karena masih memiliki {active_emps} karyawan aktif."
+                    )
+                );
+            }
+        }
+
         let old = json!({
             "code": existing.try_get::<String>("code")?,
             "name": existing.try_get::<String>("name")?,
             "address": existing.try_get::<Option<String>>("address")?,
             "city": existing.try_get::<Option<String>>("city")?,
-            "is_active": existing.try_get::<bool>("is_active")?,
+            "is_active": was_active,
         });
 
         db::query!(

@@ -504,11 +504,11 @@ async fn working_hour_compliance_credits_missing_checkout_deducts_late_early_and
         }
     }
 
-    // All-In employee (70): clocked IN only (clock_out = NULL, actual_work_minutes = 0):
+    // All-In employee (70): clocked IN only / early leave is NOT penalized (only late check-in is deducted):
     // Day 1: present on time -> 480m
     // Day 2: late 30m -> 450m
-    // Day 3: early leave 60m (Office has no production target) -> 420m
-    // Total WHC = (480 + 450 + 420) / 1440 = 1350 / 1440 = 93.75
+    // Day 3: early leave 60m (no early-leave penalty) -> 480m
+    // Total WHC = (480 + 450 + 480) / 1440 = 1410 / 1440 = 97.92
     db::query!(
         "INSERT INTO attendance_records
             (employee_id, attendance_date, clock_in, clock_out, late_minutes, early_leave_minutes, actual_work_minutes, status)
@@ -520,9 +520,8 @@ async fn working_hour_compliance_credits_missing_checkout_deducts_late_early_and
     .insert()
     .await?;
 
-    // Sewing operator (71): left early 120m on Nov 2 (target MET) & left early 120m on Nov 3 (target NOT met), normal Nov 4
-    // Line 1 daily outputs: Nov 2 = 420/400 (target MET!), Nov 3 = 310/400 (NOT met)
-    // Total WHC = (480 + 360 + 480) / 1440 = 1320 / 1440 = 91.67
+    // Sewing operator (71): left early 120m on Nov 2 & Nov 3 (early leave is never penalized), normal Nov 4
+    // Total WHC = (480 + 480 + 480) / 1440 = 1440 / 1440 = 100.00
     db::query!(
         "INSERT INTO line_production_records
             (department_id, record_date, target_output, actual_output, standard_manpower, actual_manpower, standard_working_minutes, actual_working_minutes)
@@ -548,13 +547,12 @@ async fn working_hour_compliance_credits_missing_checkout_deducts_late_early_and
     let evals = evaluate_employees_batch(&[70, 71], start, end).await?;
 
     let whc70 = evals[&70].indicators.iter().find(|i| i.code == "HRD-WHC").unwrap();
-    assert_eq!(whc70.score.as_deref(), Some("93.75"));
-    assert!(whc70.detail.contains("1350/1440 menit kerja efektif terpenuhi"));
+    assert_eq!(whc70.score.as_deref(), Some("97.92"));
+    assert!(whc70.detail.contains("1410/1440 menit kerja efektif terpenuhi"));
 
     let whc71 = evals[&71].indicators.iter().find(|i| i.code == "HRD-WHC").unwrap();
-    assert_eq!(whc71.score.as_deref(), Some("91.67"));
-    assert!(whc71.detail.contains("1320/1440 menit kerja efektif terpenuhi"));
-    assert!(whc71.detail.contains("1h pulang cepat target line tercapai"));
+    assert_eq!(whc71.score.as_deref(), Some("100.00"));
+    assert!(whc71.detail.contains("1440/1440 menit kerja efektif terpenuhi"));
 
     Ok(())
 }
@@ -1187,8 +1185,8 @@ async fn grace_period_special_shifts_alpha_cap_rounding_nulls_and_php_rust_parit
     assert_eq!(s91("HRD-PNC"), Some("50.00"));
     assert_eq!(s91("HRD-DSP"), Some("80.00"));
     assert_eq!(s91("HRD-TRN"), Some("75.00"));
-    assert_eq!(s91("HRD-WHC"), Some("71.88"));
-    assert_eq!(ev91.total_score.as_deref(), Some("74.02"));
+    assert_eq!(s91("HRD-WHC"), Some("73.44"));
+    assert_eq!(ev91.total_score.as_deref(), Some("74.18"));
 
     Ok(())
 }

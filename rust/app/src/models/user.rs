@@ -42,9 +42,14 @@ impl User {
 
         let user_id: Option<i64> = if trimmed.contains('@') {
             let lower = trimmed.to_lowercase();
-            db::query!("SELECT id FROM users WHERE LOWER(email) = {lower} LIMIT 1")
-                .scalar()
-                .await?
+            db::query!(
+                "SELECT id FROM users
+                 WHERE LOWER(email) = {lower}
+                 ORDER BY is_active DESC, id ASC
+                 LIMIT 1"
+            )
+            .scalar()
+            .await?
         } else {
             let upper = trimmed.to_uppercase();
             db::query!(
@@ -53,7 +58,7 @@ impl User {
                  LEFT JOIN employees e ON e.id = u.employee_id AND e.deleted_at IS NULL
                  WHERE UPPER(COALESCE(u.username, '')) = {upper}
                     OR UPPER(COALESCE(e.employee_code, '')) = {upper}
-                 ORDER BY u.id ASC
+                 ORDER BY u.is_active DESC, u.id ASC
                  LIMIT 1"
             )
             .scalar()

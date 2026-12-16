@@ -26,9 +26,11 @@ export default function ConfirmDeleteModal({
             {},
             {
                 preserveScroll: true,
+                onSuccess: () => {
+                    onClose();
+                },
                 onFinish: () => {
                     setDeleting(false);
-                    onClose();
                 },
             },
         );

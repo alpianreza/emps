@@ -347,7 +347,8 @@ where
 
     let total: i64 = db::query!(
         "SELECT COUNT(*) FROM employees e
-         WHERE e.employment_status IN ('active', 'probation')
+         WHERE e.deleted_at IS NULL
+           AND e.employment_status IN ('active', 'probation')
            AND (CAST({dept_id} AS bigint) IS NULL OR e.department_id = CAST({dept_id} AS bigint))
            AND (CAST({sec_id} AS bigint) IS NULL OR e.section_id = CAST({sec_id} AS bigint))
            AND (
@@ -372,7 +373,8 @@ where
          LEFT JOIN departments d ON d.id = e.department_id
          LEFT JOIN sections s ON s.id = e.section_id
          LEFT JOIN positions p ON p.id = e.position_id
-         WHERE e.employment_status IN ('active', 'probation')
+         WHERE e.deleted_at IS NULL
+           AND e.employment_status IN ('active', 'probation')
            AND (CAST({dept_id} AS bigint) IS NULL OR e.department_id = CAST({dept_id} AS bigint))
            AND (CAST({sec_id} AS bigint) IS NULL OR e.section_id = CAST({sec_id} AS bigint))
            AND (
@@ -435,7 +437,7 @@ where
              LEFT JOIN departments d ON d.id = e.department_id
              LEFT JOIN sections s ON s.id = e.section_id
              LEFT JOIN positions p ON p.id = e.position_id
-             WHERE e.id = {did} LIMIT 1"
+             WHERE e.id = {did} AND e.deleted_at IS NULL LIMIT 1"
         )
         .select_one()
         .await?;
@@ -885,6 +887,7 @@ pub async fn fetch_line_profile(
                     END AS qc_defects
              FROM line_qc_inspections
              WHERE department_id = {dept_id}
+               AND employee_id IS NULL
                AND inspection_date >= CAST({start_str} AS date)
                AND inspection_date <= CAST({end_str} AS date)
                AND style_code IS NOT NULL AND TRIM(style_code) <> ''
@@ -961,6 +964,7 @@ pub async fn fetch_line_profile(
                     END AS def_sum
              FROM line_qc_inspections
              WHERE department_id = {dept_id}
+               AND employee_id IS NULL
                AND inspection_date >= CAST({start_str} AS date)
                AND inspection_date <= CAST({end_str} AS date)
              GROUP BY EXTRACT(MONTH FROM inspection_date)::int"
@@ -1125,86 +1129,139 @@ pub async fn render_line_profile(
         return Err(laravel::abort(404));
     };
 
-    let prod_summary = crate::operations::production::evaluate_line_summary(dept_id, period.start, period.end).await?;
-    let qc_summary = crate::operations::qc::evaluate_line_summary(dept_id, period.start, period.end).await?;
+    let allow_prod = !is_qc || can_view_other;
+    let allow_qc = is_qc || can_view_other;
 
-    let p_rows = db::query!(
-        "SELECT l.id, l.department_id, TO_CHAR(l.record_date, 'YYYY-MM-DD') AS d, d.name AS dept_name,
-                l.style_code, l.target_output, l.actual_output,
-                l.target_per_slot, l.time_slots, l.output_source,
-                l.standard_manpower, l.actual_manpower,
-                l.standard_working_minutes, l.actual_working_minutes,
-                l.rework_qty, l.notes
-         FROM line_production_records l
-         INNER JOIN departments d ON d.id = l.department_id
-         WHERE l.department_id = {dept_id}
-           AND l.record_date >= CAST({start_str} AS date)
-           AND l.record_date <= CAST({end_str} AS date)
-         ORDER BY l.record_date DESC, l.id DESC
-         LIMIT 500"
-    )
-    .select()
-    .await?;
-    let mut prod_logs = Vec::with_capacity(p_rows.len());
-    for r in p_rows {
-        prod_logs.push(LineProfileProdLog {
-            id: r.try_get("id")?,
-            department_id: r.try_get("department_id")?,
-            record_date: r.try_get("d")?,
-            department_name: r.try_get("dept_name")?,
-            style_code: r.try_get("style_code")?,
-            target_output: r.try_get("target_output")?,
-            actual_output: r.try_get("actual_output")?,
-            target_per_slot: r.try_get("target_per_slot")?,
-            time_slots: r.try_get("time_slots")?,
-            output_source: r.try_get("output_source")?,
-            standard_manpower: r.try_get("standard_manpower")?,
-            actual_manpower: r.try_get("actual_manpower")?,
-            standard_working_minutes: r.try_get("standard_working_minutes")?,
-            actual_working_minutes: r.try_get("actual_working_minutes")?,
-            rework_qty: r.try_get("rework_qty")?,
-            notes: r.try_get("notes")?,
-        });
+    let prod_summary = if allow_prod {
+        crate::operations::production::evaluate_line_summary(dept_id, period.start, period.end).await?
+    } else {
+        crate::operations::production::LineProductionSummary {
+            has_data: false,
+            working_days_count: 0,
+            records_count: 0,
+            total_target_output: 0,
+            total_actual_output: 0,
+            target_achievement_score: None,
+            manpower_productivity_score: None,
+            target_consistency_score: None,
+            total_score: None,
+            consistent_days: 0,
+            consistency_threshold_pct: "95".into(),
+            avg_actual_manpower: "0".into(),
+            avg_standard_manpower: "0".into(),
+        }
+    };
+    let qc_summary = if allow_qc {
+        crate::operations::qc::evaluate_line_summary(dept_id, period.start, period.end).await?
+    } else {
+        crate::operations::qc::LineQcSummary {
+            has_data: false,
+            inspections_count: 0,
+            inspected_days_count: 0,
+            total_inspected_qty: 0,
+            actual_defect_qty: 0,
+            actual_rework_qty: 0,
+            defect_rate_pct: None,
+            fpy_pct: None,
+            rework_rate_pct: None,
+            defect_score: None,
+            fpy_score: None,
+            rework_score: None,
+            total_score: None,
+            primary_stage: None,
+            finishing_checked_qty: 0,
+            finishing_defect_qty: 0,
+            finishing_defect_pct: None,
+            endline_checked_qty: 0,
+            endline_defect_qty: 0,
+            endline_defect_pct: None,
+            endline_finishing_gap_qty: 0,
+        }
+    };
+
+    let mut prod_logs = Vec::new();
+    if allow_prod {
+        let p_rows = db::query!(
+            "SELECT l.id, l.department_id, TO_CHAR(l.record_date, 'YYYY-MM-DD') AS d, d.name AS dept_name,
+                    l.style_code, l.target_output, l.actual_output,
+                    l.target_per_slot, l.time_slots, l.output_source,
+                    l.standard_manpower, l.actual_manpower,
+                    l.standard_working_minutes, l.actual_working_minutes,
+                    l.rework_qty, l.notes
+             FROM line_production_records l
+             INNER JOIN departments d ON d.id = l.department_id
+             WHERE l.department_id = {dept_id}
+               AND l.record_date >= CAST({start_str} AS date)
+               AND l.record_date <= CAST({end_str} AS date)
+             ORDER BY l.record_date DESC, l.id DESC
+             LIMIT 500"
+        )
+        .select()
+        .await?;
+        prod_logs.reserve(p_rows.len());
+        for r in p_rows {
+            prod_logs.push(LineProfileProdLog {
+                id: r.try_get("id")?,
+                department_id: r.try_get("department_id")?,
+                record_date: r.try_get("d")?,
+                department_name: r.try_get("dept_name")?,
+                style_code: r.try_get("style_code")?,
+                target_output: r.try_get("target_output")?,
+                actual_output: r.try_get("actual_output")?,
+                target_per_slot: r.try_get("target_per_slot")?,
+                time_slots: r.try_get("time_slots")?,
+                output_source: r.try_get("output_source")?,
+                standard_manpower: r.try_get("standard_manpower")?,
+                actual_manpower: r.try_get("actual_manpower")?,
+                standard_working_minutes: r.try_get("standard_working_minutes")?,
+                actual_working_minutes: r.try_get("actual_working_minutes")?,
+                rework_qty: r.try_get("rework_qty")?,
+                notes: r.try_get("notes")?,
+            });
+        }
     }
 
-    let q_rows = db::query!(
-        "SELECT l.id, l.department_id, l.employee_id, e.employee_code, e.full_name AS emp_name,
-                TO_CHAR(l.inspection_date, 'YYYY-MM-DD') AS d,
-                d.name AS dept_name, l.stage, l.style_code, l.inspection_qty,
-                l.defect_qty, l.rework_qty, l.defect_category_id, dc.name AS def_name,
-                l.defect_breakdown_json, l.notes
-         FROM line_qc_inspections l
-         INNER JOIN departments d ON d.id = l.department_id
-         LEFT JOIN employees e ON e.id = l.employee_id
-         LEFT JOIN defect_categories dc ON dc.id = l.defect_category_id
-         WHERE l.department_id = {dept_id}
-           AND l.inspection_date >= CAST({start_str} AS date)
-           AND l.inspection_date <= CAST({end_str} AS date)
-         ORDER BY l.inspection_date DESC, l.id DESC
-         LIMIT 500"
-    )
-    .select()
-    .await?;
-    let mut qc_logs = Vec::with_capacity(q_rows.len());
-    for r in q_rows {
-        qc_logs.push(LineProfileQcLog {
-            id: r.try_get("id")?,
-            department_id: r.try_get("department_id")?,
-            employee_id: r.try_get("employee_id")?,
-            employee_code: r.try_get("employee_code")?,
-            employee_name: r.try_get("emp_name")?,
-            inspection_date: r.try_get("d")?,
-            department_name: r.try_get("dept_name")?,
-            stage: r.try_get("stage")?,
-            style_code: r.try_get("style_code")?,
-            inspection_qty: r.try_get("inspection_qty")?,
-            defect_qty: r.try_get("defect_qty")?,
-            rework_qty: r.try_get("rework_qty")?,
-            defect_category_id: r.try_get("defect_category_id")?,
-            defect_category_name: r.try_get("def_name")?,
-            defect_breakdown_json: r.try_get("defect_breakdown_json")?,
-            notes: r.try_get("notes")?,
-        });
+    let mut qc_logs = Vec::new();
+    if allow_qc {
+        let q_rows = db::query!(
+            "SELECT l.id, l.department_id, l.employee_id, e.employee_code, e.full_name AS emp_name,
+                    TO_CHAR(l.inspection_date, 'YYYY-MM-DD') AS d,
+                    d.name AS dept_name, l.stage, l.style_code, l.inspection_qty,
+                    l.defect_qty, l.rework_qty, l.defect_category_id, dc.name AS def_name,
+                    l.defect_breakdown_json, l.notes
+             FROM line_qc_inspections l
+             INNER JOIN departments d ON d.id = l.department_id
+             LEFT JOIN employees e ON e.id = l.employee_id
+             LEFT JOIN defect_categories dc ON dc.id = l.defect_category_id
+             WHERE l.department_id = {dept_id}
+               AND l.inspection_date >= CAST({start_str} AS date)
+               AND l.inspection_date <= CAST({end_str} AS date)
+             ORDER BY l.inspection_date DESC, l.id DESC
+             LIMIT 500"
+        )
+        .select()
+        .await?;
+        qc_logs.reserve(q_rows.len());
+        for r in q_rows {
+            qc_logs.push(LineProfileQcLog {
+                id: r.try_get("id")?,
+                department_id: r.try_get("department_id")?,
+                employee_id: r.try_get("employee_id")?,
+                employee_code: r.try_get("employee_code")?,
+                employee_name: r.try_get("emp_name")?,
+                inspection_date: r.try_get("d")?,
+                department_name: r.try_get("dept_name")?,
+                stage: r.try_get("stage")?,
+                style_code: r.try_get("style_code")?,
+                inspection_qty: r.try_get("inspection_qty")?,
+                defect_qty: r.try_get("defect_qty")?,
+                rework_qty: r.try_get("rework_qty")?,
+                defect_category_id: r.try_get("defect_category_id")?,
+                defect_category_name: r.try_get("def_name")?,
+                defect_breakdown_json: r.try_get("defect_breakdown_json")?,
+                notes: r.try_get("notes")?,
+            });
+        }
     }
 
     let board = if is_qc {

@@ -4,8 +4,10 @@ use laravel::prelude::*;
 use laravel::time::ToSpan;
 
 use crate::http::handlers::{
-    auth, dashboard, employees, five_s, governance, hrd, hse, ie, kpi, organization, production, qc, reports, scoring,
+    auth, dashboard, employees, five_s, governance, hrd, holidays, hse, ie, kpi, organization, production, qc, reports,
+    scoring,
 };
+use crate::http::middleware::ensure_active_user;
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -13,7 +15,7 @@ pub fn routes(route: &mut Router) {
         route.post("/login", auth::store);
     });
 
-    route.middleware(Authenticate).group(|route| {
+    route.middleware((Authenticate, ensure_active_user)).group(|route| {
         route.get("/", auth::home);
         route.get("/dashboard", dashboard::show);
         route.get("/my-profile", employees::my_profile);
@@ -250,6 +252,10 @@ pub fn routes(route: &mut Router) {
 
         // Wave 1: HRD Assessment & Log Importers
         route.get("/hrd", hrd::index);
+        route.get("/hrd/holidays", holidays::index);
+        route.post("/hrd/holidays", holidays::store);
+        route.post("/hrd/holidays/{id}/update", holidays::update);
+        route.post("/hrd/holidays/{id}/delete", holidays::destroy);
         route
             .post("/hrd/schedules/generate", hrd::generate_schedules)
             .middleware(Timeout::after(10.minutes()));

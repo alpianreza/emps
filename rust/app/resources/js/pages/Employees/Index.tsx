@@ -206,8 +206,17 @@ export default function EmployeesIndex({
 
     // Masterlist upload
     const [mlFile, setMlFile] = useState<File | null>(null);
+    const [mlFileInputKey, setMlFileInputKey] = useState(0);
     const [mlIncludeExited, setMlIncludeExited] = useState(true);
+    const [mlConfirmOverwrite, setMlConfirmOverwrite] = useState(false);
     const importProg = useImportProgress();
+
+    function closeMasterlistModal() {
+        setShowMasterlist(false);
+        setMlFile(null);
+        setMlConfirmOverwrite(false);
+        setMlFileInputKey((k) => k + 1);
+    }
 
     function visitEmployees(
         overrides: Record<string, string | number | null | undefined>,
@@ -403,6 +412,7 @@ export default function EmployeesIndex({
                 masterlist_file: mlFile,
                 include_exited: mlIncludeExited,
                 progress_key: progressKey,
+                confirm_overwrite: mlConfirmOverwrite,
             },
             {
                 forceFormData: true,
@@ -413,7 +423,11 @@ export default function EmployeesIndex({
                     setBusy(false);
                     importProg.finish();
                 },
-                onSuccess: () => setMlFile(null),
+                onSuccess: () => {
+                    setMlFile(null);
+                    setMlConfirmOverwrite(false);
+                    setMlFileInputKey((k) => k + 1);
+                },
             },
         );
     }
@@ -1415,7 +1429,7 @@ export default function EmployeesIndex({
             {/* Masterlist Excel Import Modal */}
             <Modal
                 open={showMasterlist}
-                onClose={() => setShowMasterlist(false)}
+                onClose={closeMasterlistModal}
                 preventClose={busy}
                 size="md"
                 title="Impor Masterlist Karyawan (.xlsx / .xls)"
@@ -1429,6 +1443,7 @@ export default function EmployeesIndex({
 
                     <div>
                         <input
+                            key={mlFileInputKey}
                             type="file"
                             accept=".xlsx,.xls"
                             onChange={(e) => setMlFile(e.target.files?.[0] ?? null)}
@@ -1447,6 +1462,21 @@ export default function EmployeesIndex({
                         />
                         <span>Sertakan karyawan historis keluar (Resign/PHK/Pensiun)</span>
                     </label>
+
+                    <div>
+                        <label className="flex items-start gap-2 text-xs text-amber-800 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={mlConfirmOverwrite}
+                                onChange={(e) => setMlConfirmOverwrite(e.target.checked)}
+                                className="mt-0.5 rounded border-slate-300"
+                            />
+                            <span>Konfirmasi timpa data karyawan yang sudah ada</span>
+                        </label>
+                        {errors.confirm_overwrite && (
+                            <p className="mt-1 text-xs text-red-600">{errors.confirm_overwrite}</p>
+                        )}
+                    </div>
 
                     {masterlistReport && (
                         <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 space-y-1 font-mono text-xs">
@@ -1469,7 +1499,7 @@ export default function EmployeesIndex({
                     <div className="epms-modal-footer">
                         <button
                             type="button"
-                            onClick={() => setShowMasterlist(false)}
+                            onClick={closeMasterlistModal}
                             className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                         >
                             Batal

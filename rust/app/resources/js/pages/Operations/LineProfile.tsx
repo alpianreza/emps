@@ -9,7 +9,7 @@ import Modal from '../../components/Modal';
 import OpScoreBoard, { type OpScoreBoardData, statusBadgeClass, statusLabelId } from '../../components/OpScoreBoard';
 import PeriodFilterBar from '../../components/PeriodFilterBar';
 import StyleDropdown from '../../components/StyleDropdown';
-import { formatDateId } from '../../lib/dateFormat';
+import { formatDateId, todayIsoLocal } from '../../lib/dateFormat';
 
 interface LineLeaderInfo {
     employee_id: number;
@@ -239,7 +239,7 @@ interface PageProps {
     [key: string]: unknown;
 }
 
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = todayIsoLocal();
 
 function pctBarWidth(val: string | null | undefined): string {
     const num = Number(val ?? 0);

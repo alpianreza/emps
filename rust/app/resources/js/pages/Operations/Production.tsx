@@ -16,7 +16,7 @@ import OpScoreBoard, {
 } from '../../components/OpScoreBoard';
 import PeriodFilterBar from '../../components/PeriodFilterBar';
 import StyleDropdown from '../../components/StyleDropdown';
-import { formatDateId } from '../../lib/dateFormat';
+import { formatDateId, todayIsoLocal } from '../../lib/dateFormat';
 import { useImportProgress } from '../../lib/useImportProgress';
 
 interface LineProductionSummary {
@@ -162,7 +162,7 @@ interface PageProps {
     [key: string]: unknown;
 }
 
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = todayIsoLocal();
 
 export default function ProductionPage({
     canManage,
@@ -198,9 +198,17 @@ export default function ProductionPage({
     // Weekly Target Excel Importer state
     const [importTargetModal, setImportTargetModal] = useState(false);
     const [importTargetFile, setImportTargetFile] = useState<File | null>(null);
+    const [importTargetFileKey, setImportTargetFileKey] = useState(0);
     const [importFilterMonthOnly, setImportFilterMonthOnly] = useState(false);
     const [importingTarget, setImportingTarget] = useState(false);
     const importProg = useImportProgress();
+
+    function closeImportTargetModal() {
+        if (importingTarget) return;
+        setImportTargetModal(false);
+        setImportTargetFile(null);
+        setImportTargetFileKey((k) => k + 1);
+    }
 
     function submitWeeklyTargetImport(e: FormEvent) {
         e.preventDefault();
@@ -224,6 +232,7 @@ export default function ProductionPage({
             onSuccess: () => {
                 setImportTargetModal(false);
                 setImportTargetFile(null);
+                setImportTargetFileKey((k) => k + 1);
             },
             onFinish: () => {
                 setImportingTarget(false);
@@ -1774,7 +1783,7 @@ export default function ProductionPage({
             {/* MODAL: Import Weekly Target Sewing (.xlsx) */}
             <Modal
                 open={importTargetModal}
-                onClose={() => !importingTarget && setImportTargetModal(false)}
+                onClose={closeImportTargetModal}
                 size="md"
                 title="Impor Target Mingguan (.xlsx)"
                 subtitle="Target per 20 menit dikali 24 slot (8 jam) = target harian. Output aktual otomatis diambil dari laporan QC Finishing tanpa tergantung urutan impor."
@@ -1786,12 +1795,16 @@ export default function ProductionPage({
                             <InfoTooltip text="Rumus: target per 20 menit × 24 slot = target harian (contoh: 50 × 24 = 1.200 pcs). Catatan ganti style (s#981, mini) dan typo tahun Excel ditangani otomatis." />
                         </label>
                         <input
+                            key={importTargetFileKey}
                             type="file"
                             required
                             accept=".xlsx,.xls"
                             onChange={(e) => setImportTargetFile(e.target.files?.[0] ?? null)}
                             className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs file:mr-3 file:rounded-md file:border-0 file:bg-[#EEF4FC] file:px-3 file:py-1 file:text-xs file:font-semibold file:text-[#1E4D8C]"
                         />
+                        {errors.target_file && (
+                            <p className="mt-1.5 text-xs text-red-600">{errors.target_file}</p>
+                        )}
                     </div>
 
                     <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 cursor-pointer">
@@ -1812,7 +1825,7 @@ export default function ProductionPage({
                         <button
                             type="button"
                             disabled={importingTarget}
-                            onClick={() => setImportTargetModal(false)}
+                            onClick={closeImportTargetModal}
                             className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                         >
                             Batal

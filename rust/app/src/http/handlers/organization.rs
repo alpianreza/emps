@@ -151,11 +151,15 @@ pub async fn index(
 
     let dept_rows = db::query!(
         "SELECT d.id, d.code, d.name, d.parent_id, p.name AS parent_name, d.description, d.is_active,
-                (SELECT COUNT(*) FROM employees e
-                 WHERE e.department_id = d.id AND e.deleted_at IS NULL
-                   AND e.employment_status IN ('active', 'probation')) AS emp_cnt
+                COALESCE(ec.cnt, 0) AS emp_cnt
          FROM departments d
          LEFT JOIN departments p ON p.id = d.parent_id
+         LEFT JOIN (
+             SELECT department_id, COUNT(*) AS cnt
+             FROM employees
+             WHERE deleted_at IS NULL AND employment_status IN ('active', 'probation')
+             GROUP BY department_id
+         ) ec ON ec.department_id = d.id
          WHERE CAST({search_like} AS text) IS NULL OR d.name ILIKE {search_like} OR d.code ILIKE {search_like}
          ORDER BY d.is_active DESC, d.name ASC"
     )
@@ -178,11 +182,15 @@ pub async fn index(
 
     let sec_rows = db::query!(
         "SELECT s.id, s.department_id, COALESCE(d.name, '-') AS dept_name, s.code, s.name, s.description, s.is_active,
-                (SELECT COUNT(*) FROM employees e
-                 WHERE e.section_id = s.id AND e.deleted_at IS NULL
-                   AND e.employment_status IN ('active', 'probation')) AS emp_cnt
+                COALESCE(ec.cnt, 0) AS emp_cnt
          FROM sections s
          LEFT JOIN departments d ON d.id = s.department_id
+         LEFT JOIN (
+             SELECT section_id, COUNT(*) AS cnt
+             FROM employees
+             WHERE section_id IS NOT NULL AND deleted_at IS NULL AND employment_status IN ('active', 'probation')
+             GROUP BY section_id
+         ) ec ON ec.section_id = s.id
          WHERE CAST({search_like} AS text) IS NULL OR s.name ILIKE {search_like} OR s.code ILIKE {search_like} OR d.name ILIKE {search_like}
          ORDER BY d.name ASC, s.name ASC"
     )
@@ -207,12 +215,16 @@ pub async fn index(
         "SELECT pos.id, pos.department_id, COALESCE(d.name, '-') AS dept_name,
                 pos.section_id, s.name AS sec_name, pos.code, pos.name, pos.level,
                 pos.job_family, pos.description, pos.is_active,
-                (SELECT COUNT(*) FROM employees e
-                 WHERE e.position_id = pos.id AND e.deleted_at IS NULL
-                   AND e.employment_status IN ('active', 'probation')) AS emp_cnt
+                COALESCE(ec.cnt, 0) AS emp_cnt
          FROM positions pos
          LEFT JOIN departments d ON d.id = pos.department_id
          LEFT JOIN sections s ON s.id = pos.section_id
+         LEFT JOIN (
+             SELECT position_id, COUNT(*) AS cnt
+             FROM employees
+             WHERE deleted_at IS NULL AND employment_status IN ('active', 'probation')
+             GROUP BY position_id
+         ) ec ON ec.position_id = pos.id
          WHERE CAST({search_like} AS text) IS NULL OR pos.name ILIKE {search_like} OR pos.code ILIKE {search_like} OR pos.job_family ILIKE {search_like} OR d.name ILIKE {search_like}
          ORDER BY d.name ASC, pos.level DESC, pos.name ASC"
     )
@@ -239,10 +251,14 @@ pub async fn index(
 
     let loc_rows = db::query!(
         "SELECT w.id, w.code, w.name, w.address, w.city, w.is_active,
-                (SELECT COUNT(*) FROM employees e
-                 WHERE e.work_location_id = w.id AND e.deleted_at IS NULL
-                   AND e.employment_status IN ('active', 'probation')) AS emp_cnt
+                COALESCE(ec.cnt, 0) AS emp_cnt
          FROM work_locations w
+         LEFT JOIN (
+             SELECT work_location_id, COUNT(*) AS cnt
+             FROM employees
+             WHERE deleted_at IS NULL AND employment_status IN ('active', 'probation')
+             GROUP BY work_location_id
+         ) ec ON ec.work_location_id = w.id
          WHERE CAST({search_like} AS text) IS NULL OR w.name ILIKE {search_like} OR w.code ILIKE {search_like} OR w.city ILIKE {search_like}
          ORDER BY w.is_active DESC, w.name ASC"
     )

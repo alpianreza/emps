@@ -1,5 +1,6 @@
 pub mod absence_excel_import;
 pub mod fingerprint_import;
+pub mod holiday;
 pub mod scoring;
 
 use chrono::{Datelike, NaiveDate};
@@ -318,7 +319,7 @@ impl TrainingCategory {
                 slug.push('_');
                 last_underscore = true;
             }
-            if slug.len() >= 55 {
+            if slug.len() >= 30 {
                 break;
             }
         }

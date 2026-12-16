@@ -7,7 +7,7 @@ import ConfirmDeleteModal, { type DeleteTarget } from '../../components/ConfirmD
 import EmployeePicker from '../../components/EmployeePicker';
 import InfoTooltip from '../../components/InfoTooltip';
 import Modal from '../../components/Modal';
-import { formatDateId } from '../../lib/dateFormat';
+import { formatDateId, todayIsoLocal } from '../../lib/dateFormat';
 import { useImportProgress } from '../../lib/useImportProgress';
 import { useLiveSearch } from '../../lib/useLiveSearch';
 
@@ -283,7 +283,7 @@ const ATTENDANCE_STATUS_OPTIONS = [
     { value: 'holiday', label: 'Hari Libur' },
 ];
 
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = todayIsoLocal();
 
 const LEAVE_TYPE_OPTIONS = [
     { value: 'annual', label: 'Cuti Tahunan' },
@@ -425,13 +425,43 @@ export default function HrdIndex({
     const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
     const [showFpModal, setShowFpModal] = useState(false);
     const [fpFile, setFpFile] = useState<File | null>(null);
+    const [fpFileKey, setFpFileKey] = useState(0);
     const [fpBusy, setFpBusy] = useState(false);
+    const [fpConfirmOverwrite, setFpConfirmOverwrite] = useState(false);
 
     const [showExcelModal, setShowExcelModal] = useState(false);
     const [excelFile, setExcelFile] = useState<File | null>(null);
+    const [excelFileKey, setExcelFileKey] = useState(0);
     const [excelFilterMonth, setExcelFilterMonth] = useState(true);
     const [excelBusy, setExcelBusy] = useState(false);
+    const [excelConfirmOverwrite, setExcelConfirmOverwrite] = useState(false);
     const importProg = useImportProgress();
+    const [scheduleConfirmOverwrite, setScheduleConfirmOverwrite] = useState(false);
+    const [attendanceConfirmOverwrite, setAttendanceConfirmOverwrite] = useState(false);
+
+    function closeFpModal() {
+        setShowFpModal(false);
+        setFpFile(null);
+        setFpConfirmOverwrite(false);
+        setFpFileKey((k) => k + 1);
+    }
+
+    function closeExcelModal() {
+        setShowExcelModal(false);
+        setExcelFile(null);
+        setExcelConfirmOverwrite(false);
+        setExcelFileKey((k) => k + 1);
+    }
+
+    function closeScheduleModal() {
+        setShowScheduleModal(false);
+        setScheduleConfirmOverwrite(false);
+    }
+
+    function closeAttendanceModal() {
+        setShowAttendanceModal(false);
+        setAttendanceConfirmOverwrite(false);
+    }
 
     // Modal 1: Generate Monthly Schedules
     const [showScheduleModal, setShowScheduleModal] = useState(false);
@@ -555,8 +585,9 @@ export default function HrdIndex({
                 break_minutes: Number(schedForm.break_minutes),
                 include_saturday: schedForm.include_saturday,
                 department_id: filters.departmentId,
+                confirm_overwrite: scheduleConfirmOverwrite,
             },
-            { preserveScroll: true, onSuccess: () => setShowScheduleModal(false) },
+            { preserveScroll: true, onSuccess: closeScheduleModal },
         );
     }
 
@@ -572,8 +603,9 @@ export default function HrdIndex({
                 clock_in: attForm.clock_in || null,
                 clock_out: attForm.clock_out || null,
                 notes: attForm.notes || null,
+                confirm_overwrite: attendanceConfirmOverwrite,
             },
-            { preserveScroll: true, onSuccess: () => setShowAttendanceModal(false) },
+            { preserveScroll: true, onSuccess: closeAttendanceModal },
         );
     }
 
@@ -716,7 +748,7 @@ export default function HrdIndex({
         );
         router.post(
             '/hrd/import-fingerprint',
-            { csv_file: fpFile, progress_key: progressKey },
+            { csv_file: fpFile, progress_key: progressKey, confirm_overwrite: fpConfirmOverwrite },
             {
                 forceFormData: true,
                 preserveState: true,
@@ -726,7 +758,11 @@ export default function HrdIndex({
                     setFpBusy(false);
                     importProg.finish();
                 },
-                onSuccess: () => setFpFile(null),
+                onSuccess: () => {
+                    setFpFile(null);
+                    setFpConfirmOverwrite(false);
+                    setFpFileKey((k) => k + 1);
+                },
             },
         );
     }
@@ -772,6 +808,7 @@ export default function HrdIndex({
                 absence_excel_file: excelFile,
                 filter_month: excelFilterMonth ? filters.month : '',
                 progress_key: progressKey,
+                confirm_overwrite: excelConfirmOverwrite,
             },
             {
                 forceFormData: true,
@@ -782,7 +819,11 @@ export default function HrdIndex({
                     setExcelBusy(false);
                     importProg.finish();
                 },
-                onSuccess: () => setExcelFile(null),
+                onSuccess: () => {
+                    setExcelFile(null);
+                    setExcelConfirmOverwrite(false);
+                    setExcelFileKey((k) => k + 1);
+                },
             },
         );
     }
@@ -1852,24 +1893,23 @@ export default function HrdIndex({
                                         Transparansi Formula &amp; Aturan Penalti HRD
                                     </p>
                                     <p>
-                                        • <strong>ATT (25%) / PNC (20%) / WHC (10%):</strong> Cuti &amp; sakit sah
+                                        • <strong>ATT (40%) / PNC (20%) / WHC (10%):</strong> Cuti &amp; sakit sah
                                         tidak memotong skor; jadwal sebelum tanggal bergabung karyawan dikecualikan.
-                                        Toleransi keterlambatan 5 menit; pulang cepat bebas potongan saat target
-                                        output harian line tercapai. Alpha memengaruhi kehadiran progresif, rasio
-                                        tepat waktu, jam kerja efektif, serta Alpha Cap (&ge;3x Alpha).
+                                        Toleransi keterlambatan masuk 5 menit; pulang cepat tidak dikenakan penalti
+                                        (hanya keterlambatan masuk yang mengurangi jam kerja efektif). Alpha
+                                        memengaruhi kehadiran progresif, rasio tepat waktu, jam kerja efektif,
+                                        serta batas atas skor (Alpha Cap &ge;3x Alpha).
                                     </p>
                                     <p>
-                                        • <strong>DSP (20%) &amp; REG (10%):</strong> Menghitung akumulasi surat
+                                        • <strong>DSP (20%):</strong> Menghitung akumulasi surat disiplin
                                         terverifikasi (<code>active</code>/<code>expired</code>) s.d. akhir periode;
-                                        surat dicabut/draf dikecualikan. SP1/SP2/SP3/Skorsing berdampak pada DSP
-                                        &amp; REG sesuai bobot masing-masing; Coaching hanya DSP; Pelanggaran PP
-                                        hanya REG.
+                                        surat dicabut/draf dikecualikan. Coaching, SP1, SP2, SP3, dan Skorsing
+                                        mengurangi nilai disiplin sesuai tingkat sanksinya.
                                     </p>
                                     <p>
-                                        • <strong>TRN (10%) &amp; ADM (5%):</strong> Pelatihan berlaku selamanya
-                                        dalam 3 tingkat (Sertifikasi &gt; Wajib/Drill &gt; Rutin) dengan penyelesaian
-                                        s.d. akhir periode. Berkas ADM memvalidasi 4 berkas inti (KTP, KK, Ijazah,
-                                        Kontrak/SK) yang masih berlaku pada periode penilaian.
+                                        • <strong>TRN (10% · Tambahan):</strong> Pelatihan berlaku selamanya dalam
+                                        3 tingkat (Sertifikasi &gt; Wajib/Drill &gt; Rutin). Karyawan yang belum
+                                        pernah mengikuti pelatihan bernilai 0 hingga tercatat lulus pelatihan.
                                     </p>
                                     <p className="text-slate-500">
                                         Catatan pembulatan: Skor Total HRD menjumlahkan kontribusi presisi 4 desimal
@@ -2182,7 +2222,7 @@ export default function HrdIndex({
             {/* Fingerprint CSV Import Modal */}
             <Modal
                 open={showFpModal}
-                onClose={() => setShowFpModal(false)}
+                onClose={closeFpModal}
                 preventClose={fpBusy}
                 size="md"
                 title="Impor Log Mesin Fingerprint (.csv)"
@@ -2204,6 +2244,7 @@ export default function HrdIndex({
 
                     <div>
                         <input
+                            key={fpFileKey}
                             type="file"
                             accept=".csv,.txt"
                             onChange={(e) => setFpFile(e.target.files?.[0] ?? null)}
@@ -2241,10 +2282,25 @@ export default function HrdIndex({
                         </div>
                     )}
 
+                    <div>
+                        <label className="flex items-start gap-2 text-xs text-amber-800 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={fpConfirmOverwrite}
+                                onChange={(e) => setFpConfirmOverwrite(e.target.checked)}
+                                className="mt-0.5 rounded border-slate-300"
+                            />
+                            <span>Konfirmasi timpa absensi/jadwal yang sudah ada pada rentang impor</span>
+                        </label>
+                        {errors.confirm_overwrite && (
+                            <p className="mt-1 text-xs text-red-600">{errors.confirm_overwrite}</p>
+                        )}
+                    </div>
+
                     <div className="epms-modal-footer">
                         <button
                             type="button"
-                            onClick={() => setShowFpModal(false)}
+                            onClick={closeFpModal}
                             className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                         >
                             Batal
@@ -2263,7 +2319,7 @@ export default function HrdIndex({
             {/* Daily Absence Excel (.xlsx) Dry-Run Reconciliation Modal */}
             <Modal
                 open={showExcelModal}
-                onClose={() => setShowExcelModal(false)}
+                onClose={closeExcelModal}
                 preventClose={excelBusy}
                 size="xl"
                 title="Impor & Rekonsiliasi Rekap Absen Harian (.xlsx)"
@@ -2272,6 +2328,7 @@ export default function HrdIndex({
                 <div className="space-y-4">
                             <form onSubmit={submitAbsencePreview} className="space-y-3">
                                 <input
+                                    key={excelFileKey}
                                     type="file"
                                     accept=".xlsx,.xls"
                                     onChange={(e) => setExcelFile(e.target.files?.[0] ?? null)}
@@ -2295,6 +2352,23 @@ export default function HrdIndex({
                                         <strong className="font-mono">{filters.month}</strong>)
                                     </span>
                                 </label>
+
+                                <div>
+                                    <label className="flex items-start gap-2 text-xs text-amber-800 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={excelConfirmOverwrite}
+                                            onChange={(e) => setExcelConfirmOverwrite(e.target.checked)}
+                                            className="mt-0.5 rounded border-slate-300"
+                                        />
+                                        <span>Konfirmasi timpa data absensi yang sudah ada saat impor</span>
+                                    </label>
+                                    {errors.confirm_overwrite && (
+                                        <p className="mt-1 text-xs text-red-600">
+                                            {errors.confirm_overwrite}
+                                        </p>
+                                    )}
+                                </div>
 
                                 <div className="flex flex-wrap items-center gap-2">
                                     <button
@@ -2473,7 +2547,7 @@ export default function HrdIndex({
             {/* MODAL 1: Generate Monthly Schedules */}
             <Modal
                 open={showScheduleModal}
-                onClose={() => setShowScheduleModal(false)}
+                onClose={closeScheduleModal}
                 size="sm"
                 title={`Generate Jadwal Kerja (${filters.month})`}
                 subtitle="Otomatis membuat jadwal hari kerja (termasuk istirahat Jumat 90 menit = 480 mnt efektif)."
@@ -2542,10 +2616,26 @@ export default function HrdIndex({
                         />
                         <span>Sertakan hari Sabtu sebagai hari kerja (6 hari/minggu)</span>
                     </label>
+                    <div>
+                        <label className="flex items-start gap-2 text-xs text-amber-800 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={scheduleConfirmOverwrite}
+                                onChange={(e) => setScheduleConfirmOverwrite(e.target.checked)}
+                                className="mt-0.5 rounded border-slate-300"
+                            />
+                            <span>Konfirmasi timpa jadwal yang sudah ada pada bulan terpilih</span>
+                        </label>
+                        {(errors.confirm_overwrite || errors.month || errors.scheduled_end) && (
+                            <p className="mt-1 text-xs text-red-600">
+                                {errors.confirm_overwrite ?? errors.month ?? errors.scheduled_end}
+                            </p>
+                        )}
+                    </div>
                     <div className="epms-modal-footer">
                         <button
                             type="button"
-                            onClick={() => setShowScheduleModal(false)}
+                            onClick={closeScheduleModal}
                             className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                         >
                             Batal
@@ -2563,7 +2653,7 @@ export default function HrdIndex({
             {/* MODAL 2: Record Single Attendance */}
             <Modal
                 open={showAttendanceModal}
-                onClose={() => setShowAttendanceModal(false)}
+                onClose={closeAttendanceModal}
                 size="md"
                 title="Catat / Verifikasi Absensi Harian"
                 subtitle="Rekonsiliasi otomatis jam masuk/pulang terhadap jadwal shift karyawan."
@@ -2636,6 +2726,28 @@ export default function HrdIndex({
                         </div>
                     </div>
                     <div>
+                        <label className="flex items-start gap-2 text-xs text-amber-800 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={attendanceConfirmOverwrite}
+                                onChange={(e) => setAttendanceConfirmOverwrite(e.target.checked)}
+                                className="mt-0.5 rounded border-slate-300"
+                            />
+                            <span>Konfirmasi timpa absensi karyawan pada tanggal ini bila sudah ada</span>
+                        </label>
+                        {(errors.confirm_overwrite ||
+                            errors.attendance_date ||
+                            errors.employee_id ||
+                            errors.clock_out) && (
+                            <p className="mt-1 text-xs text-red-600">
+                                {errors.confirm_overwrite ??
+                                    errors.attendance_date ??
+                                    errors.employee_id ??
+                                    errors.clock_out}
+                            </p>
+                        )}
+                    </div>
+                    <div>
                         <label className="block font-medium mb-1">Catatan Verifikasi</label>
                         <input
                             type="text"
@@ -2648,7 +2760,7 @@ export default function HrdIndex({
                     <div className="epms-modal-footer">
                         <button
                             type="button"
-                            onClick={() => setShowAttendanceModal(false)}
+                            onClick={closeAttendanceModal}
                             className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                         >
                             Batal

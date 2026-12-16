@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::audit;
 use crate::governance;
-use crate::hrd::scoring::{format_e2, format_e4, parse_e4};
+use crate::hrd::scoring::{format_e2, format_e4, parse_e4, try_parse_e4};
 use crate::kpi::AssessmentSource;
 use crate::kpi::runtime::{resolve_for_module, resolve_profile_for_employee};
 use crate::operations::{
@@ -328,6 +328,9 @@ pub async fn record_skill_assessment(
 ) -> laravel::Result<i64> {
     let ev_notes = payload.evidence_notes.unwrap_or_default().trim().to_string();
 
+    if !(1..=4).contains(&payload.new_level) {
+        invalid!(new_level => "Standar penilaian skill harus A, B, C, atau D.");
+    }
     let Some(new_score_e2) = skill_level_score_e2(payload.new_level) else {
         invalid!(new_level => "Standar penilaian skill harus A, B, C, atau D.");
     };
@@ -607,7 +610,8 @@ async fn upsert_employee_skill_tx(
             last_assessment_id = EXCLUDED.last_assessment_id,
             last_assessed_at = EXCLUDED.last_assessed_at,
             verified_by = EXCLUDED.verified_by,
-            updated_at = NOW()"
+            updated_at = NOW()
+         WHERE EXCLUDED.last_assessed_at >= employee_skills.last_assessed_at"
     )
     .insert()
     .await?;
@@ -630,8 +634,12 @@ pub async fn record_efficiency(
 ) -> laravel::Result<i64> {
     let employee_id = payload.employee_id;
     let period_date = payload.period_date;
-    let earned_e4 = parse_e4(&payload.earned_minutes);
-    let avail_e4 = parse_e4(&payload.available_minutes);
+    let Some(earned_e4) = try_parse_e4(&payload.earned_minutes) else {
+        invalid!(earned_minutes => "Earned minutes harus berupa angka desimal valid.");
+    };
+    let Some(avail_e4) = try_parse_e4(&payload.available_minutes) else {
+        invalid!(available_minutes => "Menit kerja tersedia harus berupa angka desimal valid.");
+    };
     if avail_e4 <= 0 {
         invalid!(available_minutes => "Menit kerja tersedia (available_minutes) harus lebih besar dari nol.");
     }
@@ -662,7 +670,7 @@ pub async fn record_efficiency(
         invalid!(period_date => "Catatan efisiensi periode terkunci tidak dapat diubah; ajukan Correction Request.");
     }
 
-    let eff_e4 = (earned_e4 * 1_000_000) / avail_e4;
+    let eff_e4 = ((earned_e4.saturating_mul(1_000_000)) / avail_e4).clamp(0, 99_999_999);
     let earned_str = format_e4(earned_e4);
     let avail_str = format_e4(avail_e4);
     let eff_str = format_e4(eff_e4);
@@ -984,7 +992,7 @@ pub async fn delete_skill_assessment(
 ) -> laravel::Result<()> {
     let row = db::query!(
         "SELECT employee_id, skill_category_id, TO_CHAR(assessment_date, 'YYYY-MM-DD') AS d,
-                new_level, verification_status
+                new_level, verification_status, evidence_path
          FROM skill_assessments WHERE id = {assessment_id} LIMIT 1"
     )
     .select_one()
@@ -999,6 +1007,7 @@ pub async fn delete_skill_assessment(
     let cat_id: i64 = row.try_get("skill_category_id")?;
     let new_lvl: i16 = row.try_get("new_level")?;
     let ver_status: String = row.try_get("verification_status")?;
+    let ev_path: Option<String> = row.try_get("evidence_path")?;
     let old_v = json!({
         "employee_id": eid,
         "skill_category_id": cat_id,
@@ -1067,6 +1076,10 @@ pub async fn delete_skill_assessment(
     })
     .await?;
 
+    if let Some(ref path) = ev_path {
+        let _ = crate::storage_compat::delete_private_file(path).await;
+    }
+
     audit::record(
         Some(actor_id),
         "ie_skill_assessment_deleted",
@@ -1100,6 +1113,28 @@ pub async fn delete_employee_skill(
     let cat_id: i64 = row.try_get("skill_category_id")?;
     let lvl: i16 = row.try_get("current_level")?;
     let d_str: String = row.try_get("d")?;
+    if let Ok(dt) = NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+        governance::assert_date_not_locked(dt, "assessment_date").await?;
+    }
+
+    let asm_rows = db::query!(
+        "SELECT TO_CHAR(assessment_date, 'YYYY-MM-DD') AS d, evidence_path
+         FROM skill_assessments
+         WHERE employee_id = {eid} AND skill_category_id = {cat_id}"
+    )
+    .select()
+    .await?;
+    let mut ev_paths: Vec<String> = Vec::new();
+    for ar in asm_rows {
+        let ad: String = ar.try_get("d")?;
+        if let Ok(dt) = NaiveDate::parse_from_str(&ad, "%Y-%m-%d") {
+            governance::assert_date_not_locked(dt, "assessment_date").await?;
+        }
+        if let Some(p) = ar.try_get::<Option<String>>("evidence_path")? {
+            ev_paths.push(p);
+        }
+    }
+
     let old_v = json!({
         "employee_id": eid,
         "skill_category_id": cat_id,
@@ -1123,6 +1158,10 @@ pub async fn delete_employee_skill(
         Ok(())
     })
     .await?;
+
+    for p in ev_paths {
+        let _ = crate::storage_compat::delete_private_file(&p).await;
+    }
 
     audit::record(
         Some(actor_id),
@@ -1527,7 +1566,18 @@ fn parse_excel_or_text_date(raw: &str) -> Option<NaiveDate> {
 }
 
 fn parse_csv_rows(bytes: &[u8]) -> Vec<Vec<String>> {
-    let text = String::from_utf8_lossy(bytes);
+    let raw_text = String::from_utf8_lossy(bytes);
+    let text = raw_text.strip_prefix('\u{FEFF}').unwrap_or(&raw_text);
+    // Auto-detect semicolon vs comma delimiter (Indonesian Excel CSV exports often use ';')
+    let delimiter = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .map(|first| {
+            let semis = first.matches(';').count();
+            let commas = first.matches(',').count();
+            if semis > commas { ';' } else { ',' }
+        })
+        .unwrap_or(',');
     let mut rows = Vec::new();
     for line in text.lines() {
         let mut fields = Vec::new();
@@ -1548,7 +1598,7 @@ fn parse_csv_rows(bytes: &[u8]) -> Vec<Vec<String>> {
                 }
             } else if ch == '"' {
                 in_quotes = true;
-            } else if ch == ',' {
+            } else if ch == delimiter {
                 fields.push(cur.trim().to_string());
                 cur.clear();
             } else if ch != '\r' {
@@ -1664,26 +1714,37 @@ fn extract_entries_from_grid(rows: &[Vec<String>], fallback_date: NaiveDate) -> 
                 .position(|c| c.trim().to_ascii_uppercase().contains("JENIS MESIN"));
 
             let mut parsed_machines = Vec::new();
-            // Case A: two-row header (JENIS MESIN on row r_idx, machine names on r_idx + 1)
+            // Case A: two-row header (JENIS MESIN on row r_idx, machine names on r_idx + 1).
+            // Never consume row r_idx + 1 if it already looks like an employee data row (has a NIK in col `nc`
+            // or single-letter grade values A/B/C/D) when `JENIS MESIN` is absent.
             if let Some(next_row) = rows.get(r_idx + 1) {
-                let start_c = jenis_col.unwrap_or(nc + 3);
-                let upper_bound = end_col.min(next_row.len());
-                for (c, cell) in next_row.iter().enumerate().take(upper_bound).skip(start_c) {
-                    let u = cell
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .to_ascii_uppercase();
-                    if is_stop_machine_header(&u) {
-                        if !parsed_machines.is_empty() {
-                            break;
+                let next_nik = next_row.get(nc).map(|s| s.trim()).unwrap_or("");
+                let looks_like_data_row = jenis_col.is_none()
+                    && (!next_nik.is_empty()
+                        || next_row
+                            .iter()
+                            .skip(nc + 1)
+                            .any(|c| parse_grade_letter(c).is_some()));
+                if !looks_like_data_row {
+                    let start_c = jenis_col.unwrap_or(nc + 3);
+                    let upper_bound = end_col.min(next_row.len());
+                    for (c, cell) in next_row.iter().enumerate().take(upper_bound).skip(start_c) {
+                        let u = cell
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .to_ascii_uppercase();
+                        if is_stop_machine_header(&u) {
+                            if !parsed_machines.is_empty() {
+                                break;
+                            }
+                            continue;
                         }
-                        continue;
+                        parsed_machines.push((c, normalize_machine_name(cell)));
                     }
-                    parsed_machines.push((c, normalize_machine_name(cell)));
-                }
-                if !parsed_machines.is_empty() {
-                    skip_row = Some(r_idx + 1);
+                    if !parsed_machines.is_empty() {
+                        skip_row = Some(r_idx + 1);
+                    }
                 }
             }
             // Case B: single-row flat header (NIK, Nama, Dept, Jarum 1, Jarum 2, ...)
@@ -1787,6 +1848,30 @@ pub async fn import_skill_matrix_bytes_with_progress(
     request: Option<&Request>,
     progress_key: Option<&str>,
 ) -> laravel::Result<SkillMatrixImportReport> {
+    import_skill_matrix_bytes_with_options(
+        bytes,
+        filename,
+        default_department_id,
+        fallback_date,
+        actor_id,
+        true,
+        request,
+        progress_key,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn import_skill_matrix_bytes_with_options(
+    bytes: &[u8],
+    filename: &str,
+    default_department_id: Option<i64>,
+    fallback_date: NaiveDate,
+    actor_id: i64,
+    auto_verify: bool,
+    request: Option<&Request>,
+    progress_key: Option<&str>,
+) -> laravel::Result<SkillMatrixImportReport> {
     crate::scoring::engine::report_job_progress(
         progress_key,
         25,
@@ -1825,6 +1910,21 @@ pub async fn import_skill_matrix_bytes_with_progress(
     }
     if all_entries.is_empty() {
         invalid!(matrix_file => "Tidak ditemukan baris Skill Matrix (NIK & nilai A/B/C/D) pada file yang diunggah.");
+    }
+
+    let locked_ranges = governance::locked_date_ranges().await?;
+    for entry in &all_entries {
+        if let Some((_, _, period_code)) = locked_ranges
+            .iter()
+            .find(|(s, e, _)| entry.date >= *s && entry.date <= *e)
+        {
+            invalid!(
+                matrix_file => format!(
+                    "Tanggal asesmen Skill Matrix ({}) berada dalam periode terkunci ({period_code}). Gunakan tanggal pada periode terbuka atau ajukan Correction Request.",
+                    entry.date.format("%d/%m/%Y")
+                )
+            );
+        }
     }
 
     // Resolve default Sewing department ID when not explicitly passed.
@@ -1972,35 +2072,50 @@ pub async fn import_skill_matrix_bytes_with_progress(
                 let new_score_str = format_e2(skill_level_score_e2(new_lvl).unwrap_or(0));
                 let ev_notes = w.notes;
 
-                let asm_id: i64 = db::query!(
-                    tx,
-                    "INSERT INTO skill_assessments
-                        (employee_id, skill_category_id, assessor_id, assessment_date, previous_level, new_level,
-                         previous_score, new_score, evidence_notes, verification_status, verified_by, verified_at,
-                         verification_notes, created_at, updated_at)
-                     VALUES
-                        ({eid}, {cid}, {actor_id}, CAST({d_str} AS date), {prev_lvl}, {new_lvl},
-                         CAST({prev_score_str} AS numeric(6,2)), CAST({new_score_str} AS numeric(6,2)),
-                         {ev_notes}, 'verified', {actor_id}, NOW(), {ver_note}, NOW(), NOW())
-                     RETURNING id"
-                )
-                .scalar()
-                .await?
-                .expect("skill_assessment id");
+                if auto_verify {
+                    let asm_id: i64 = db::query!(
+                        tx,
+                        "INSERT INTO skill_assessments
+                            (employee_id, skill_category_id, assessor_id, assessment_date, previous_level, new_level,
+                             previous_score, new_score, evidence_notes, verification_status, verified_by, verified_at,
+                             verification_notes, created_at, updated_at)
+                         VALUES
+                            ({eid}, {cid}, {actor_id}, CAST({d_str} AS date), {prev_lvl}, {new_lvl},
+                             CAST({prev_score_str} AS numeric(6,2)), CAST({new_score_str} AS numeric(6,2)),
+                             {ev_notes}, 'verified', {actor_id}, NOW(), {ver_note}, NOW(), NOW())
+                         RETURNING id"
+                    )
+                    .scalar()
+                    .await?
+                    .expect("skill_assessment id");
 
-                upsert_employee_skill_tx(
-                    tx,
-                    SkillUpsert {
-                        employee_id: eid,
-                        skill_category_id: cid,
-                        current_level: new_lvl,
-                        current_score_str: &new_score_str,
-                        last_assessment_id: asm_id,
-                        last_assessed_at: w.date,
-                        verified_by: actor_id,
-                    },
-                )
-                .await?;
+                    upsert_employee_skill_tx(
+                        tx,
+                        SkillUpsert {
+                            employee_id: eid,
+                            skill_category_id: cid,
+                            current_level: new_lvl,
+                            current_score_str: &new_score_str,
+                            last_assessment_id: asm_id,
+                            last_assessed_at: w.date,
+                            verified_by: actor_id,
+                        },
+                    )
+                    .await?;
+                } else {
+                    db::query!(
+                        tx,
+                        "INSERT INTO skill_assessments
+                            (employee_id, skill_category_id, assessor_id, assessment_date, previous_level, new_level,
+                             previous_score, new_score, evidence_notes, verification_status, created_at, updated_at)
+                         VALUES
+                            ({eid}, {cid}, {actor_id}, CAST({d_str} AS date), {prev_lvl}, {new_lvl},
+                             CAST({prev_score_str} AS numeric(6,2)), CAST({new_score_str} AS numeric(6,2)),
+                             {ev_notes}, 'pending', NOW(), NOW())"
+                    )
+                    .insert()
+                    .await?;
+                }
 
                 let done = idx + 1;
                 if done % 25 == 0 || done == total_writes {

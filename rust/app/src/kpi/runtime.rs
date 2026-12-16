@@ -4,7 +4,7 @@ use chrono::NaiveDate;
 use laravel::db;
 use serde_json::{Value, json};
 
-use crate::hrd::scoring::{format_e2, normalize_job_family_alias, parse_e2, parse_e4};
+use crate::hrd::scoring::{format_e2, normalize_job_family_alias, parse_e2, try_parse_e4};
 use crate::kpi::{AssessmentSource, canonical_specs};
 
 #[derive(Clone, Debug)]
@@ -169,9 +169,15 @@ pub fn match_profile(
         .or_else(|| {
             job_family.and_then(|jf| {
                 let alias = normalize_job_family_alias(jf);
+                let matches_jf = |p: &&ProfileCandidate| {
+                    p.pos_id.is_none()
+                        && (p.job_family.eq_ignore_ascii_case(jf)
+                            || alias.is_some_and(|a| p.job_family.eq_ignore_ascii_case(a)))
+                };
                 candidates
                     .iter()
-                    .find(|p| p.job_family == jf || alias.is_some_and(|a| p.job_family == a))
+                    .find(|p| p.dept_id.is_none() && p.sec_id.is_none() && matches_jf(p))
+                    .or_else(|| candidates.iter().find(matches_jf))
             })
         });
 
@@ -198,6 +204,117 @@ pub async fn resolve_profile_for_employee(
         assign.position_id,
         assign.job_family.as_deref(),
     ))
+}
+
+fn infer_job_family_from_dept_code(code: &str) -> Option<&'static str> {
+    let upper = code.trim().to_uppercase();
+    if upper.starts_with("SEW") {
+        Some("sewing")
+    } else if upper.starts_with("CUT") {
+        Some("cutting")
+    } else if upper == "WSH" || upper == "AWSH" || upper.starts_with("LND") {
+        Some("laundry")
+    } else if upper.starts_with("FIN") || upper.starts_with("IRN") {
+        Some("finishing")
+    } else if upper.starts_with("PCK") || upper.starts_with("PACK") {
+        Some("packing")
+    } else if upper.starts_with("EMB") {
+        Some("embroidery")
+    } else if upper.starts_with("PRT") || upper.starts_with("PRINT") {
+        Some("printing")
+    } else if upper.starts_with("SMP") || upper.starts_with("SAMPLE") {
+        Some("sample_room")
+    } else if upper.starts_with("QC") {
+        Some("qc")
+    } else if upper.starts_with("IE") {
+        Some("ie")
+    } else {
+        None
+    }
+}
+
+/// Resolve the department-level KPI profile (section/position unset) used by line-level summaries,
+/// with automatic job-family fallback for multi-line departments (e.g. `SEW-L01`..`SEW-L13` -> `KPI-SEWING`).
+pub async fn resolve_profile_for_department(
+    department_id: i64,
+    as_of_date: NaiveDate,
+) -> laravel::Result<Option<ResolvedProfile>> {
+    let candidates = load_active_profiles_at(as_of_date).await?;
+    if let Some(p) = candidates
+        .iter()
+        .find(|p| p.dept_id == Some(department_id) && p.sec_id.is_none() && p.pos_id.is_none())
+    {
+        return Ok(Some(ResolvedProfile {
+            id: p.id,
+            code: p.code.clone(),
+            version: p.version,
+            effective_date: p.eff_date.clone(),
+        }));
+    }
+
+    // Fallback 1: infer job_family from active positions in this department (most populated first)
+    let pos_jf: Option<String> = db::query!(
+        "SELECT p.job_family
+         FROM positions p
+         LEFT JOIN employees e
+           ON e.position_id = p.id
+          AND e.deleted_at IS NULL
+          AND e.employment_status IN ('active', 'probation')
+         WHERE p.department_id = {department_id}
+           AND p.is_active = true
+           AND NULLIF(TRIM(COALESCE(p.job_family, '')), '') IS NOT NULL
+         GROUP BY p.job_family
+         ORDER BY COUNT(e.id) DESC, p.job_family ASC
+         LIMIT 1"
+    )
+    .scalar()
+    .await?;
+
+    // Fallback 2: infer from department code prefix (e.g. SEW-L01 -> sewing, CUT -> cutting)
+    let dept_code: Option<String> = db::query!("SELECT code FROM departments WHERE id = {department_id} LIMIT 1")
+        .scalar()
+        .await?;
+
+    let jf_candidates: Vec<String> = [
+        pos_jf,
+        dept_code
+            .as_deref()
+            .and_then(infer_job_family_from_dept_code)
+            .map(str::to_string),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    for jf in jf_candidates {
+        let alias = normalize_job_family_alias(&jf);
+        let picked = candidates
+            .iter()
+            .find(|p| {
+                p.dept_id.is_none()
+                    && p.sec_id.is_none()
+                    && p.pos_id.is_none()
+                    && (p.job_family.eq_ignore_ascii_case(&jf)
+                        || alias.is_some_and(|a| p.job_family.eq_ignore_ascii_case(a)))
+            })
+            .or_else(|| {
+                candidates.iter().find(|p| {
+                    p.pos_id.is_none()
+                        && (p.job_family.eq_ignore_ascii_case(&jf)
+                            || alias.is_some_and(|a| p.job_family.eq_ignore_ascii_case(a)))
+                })
+            });
+        if let Some(p) = picked {
+            return Ok(Some(ResolvedProfile {
+                id: p.id,
+                code: p.code.clone(),
+                version: p.version,
+                effective_date: p.eff_date.clone(),
+            }));
+        }
+    }
+
+    Ok(None)
 }
 
 /// Batch-resolve historical KPI profiles at `as_of_date` for any number of employees in 3 queries,
@@ -325,42 +442,44 @@ pub async fn resolve_for_module(
         let pid = prof.id;
         let src_str = source.as_str();
         let rows = db::query!(
-            "SELECT id, code, name, CAST(weight_pct AS text) AS w,
-                    CAST(min_score AS text) AS min_s, CAST(max_score AS text) AS max_s,
-                    TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff_date
-             FROM assessment_indicators
-             WHERE assessment_profile_id = {pid}
-               AND source_module = {src_str}
-               AND is_active = true
-               AND effective_date <= CAST({date_str} AS date)
-             ORDER BY id ASC"
+            "SELECT i.id, i.code, i.name, CAST(i.weight_pct AS text) AS w,
+                    CAST(i.min_score AS text) AS min_s, CAST(i.max_score AS text) AS max_s,
+                    TO_CHAR(i.effective_date, 'YYYY-MM-DD') AS eff_date,
+                    f.version AS f_version,
+                    f.formula_type AS f_type,
+                    f.formula_expression AS f_expr,
+                    f.parameters_json AS f_params,
+                    TO_CHAR(f.effective_date, 'YYYY-MM-DD') AS f_eff_date
+             FROM assessment_indicators i
+             LEFT JOIN LATERAL (
+                 SELECT version, formula_type, formula_expression, parameters_json, effective_date
+                 FROM assessment_formulas
+                 WHERE assessment_indicator_id = i.id
+                   AND effective_date <= CAST({date_str} AS date)
+                 ORDER BY effective_date DESC, version DESC
+                 LIMIT 1
+             ) f ON true
+             WHERE i.assessment_profile_id = {pid}
+               AND i.source_module = {src_str}
+               AND i.is_active = true
+               AND i.effective_date <= CAST({date_str} AS date)
+             ORDER BY i.id ASC"
         )
         .select()
         .await?;
 
         for row in rows {
             let ind_id: i64 = row.try_get("id")?;
-            let f_row = db::query!(
-                "SELECT version, formula_type, formula_expression, parameters_json,
-                        TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff_date
-                 FROM assessment_formulas
-                 WHERE assessment_indicator_id = {ind_id}
-                   AND effective_date <= CAST({date_str} AS date)
-                 ORDER BY effective_date DESC, version DESC
-                 LIMIT 1"
-            )
-            .select_one()
-            .await?;
-
-            if let Some(fr) = f_row {
+            let f_version: Option<i32> = row.try_get("f_version")?;
+            if let Some(version) = f_version {
                 formulas_by_ind.insert(
                     ind_id,
                     DbFormula {
-                        version: fr.try_get("version")?,
-                        formula_type: fr.try_get("formula_type")?,
-                        formula_expression: fr.try_get("formula_expression")?,
-                        parameters_json: fr.try_get("parameters_json")?,
-                        eff_date: fr.try_get("eff_date")?,
+                        version,
+                        formula_type: row.try_get::<Option<String>>("f_type")?.unwrap_or_default(),
+                        formula_expression: row.try_get::<Option<String>>("f_expr")?.unwrap_or_default(),
+                        parameters_json: row.try_get("f_params")?,
+                        eff_date: row.try_get::<Option<String>>("f_eff_date")?.unwrap_or_default(),
                     },
                 );
             }
@@ -550,12 +669,18 @@ pub fn numeric_param_e4(params: &Value, key: &str, default_e4: i128, min_e4: i12
         return default_e4;
     };
     let val_e4 = if let Some(n) = raw.as_f64() {
-        parse_e4(&format!("{n:.4}"))
-    } else if let Some(s) = raw.as_str() {
-        if s.trim().is_empty() || s.trim().parse::<f64>().is_err() {
+        if !n.is_finite() {
             return default_e4;
         }
-        parse_e4(s)
+        match try_parse_e4(&format!("{n:.4}")) {
+            Some(v) => v,
+            None => return default_e4,
+        }
+    } else if let Some(s) = raw.as_str() {
+        match try_parse_e4(s) {
+            Some(v) => v,
+            None => return default_e4,
+        }
     } else {
         return default_e4;
     };

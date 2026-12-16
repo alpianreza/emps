@@ -39,8 +39,11 @@ pub fn sanitize_pdf_text(raw: &str) -> String {
         if matches!(ch, '\\' | '(' | ')') {
             out.push('\\');
             out.push(ch);
-        } else if (0x20..=0x7E).contains(&code) || (0xA0..=0xFF).contains(&code) {
+        } else if (0x20..=0x7E).contains(&code) {
             out.push(ch);
+        } else if (0xA0..=0xFF).contains(&code) {
+            // Emit valid WinAnsi PDF octal escape instead of raw UTF-8 multibyte bytes
+            let _ = write!(&mut out, "\\{:03o}", code);
         } else {
             out.push(' ');
         }
@@ -49,11 +52,18 @@ pub fn sanitize_pdf_text(raw: &str) -> String {
 }
 
 pub fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
     let mut chars = s.chars();
     let collected: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() && max_chars > 2 {
-        let trimmed: String = collected.chars().take(max_chars - 2).collect();
-        format!("{trimmed}..")
+    if chars.next().is_some() {
+        if max_chars > 2 {
+            let trimmed: String = collected.chars().take(max_chars - 2).collect();
+            format!("{trimmed}..")
+        } else {
+            collected
+        }
     } else {
         collected
     }

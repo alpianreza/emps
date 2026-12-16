@@ -36,6 +36,8 @@ export function useImportProgress() {
 
     const pollRef = useRef<number | null>(null);
     const trickleRef = useRef<number | null>(null);
+    const abortRef = useRef<AbortController | null>(null);
+    const inFlightRef = useRef(false);
     const hasServerPctRef = useRef(false);
 
     const stopTimers = useCallback(() => {
@@ -47,6 +49,11 @@ export function useImportProgress() {
             window.clearInterval(trickleRef.current);
             trickleRef.current = null;
         }
+        if (abortRef.current) {
+            abortRef.current.abort();
+            abortRef.current = null;
+        }
+        inFlightRef.current = false;
     }, []);
 
     useEffect(() => stopTimers, [stopTimers]);
@@ -78,10 +85,15 @@ export function useImportProgress() {
             }, 600);
 
             pollRef.current = window.setInterval(async () => {
+                if (inFlightRef.current) return;
+                inFlightRef.current = true;
+                const ctrl = new AbortController();
+                abortRef.current = ctrl;
                 try {
                     const resp = await fetch(`/jobs/progress/${encodeURIComponent(key)}`, {
                         headers: { Accept: 'application/json' },
                         credentials: 'same-origin',
+                        signal: ctrl.signal,
                     });
                     if (!resp.ok) return;
                     const data = (await resp.json()) as JobProgressPayload | null;
@@ -95,8 +107,16 @@ export function useImportProgress() {
                         total: data.total > 0 ? data.total : undefined,
                         currentItem: data.current_employee,
                     }));
+                    if (data.status === 'done' || data.status === 'failed' || data.status === 'error') {
+                        stopTimers();
+                    }
                 } catch {
-                    // ignore transient polling errors while upload POST is in flight
+                    // ignore transient or aborted polling errors while upload POST is in flight
+                } finally {
+                    inFlightRef.current = false;
+                    if (abortRef.current === ctrl) {
+                        abortRef.current = null;
+                    }
                 }
             }, 250);
 

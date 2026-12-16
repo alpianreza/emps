@@ -314,26 +314,28 @@ pub async fn index(
                 summary: sum,
             });
         }
-        // Include any non-standard department that already has records in this period so history is never hidden.
+        // Include any non-standard or historical department that already has records in this period so history is never hidden.
         let extra_dept_rows = db::query!(
-            "SELECT DISTINCT department_id FROM line_production_records
-             WHERE record_date >= CAST({start_str} AS date)
-               AND record_date <= CAST({end_str} AS date)"
+            "SELECT DISTINCT l.department_id, d.code, d.name
+             FROM line_production_records l
+             INNER JOIN departments d ON d.id = l.department_id
+             WHERE l.record_date >= CAST({start_str} AS date)
+               AND l.record_date <= CAST({end_str} AS date)"
         )
         .select()
         .await?;
         for er in extra_dept_rows {
             let did: i64 = er.try_get("department_id")?;
-            if included_ids.insert(did)
-                && let Some(dept) = departments.iter().find(|d| d.id == did)
-            {
-                let sum = production::evaluate_line_summary(dept.id, start, end).await?;
+            if included_ids.insert(did) {
+                let dcode: String = er.try_get("code")?;
+                let dname: String = er.try_get("name")?;
+                let sum = production::evaluate_line_summary(did, start, end).await?;
                 line_summaries.push(LineSummaryRow {
-                    department_id: dept.id,
-                    department_code: dept.code.clone(),
-                    department_name: dept.name.clone(),
+                    department_id: did,
+                    department_code: dcode,
+                    department_name: dname,
                     active_employees_count: 0,
-                    supervisor_name: supervisors.get(&dept.id).cloned(),
+                    supervisor_name: supervisors.get(&did).cloned(),
                     summary: sum,
                 });
             }
@@ -832,7 +834,8 @@ pub async fn delete_line_output(
 ) -> laravel::Result<Redirect> {
     user.require_permission("production.manage").await?;
     let row = db::query!(
-        "SELECT department_id, TO_CHAR(record_date, 'YYYY-MM-DD') AS d, style_code, target_output, actual_output
+        "SELECT department_id, production_order_id, TO_CHAR(record_date, 'YYYY-MM-DD') AS d,
+                style_code, target_output, actual_output
          FROM line_production_records WHERE id = {id} LIMIT 1"
     )
     .select_one()
@@ -842,16 +845,35 @@ pub async fn delete_line_output(
     if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
         governance::assert_date_not_locked(dt, "record_date").await?;
     }
+    let order_id_opt: Option<i64> = row.try_get("production_order_id")?;
+    let actual_out: i32 = row.try_get("actual_output")?;
     let old_v = serde_json::json!({
         "department_id": row.try_get::<i64>("department_id")?,
+        "production_order_id": order_id_opt,
         "record_date": d_str,
         "style_code": row.try_get::<Option<String>>("style_code")?,
         "target_output": row.try_get::<i32>("target_output")?,
-        "actual_output": row.try_get::<i32>("actual_output")?,
+        "actual_output": actual_out,
     });
-    db::query!("DELETE FROM line_production_records WHERE id = {id}")
-        .delete()
-        .await?;
+    db::transaction(async move |tx| {
+        db::query!(tx, "DELETE FROM line_production_records WHERE id = {id}")
+            .delete()
+            .await?;
+        if let Some(oid) = order_id_opt
+            && actual_out > 0
+        {
+            db::query!(
+                tx,
+                "UPDATE production_orders
+                 SET completed_qty = GREATEST(0, completed_qty - {actual_out}), updated_at = NOW()
+                 WHERE id = {oid}"
+            )
+            .update()
+            .await?;
+        }
+        Ok(())
+    })
+    .await?;
     crate::audit::record(
         Some(user.id),
         "line_production_deleted",

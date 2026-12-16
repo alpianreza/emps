@@ -26,11 +26,13 @@ export default function DateInputDdMmYyyy({
 }: DateInputDdMmYyyyProps) {
     const [text, setText] = useState(() => isoToDdMmYyyy(value));
     const [invalid, setInvalid] = useState(false);
+    const textInputRef = useRef<HTMLInputElement | null>(null);
     const hiddenDateRef = useRef<HTMLInputElement | null>(null);
 
     useEffect(() => {
         setText(isoToDdMmYyyy(value));
         setInvalid(false);
+        textInputRef.current?.setCustomValidity('');
     }, [value]);
 
     function handleTextChange(e: ChangeEvent<HTMLInputElement>) {
@@ -45,32 +47,50 @@ export default function DateInputDdMmYyyy({
         }
         setText(formatted);
 
-        if (formatted.length === 10) {
+        if (formatted.length === 0) {
+            setInvalid(false);
+            e.target.setCustomValidity('');
+            if (!required && value !== '') {
+                onChange('');
+            }
+        } else if (formatted.length === 10) {
             const iso = ddMmYyyyToIso(formatted);
             if (iso) {
                 setInvalid(false);
+                e.target.setCustomValidity('');
                 onChange(iso);
             } else {
                 setInvalid(true);
+                e.target.setCustomValidity('Format tanggal tidak valid (gunakan dd/mm/yyyy).');
             }
         } else {
-            setInvalid(false);
+            setInvalid(true);
+            e.target.setCustomValidity('Lengkapi tanggal dalam format dd/mm/yyyy.');
         }
     }
 
     function handleBlur() {
         if (!text.trim()) {
+            if (!required) {
+                setInvalid(false);
+                textInputRef.current?.setCustomValidity('');
+                if (value !== '') onChange('');
+                return;
+            }
             setText(isoToDdMmYyyy(value));
             setInvalid(false);
+            textInputRef.current?.setCustomValidity('');
             return;
         }
         const iso = ddMmYyyyToIso(text);
         if (iso) {
             setInvalid(false);
+            textInputRef.current?.setCustomValidity('');
             if (iso !== value) onChange(iso);
         } else {
             setText(isoToDdMmYyyy(value));
             setInvalid(false);
+            textInputRef.current?.setCustomValidity('');
         }
     }
 
@@ -89,6 +109,7 @@ export default function DateInputDdMmYyyy({
     return (
         <div className="relative flex items-center">
             <input
+                ref={textInputRef}
                 id={id}
                 type="text"
                 inputMode="numeric"

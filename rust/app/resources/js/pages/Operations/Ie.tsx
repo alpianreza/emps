@@ -13,7 +13,7 @@ import OpScoreBoard, {
     type OrgDeptOption,
     statusBadgeClass,
 } from '../../components/OpScoreBoard';
-import { formatDateId } from '../../lib/dateFormat';
+import { formatDateId, todayIsoLocal } from '../../lib/dateFormat';
 import { useImportProgress } from '../../lib/useImportProgress';
 
 function skillGradeLabel(level: number): string {
@@ -150,7 +150,7 @@ interface PageProps {
     [key: string]: unknown;
 }
 
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = todayIsoLocal();
 
 const GRADE_PILLS: Array<{ level: number; label: string; activeCls: string }> = [
     { level: 4, label: 'A', activeCls: 'bg-emerald-600 text-white border-emerald-600' },
@@ -207,6 +207,7 @@ export default function IePage({
     // Modal 1B: Import Skill Matrix Excel / CSV
     const [importModal, setImportModal] = useState(false);
     const [importFile, setImportFile] = useState<File | null>(null);
+    const [importFileKey, setImportFileKey] = useState(0);
     const [importDeptId, setImportDeptId] = useState(() => {
         const sew = kpiDeptOptions.find((d) => d.name.toLowerCase() === 'sewing');
         return sew ? String(sew.id) : '';
@@ -453,6 +454,7 @@ export default function IePage({
             onSuccess: () => {
                 setImportModal(false);
                 setImportFile(null);
+                setImportFileKey((k) => k + 1);
             },
             onFinish: () => {
                 setImporting(false);
@@ -1599,7 +1601,11 @@ export default function IePage({
             <Modal
                 open={importModal}
                 onClose={() => {
-                    if (!importing) setImportModal(false);
+                    if (!importing) {
+                        setImportModal(false);
+                        setImportFile(null);
+                        setImportFileKey((k) => k + 1);
+                    }
                 }}
                 size="md"
                 title="Import Skill Matrix (Excel / CSV)"
@@ -1611,12 +1617,16 @@ export default function IePage({
                             File Skill Matrix (.xlsx / .xls / .csv) *
                         </label>
                         <input
+                            key={importFileKey}
                             type="file"
                             required
                             accept=".xlsx,.xls,.csv,.txt"
                             onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
                             className="w-full text-xs text-slate-600 file:mr-2.5 file:rounded-md file:border-0 file:bg-[#EEF4FC] file:px-2.5 file:py-1.5 file:text-xs file:font-semibold file:text-[#1E4D8C] hover:file:bg-[#DCEAF9]"
                         />
+                        {errors.matrix_file && (
+                            <p className="mt-1.5 text-xs text-red-600">{errors.matrix_file}</p>
+                        )}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
@@ -1654,7 +1664,11 @@ export default function IePage({
                         <button
                             type="button"
                             disabled={importing}
-                            onClick={() => setImportModal(false)}
+                            onClick={() => {
+                                setImportModal(false);
+                                setImportFile(null);
+                                setImportFileKey((k) => k + 1);
+                            }}
                             className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                         >
                             Batal

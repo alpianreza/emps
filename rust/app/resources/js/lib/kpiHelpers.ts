@@ -600,7 +600,8 @@ export function getIndicatorHumanExplanation(
         return {
             sumber: 'Rekap absensi mesin fingerprint harian & catatan izin/cuti/sakit resmi di menu Penilaian HRD.',
             caraHitung:
-                'Jumlah hari hadir dibagi total hari kerja wajib bulan berjalan, lalu dikali 100. Cuti dan sakit resmi tidak mengurangi nilai, sedangkan mangkir (alpha) menurunkan skor.',
+                'Dihitung dari rasio hari hadir terhadap hari kerja efektif, dibatasi penalti progresif jika ada mangkir (Alpha): 0 Alpha = 100, 1 Alpha = 85, 2 Alpha = 65, 3 Alpha = 45, 4 Alpha = 25, ≥5 Alpha = 0.',
+            catatan: 'Cuti & sakit dengan surat sah tidak mengurangi nilai (0 penalti).',
         };
     }
     if (code === 'HRD-PNC') {
@@ -617,9 +618,10 @@ export function getIndicatorHumanExplanation(
     }
     if (code === 'HRD-WHC') {
         return {
-            sumber: 'Total jam kerja efektif harian dari scan masuk dan pulang di menu Penilaian HRD.',
+            sumber: 'Catatan keterlambatan masuk & jadwal kerja efektif karyawan di menu Penilaian HRD.',
             caraHitung:
-                'Membandingkan jam kerja aktual dengan standar jam kerja harian. Pulang lebih awal tanpa izin atau jam kerja kurang akan mengurangi skor.',
+                'Membandingkan jam kerja efektif (dikurangi menit keterlambatan masuk) terhadap standar jam kerja harian. Keterlambatan masuk mengurangi skor.',
+            catatan: 'Pulang lebih awal tidak dikenakan penalti; hanya keterlambatan masuk yang dihitung.',
         };
     }
     if (code === 'HRD-TRN') {

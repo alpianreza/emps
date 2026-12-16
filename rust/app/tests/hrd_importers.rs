@@ -167,6 +167,58 @@ async fn raw_fingerprint_csv_importer_handles_regular_overtime_friday_absent_and
     Ok(())
 }
 
+#[laravel::test]
+async fn fingerprint_confirm_overwrite_guard_returns_validation_error_instead_of_sql_crash(
+    _app: Application,
+) -> laravel::Result<()> {
+    seed_departments_and_employees().await?;
+    let actor = User::factory().create().await?;
+
+    let csv_data = concat!(
+        "2026-11-05 07:15:00,MASUK,14106\n",
+        "2026-11-05 16:35:00,PULANG,14106\n",
+    );
+
+    // 1. First import with confirm_overwrite = false succeeds cleanly (no jsonb_to_recordset crash!)
+    let first = fingerprint_import::import_from_bytes_confirmed(
+        csv_data.as_bytes(),
+        "fp-first.csv",
+        Some(actor.id),
+        None,
+        false,
+    )
+    .await?;
+    assert_eq!(first.matched_employees, 1);
+
+    // 2. Re-uploading overlapping dates with confirm_overwrite = false must return validation error
+    let blocked = fingerprint_import::import_from_bytes_confirmed(
+        csv_data.as_bytes(),
+        "fp-second.csv",
+        Some(actor.id),
+        None,
+        false,
+    )
+    .await;
+    let err_msg = blocked.expect_err("re-import without confirm_overwrite must fail").to_string();
+    assert!(
+        err_msg.contains("Konfirmasi timpaan diperlukan"),
+        "expected confirm_overwrite validation error, got: {err_msg}"
+    );
+
+    // 3. Re-uploading with confirm_overwrite = true succeeds
+    let confirmed = fingerprint_import::import_from_bytes_confirmed(
+        csv_data.as_bytes(),
+        "fp-second.csv",
+        Some(actor.id),
+        None,
+        true,
+    )
+    .await?;
+    assert_eq!(confirmed.matched_employees, 1);
+
+    Ok(())
+}
+
 fn setup_headers_and_merges(
     ws: &mut rust_xlsxwriter::Worksheet,
     end_row_0based: u32,

@@ -37,6 +37,10 @@ struct ParsedRow {
     full_name: String,
     gender: String,
     join_date: String,
+    dept_code: String,
+    dept_name: String,
+    job_family: String,
+    position_name: String,
     department_id: i64,
     position_id: i64,
     employment_type: String,
@@ -161,6 +165,28 @@ pub async fn import_from_bytes(
     actor_id: Option<i64>,
     request: Option<&Request>,
 ) -> laravel::Result<MasterlistImportReport> {
+    import_from_bytes_inner(bytes, original_filename, include_exited, actor_id, request, true).await
+}
+
+pub async fn import_from_bytes_confirmed(
+    bytes: &[u8],
+    original_filename: &str,
+    include_exited: bool,
+    actor_id: Option<i64>,
+    request: Option<&Request>,
+    confirm_overwrite: bool,
+) -> laravel::Result<MasterlistImportReport> {
+    import_from_bytes_inner(bytes, original_filename, include_exited, actor_id, request, confirm_overwrite).await
+}
+
+async fn import_from_bytes_inner(
+    bytes: &[u8],
+    original_filename: &str,
+    include_exited: bool,
+    actor_id: Option<i64>,
+    request: Option<&Request>,
+    confirm_overwrite: bool,
+) -> laravel::Result<MasterlistImportReport> {
     let mut workbook = match open_workbook_auto_from_rs(Cursor::new(bytes)) {
         Ok(wb) => wb,
         Err(_) => {
@@ -232,7 +258,7 @@ pub async fn import_from_bytes(
         }
     };
 
-    // Preload departments & positions
+    // Preload ALL departments & positions (all position codes globally so `positions_code_unique` never collides)
     let dept_rows = db::query!("SELECT id, code FROM departments").select().await?;
     let mut dept_by_code: HashMap<String, i64> = HashMap::with_capacity(dept_rows.len());
     for row in dept_rows {
@@ -241,24 +267,28 @@ pub async fn import_from_bytes(
         dept_by_code.insert(code.trim().to_uppercase(), id);
     }
 
-    let pos_rows = db::query!("SELECT id, department_id, name, code FROM positions WHERE section_id IS NULL")
+    let pos_rows = db::query!("SELECT id, department_id, section_id, name, code FROM positions")
         .select()
         .await?;
     let mut pos_by_key: HashMap<(i64, String), i64> = HashMap::with_capacity(pos_rows.len());
-    let mut existing_pos_codes: HashMap<String, bool> = HashMap::new();
+    let mut existing_pos_codes: HashMap<String, bool> = HashMap::with_capacity(pos_rows.len());
     for row in pos_rows {
         let id: i64 = row.try_get("id")?;
         let dept_id: i64 = row.try_get("department_id")?;
+        let sec_id: Option<i64> = row.try_get("section_id")?;
         let name: String = row.try_get("name")?;
         let code: String = row.try_get("code")?;
-        pos_by_key.insert((dept_id, name.trim().to_lowercase()), id);
-        existing_pos_codes.insert(code.to_uppercase(), true);
+        existing_pos_codes.insert(code.trim().to_uppercase(), true);
+        if sec_id.is_none() {
+            pos_by_key.insert((dept_id, collapse_whitespace(&name).to_lowercase()), id);
+        }
     }
 
     let mut departments_created: usize = 0;
     let mut positions_created: usize = 0;
 
-    // Parse & deduplicate rows (latest row wins if duplicate employee_code inside Excel)
+    // Parse & deduplicate rows BEFORE any DB writes (so rejecting confirm_overwrite leaves zero orphan org rows!)
+    // On duplicate employee_code (e.g. rehire), prefer active row over exited row, otherwise newer join_date.
     let mut parsed_by_code: BTreeMap<String, ParsedRow> = BTreeMap::new();
     let mut total_read: usize = 0;
     let mut skipped: usize = 0;
@@ -371,54 +401,8 @@ pub async fn import_from_bytes(
             }
         };
 
-        // Resolve or create Department (2-level hierarchy)
         let (dept_code, dept_name, job_family) = normalize_department(&raw_dept, &raw_jabatan);
-        let department_id = if let Some(&id) = dept_by_code.get(&dept_code) {
-            id
-        } else {
-            let desc = format!("Departemen {dept_name} — PT YoungHyun Star");
-            let row = db::query!(
-                "INSERT INTO departments (code, name, description, is_active, created_at, updated_at)
-                 VALUES ({dept_code}, {dept_name}, {desc}, true, NOW(), NOW())
-                 RETURNING id"
-            )
-            .select_one()
-            .await?
-            .expect("insert department");
-            let id: i64 = row.try_get("id")?;
-            dept_by_code.insert(dept_code.clone(), id);
-            departments_created += 1;
-            id
-        };
-
-        // Resolve or create Position
-        let position_name = truncate_chars(&raw_jabatan, 120);
-        let pos_key = (department_id, position_name.to_lowercase());
-        let position_id = if let Some(&id) = pos_by_key.get(&pos_key) {
-            id
-        } else {
-            let base_code = truncate_chars(&format!("POS-{dept_code}-{}", slugify(&position_name)), 32).to_uppercase();
-            let mut pos_code = base_code.clone();
-            let mut suffix = 1_u32;
-            while existing_pos_codes.contains_key(&pos_code) {
-                pos_code = format!("{}-{suffix:02}", truncate_chars(&base_code, 28));
-                suffix += 1;
-            }
-            let level = infer_position_level(&position_name);
-            let row = db::query!(
-                "INSERT INTO positions (department_id, section_id, code, name, level, job_family, is_active, created_at, updated_at)
-                 VALUES ({department_id}, NULL, {pos_code}, {position_name}, {level}, {job_family}, true, NOW(), NOW())
-                 RETURNING id"
-            )
-            .select_one()
-            .await?
-            .expect("insert position");
-            let id: i64 = row.try_get("id")?;
-            pos_by_key.insert(pos_key, id);
-            existing_pos_codes.insert(pos_code, true);
-            positions_created += 1;
-            id
-        };
+        let position_name = truncate_chars(&collapse_whitespace(&raw_jabatan), 120);
 
         let mut note_parts: Vec<String> = Vec::new();
         if !raw_dept.is_empty() {
@@ -445,42 +429,143 @@ pub async fn import_from_bytes(
             note_parts.push(format!("Catatan: {raw_remark}"));
         }
 
-        parsed_by_code.insert(
-            employee_code.clone(),
-            ParsedRow {
-                employee_code,
-                nik: ktp,
-                has_real_ktp,
-                kk_number,
-                education_level,
-                full_name,
-                gender,
-                join_date: join_date.clone(),
-                department_id,
-                position_id,
-                employment_type: emp_type.as_str().to_string(),
-                duty_kind: duty_kind.as_str().to_string(),
-                contract_start: join_date,
-                contract_end,
-                work_location_id: default_location_id,
-                employment_status: emp_status.as_str().to_string(),
-                email: email_clean,
-                phone: phone_clean,
-                notes: note_parts.join(" | "),
-                is_active_row,
-                exit_date,
-                exit_reason: raw_exit_reason,
-            },
-        );
+        let candidate = ParsedRow {
+            employee_code: employee_code.clone(),
+            nik: ktp,
+            has_real_ktp,
+            kk_number,
+            education_level,
+            full_name,
+            gender,
+            join_date: join_date.clone(),
+            dept_code,
+            dept_name,
+            job_family,
+            position_name,
+            department_id: 0,
+            position_id: 0,
+            employment_type: emp_type.as_str().to_string(),
+            duty_kind: duty_kind.as_str().to_string(),
+            contract_start: join_date,
+            contract_end,
+            work_location_id: default_location_id,
+            employment_status: emp_status.as_str().to_string(),
+            email: email_clean,
+            phone: phone_clean,
+            notes: note_parts.join(" | "),
+            is_active_row,
+            exit_date,
+            exit_reason: raw_exit_reason,
+        };
+
+        let should_replace = match parsed_by_code.get(&employee_code) {
+            None => true,
+            Some(prev) => {
+                if candidate.is_active_row != prev.is_active_row {
+                    candidate.is_active_row
+                } else {
+                    candidate.join_date >= prev.join_date
+                }
+            }
+        };
+        if should_replace {
+            parsed_by_code.insert(employee_code, candidate);
+        }
     }
 
-    // Load existing employee_code -> id map
-    let existing_rows = db::query!("SELECT id, employee_code FROM employees").select().await?;
-    let mut existing_by_code: HashMap<String, i64> = HashMap::with_capacity(existing_rows.len());
+    // Load existing employee_code -> (id, department_id, section_id, position_id, work_location_id, status, type)
+    let existing_rows = db::query!(
+        "SELECT id, employee_code, department_id, section_id, position_id, work_location_id,
+                employment_status, employment_type
+         FROM employees
+         WHERE deleted_at IS NULL"
+    )
+    .select()
+    .await?;
+    type ExistingEmpSnapshot = (i64, i64, Option<i64>, i64, i64, String, String);
+    let mut existing_by_code: HashMap<String, ExistingEmpSnapshot> =
+        HashMap::with_capacity(existing_rows.len());
     for row in existing_rows {
         let id: i64 = row.try_get("id")?;
         let code: String = row.try_get("employee_code")?;
-        existing_by_code.insert(code.trim().to_uppercase(), id);
+        existing_by_code.insert(
+            code.trim().to_uppercase(),
+            (
+                id,
+                row.try_get("department_id")?,
+                row.try_get("section_id")?,
+                row.try_get("position_id")?,
+                row.try_get("work_location_id")?,
+                row.try_get("employment_status")?,
+                row.try_get("employment_type")?,
+            ),
+        );
+    }
+
+    // Check overwrite confirmation BEFORE creating any new departments or positions!
+    let overwrite_count = parsed_by_code
+        .keys()
+        .filter(|code| existing_by_code.contains_key(*code))
+        .count();
+    if overwrite_count > 0 && !confirm_overwrite {
+        invalid!(confirm_overwrite => format!(
+            "Masterlist berisi {overwrite_count} data karyawan yang sudah ada dan akan ditimpa. Konfirmasi timpaan diperlukan."
+        ));
+    }
+
+    // Now resolve or create Departments & Positions cleanly
+    for row in parsed_by_code.values_mut() {
+        let department_id = if let Some(&id) = dept_by_code.get(&row.dept_code) {
+            id
+        } else {
+            let desc = format!("Departemen {} — PT YoungHyun Star", row.dept_name);
+            let d_code = &row.dept_code;
+            let d_name = &row.dept_name;
+            let ins = db::query!(
+                "INSERT INTO departments (code, name, description, is_active, created_at, updated_at)
+                 VALUES ({d_code}, {d_name}, {desc}, true, NOW(), NOW())
+                 RETURNING id"
+            )
+            .select_one()
+            .await?
+            .expect("insert department");
+            let id: i64 = ins.try_get("id")?;
+            dept_by_code.insert(row.dept_code.clone(), id);
+            departments_created += 1;
+            id
+        };
+        row.department_id = department_id;
+
+        let pos_key = (department_id, row.position_name.to_lowercase());
+        let position_id = if let Some(&id) = pos_by_key.get(&pos_key) {
+            id
+        } else {
+            let base_code =
+                truncate_chars(&format!("POS-{}-{}", row.dept_code, slugify(&row.position_name)), 32).to_uppercase();
+            let mut pos_code = base_code.clone();
+            let mut suffix = 1_u32;
+            while existing_pos_codes.contains_key(&pos_code) {
+                pos_code = format!("{}-{suffix:02}", truncate_chars(&base_code, 28));
+                suffix += 1;
+            }
+            let level = infer_position_level(&row.position_name);
+            let p_name = &row.position_name;
+            let j_fam = &row.job_family;
+            let ins = db::query!(
+                "INSERT INTO positions (department_id, section_id, code, name, level, job_family, is_active, created_at, updated_at)
+                 VALUES ({department_id}, NULL, {pos_code}, {p_name}, {level}, {j_fam}, true, NOW(), NOW())
+                 RETURNING id"
+            )
+            .select_one()
+            .await?
+            .expect("insert position");
+            let id: i64 = ins.try_get("id")?;
+            pos_by_key.insert(pos_key, id);
+            existing_pos_codes.insert(pos_code, true);
+            positions_created += 1;
+            id
+        };
+        row.position_id = position_id;
     }
 
     let mut to_insert: Vec<&ParsedRow> = Vec::new();
@@ -494,7 +579,7 @@ pub async fn import_from_bytes(
         } else {
             exited_imported += 1;
         }
-        if let Some(&existing_id) = existing_by_code.get(code) {
+        if let Some(&(existing_id, ..)) = existing_by_code.get(code) {
             to_update.push((existing_id, row));
         } else {
             to_insert.push(row);
@@ -534,6 +619,40 @@ pub async fn import_from_bytes(
             .collect();
         let emp_json = serde_json::to_string(&emp_payload)?;
 
+        #[derive(Clone)]
+        struct InsertMeta {
+            employee_code: String,
+            join_date: String,
+            department_id: i64,
+            position_id: i64,
+            work_location_id: i64,
+            employment_status: String,
+            employment_type: String,
+            contract_start: String,
+            contract_end: Option<String>,
+            is_active_row: bool,
+            exit_date: Option<String>,
+            exit_reason: String,
+        }
+        let chunk_meta: Vec<InsertMeta> = chunk
+            .iter()
+            .map(|r| InsertMeta {
+                employee_code: r.employee_code.clone(),
+                join_date: r.join_date.clone(),
+                department_id: r.department_id,
+                position_id: r.position_id,
+                work_location_id: r.work_location_id,
+                employment_status: r.employment_status.clone(),
+                employment_type: r.employment_type.clone(),
+                contract_start: r.contract_start.clone(),
+                contract_end: r.contract_end.clone(),
+                is_active_row: r.is_active_row,
+                exit_date: r.exit_date.clone(),
+                exit_reason: r.exit_reason.clone(),
+            })
+            .collect();
+
+        // Single atomic transaction for employees + initial movements + initial contracts
         let inserted_pairs: Vec<(i64, String)> = db::transaction(async move |tx| {
             let rows = db::query!(
                 tx,
@@ -562,107 +681,105 @@ pub async fn import_from_bytes(
             .await?;
 
             let mut pairs = Vec::with_capacity(rows.len());
+            let mut id_by_code: HashMap<String, i64> = HashMap::with_capacity(rows.len());
             for row in rows {
-                pairs.push((row.try_get("id")?, row.try_get("employee_code")?));
+                let id: i64 = row.try_get("id")?;
+                let code: String = row.try_get("employee_code")?;
+                id_by_code.insert(code.to_uppercase(), id);
+                pairs.push((id, code));
             }
-            Ok(pairs)
-        })
-        .await?;
 
-        let mut id_by_code: HashMap<String, i64> = HashMap::with_capacity(inserted_pairs.len());
-        for (id, code) in inserted_pairs {
-            id_by_code.insert(code.to_uppercase(), id);
-        }
-        created += id_by_code.len();
+            let mut mov_payload: Vec<MovementInsertRow> = Vec::with_capacity(chunk_meta.len() * 2);
+            let mut ctr_payload: Vec<ContractInsertRow> = Vec::with_capacity(chunk_meta.len());
 
-        let mut mov_payload: Vec<MovementInsertRow> = Vec::with_capacity(chunk.len() * 2);
-        let mut ctr_payload: Vec<ContractInsertRow> = Vec::with_capacity(chunk.len());
+            for r in &chunk_meta {
+                let Some(&emp_id) = id_by_code.get(&r.employee_code) else {
+                    continue;
+                };
+                let has_exited = !r.is_active_row;
+                let raw_exit = r
+                    .exit_date
+                    .clone()
+                    .or_else(|| r.contract_end.clone())
+                    .unwrap_or_else(|| r.join_date.clone());
+                let exit_eff = if raw_exit < r.join_date {
+                    r.join_date.clone()
+                } else {
+                    raw_exit
+                };
 
-        for r in chunk {
-            let Some(&emp_id) = id_by_code.get(&r.employee_code) else {
-                continue;
-            };
-            synced_emp_docs.push((emp_id, r));
-            let has_exited = !r.is_active_row;
-            let exit_eff = r
-                .exit_date
-                .clone()
-                .or_else(|| r.contract_end.clone())
-                .unwrap_or_else(|| r.join_date.clone());
-
-            mov_payload.push(MovementInsertRow {
-                employee_id: emp_id,
-                movement_type: "hiring",
-                effective_date: r.join_date.clone(),
-                end_date: if has_exited { Some(exit_eff.clone()) } else { None },
-                from_department_id: None,
-                from_position_id: None,
-                from_work_location_id: None,
-                from_employment_status: None,
-                from_employment_type: None,
-                to_department_id: r.department_id,
-                to_position_id: r.position_id,
-                to_work_location_id: r.work_location_id,
-                to_employment_status: "active".to_string(),
-                to_employment_type: r.employment_type.clone(),
-                decree_number: format!("ML-HIRE-{}", r.employee_code),
-                reason: "Impor Masterlist HRD PT YoungHyun Star".to_string(),
-                approved_by: actor_id,
-                created_by: actor_id,
-            });
-
-            if has_exited {
                 mov_payload.push(MovementInsertRow {
                     employee_id: emp_id,
-                    movement_type: "status_change",
-                    effective_date: exit_eff.clone(),
-                    end_date: Some(exit_eff),
-                    from_department_id: Some(r.department_id),
-                    from_position_id: Some(r.position_id),
-                    from_work_location_id: Some(r.work_location_id),
-                    from_employment_status: Some("active"),
-                    from_employment_type: Some(r.employment_type.clone()),
+                    movement_type: "hiring",
+                    effective_date: r.join_date.clone(),
+                    end_date: if has_exited { Some(exit_eff.clone()) } else { None },
+                    from_department_id: None,
+                    from_position_id: None,
+                    from_work_location_id: None,
+                    from_employment_status: None,
+                    from_employment_type: None,
                     to_department_id: r.department_id,
                     to_position_id: r.position_id,
                     to_work_location_id: r.work_location_id,
-                    to_employment_status: r.employment_status.clone(),
+                    to_employment_status: "active".to_string(),
                     to_employment_type: r.employment_type.clone(),
-                    decree_number: format!("ML-EXIT-{}", r.employee_code),
-                    reason: if r.exit_reason.is_empty() {
-                        "Status Keluar pada Masterlist HRD".to_string()
-                    } else {
-                        r.exit_reason.clone()
-                    },
+                    decree_number: format!("ML-HIRE-{}", r.employee_code),
+                    reason: "Impor Masterlist HRD PT YoungHyun Star".to_string(),
                     approved_by: actor_id,
+                    created_by: actor_id,
+                });
+
+                if has_exited {
+                    mov_payload.push(MovementInsertRow {
+                        employee_id: emp_id,
+                        movement_type: "status_change",
+                        effective_date: exit_eff.clone(),
+                        end_date: Some(exit_eff),
+                        from_department_id: Some(r.department_id),
+                        from_position_id: Some(r.position_id),
+                        from_work_location_id: Some(r.work_location_id),
+                        from_employment_status: Some("active"),
+                        from_employment_type: Some(r.employment_type.clone()),
+                        to_department_id: r.department_id,
+                        to_position_id: r.position_id,
+                        to_work_location_id: r.work_location_id,
+                        to_employment_status: r.employment_status.clone(),
+                        to_employment_type: r.employment_type.clone(),
+                        decree_number: format!("ML-EXIT-{}", r.employee_code),
+                        reason: if r.exit_reason.is_empty() {
+                            "Status Keluar pada Masterlist HRD".to_string()
+                        } else {
+                            r.exit_reason.clone()
+                        },
+                        approved_by: actor_id,
+                        created_by: actor_id,
+                    });
+                }
+
+                let ctr_status = if has_exited {
+                    if r.employment_status == "terminated" {
+                        "terminated"
+                    } else {
+                        "completed"
+                    }
+                } else {
+                    "active"
+                };
+                ctr_payload.push(ContractInsertRow {
+                    employee_id: emp_id,
+                    contract_number: format!("CTR-ML-{}", r.employee_code),
+                    contract_type: "pkwt_1",
+                    start_date: r.contract_start.clone(),
+                    end_date: r.contract_end.clone(),
+                    status: ctr_status,
+                    notes: "Disinkronkan dari Masterlist HRD",
                     created_by: actor_id,
                 });
             }
 
-            let ctr_status = if has_exited {
-                if r.employment_status == "terminated" {
-                    "terminated"
-                } else {
-                    "completed"
-                }
-            } else {
-                "active"
-            };
-            ctr_payload.push(ContractInsertRow {
-                employee_id: emp_id,
-                contract_number: format!("CTR-ML-{}", r.employee_code),
-                contract_type: "pkwt_1",
-                start_date: r.contract_start.clone(),
-                end_date: r.contract_end.clone(),
-                status: ctr_status,
-                notes: "Disinkronkan dari Masterlist HRD",
-                created_by: actor_id,
-            });
-        }
+            let mov_json = serde_json::to_string(&mov_payload)?;
+            let ctr_json = serde_json::to_string(&ctr_payload)?;
 
-        let mov_json = serde_json::to_string(&mov_payload)?;
-        let ctr_json = serde_json::to_string(&ctr_payload)?;
-
-        db::transaction(async move |tx| {
             if !mov_payload.is_empty() {
                 db::query!(
                     tx,
@@ -712,9 +829,21 @@ pub async fn import_from_bytes(
                 .insert()
                 .await?;
             }
-            Ok(())
+
+            Ok(pairs)
         })
         .await?;
+
+        let mut id_by_code: HashMap<String, i64> = HashMap::with_capacity(inserted_pairs.len());
+        for (id, code) in inserted_pairs {
+            id_by_code.insert(code.to_uppercase(), id);
+        }
+        created += id_by_code.len();
+        for r in chunk {
+            if let Some(&emp_id) = id_by_code.get(&r.employee_code) {
+                synced_emp_docs.push((emp_id, r));
+            }
+        }
     }
 
     // 2. Chunked batch UPDATE for existing employees + contract/document sync
@@ -769,6 +898,52 @@ pub async fn import_from_bytes(
             .collect();
         let ctr_sync_json = serde_json::to_string(&ctr_sync_payload)?;
 
+        let today_str = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+        type UpdateMovementTuple = (i64, i64, Option<i64>, i64, i64, String, String, i64, i64, String, String, String);
+        let mut update_movements: Vec<UpdateMovementTuple> = Vec::new();
+        for (id, r) in chunk {
+            if let Some(&(_, old_dept, old_sec, old_pos, old_loc, ref old_status, ref old_type)) =
+                existing_by_code.get(&r.employee_code)
+            {
+                let effective_type = if old_type == "pkwtt" {
+                    "pkwtt".to_string()
+                } else {
+                    r.employment_type.clone()
+                };
+                if old_dept != r.department_id || old_pos != r.position_id || old_status != &r.employment_status {
+                    let eff = if !r.is_active_row {
+                        let raw = r
+                            .exit_date
+                            .clone()
+                            .or_else(|| r.contract_end.clone())
+                            .unwrap_or_else(|| today_str.clone());
+                        if raw < r.join_date { r.join_date.clone() } else { raw }
+                    } else {
+                        today_str.clone()
+                    };
+                    let mov_type = if old_status != &r.employment_status {
+                        "status_change"
+                    } else {
+                        "transfer"
+                    };
+                    update_movements.push((
+                        *id,
+                        old_dept,
+                        old_sec,
+                        old_pos,
+                        old_loc,
+                        old_status.clone(),
+                        old_type.clone(),
+                        r.department_id,
+                        r.position_id,
+                        r.employment_status.clone(),
+                        effective_type,
+                        format!("{mov_type}|{eff}|{}", r.employee_code),
+                    ));
+                }
+            }
+        }
+
         db::transaction(async move |tx| {
             db::query!(
                 tx,
@@ -780,11 +955,11 @@ pub async fn import_from_bytes(
                      gender = x.gender,
                      join_date = x.join_date,
                      department_id = x.department_id,
-                     section_id = NULL,
+                     section_id = CASE WHEN e.department_id = x.department_id THEN e.section_id ELSE NULL END,
                      position_id = x.position_id,
-                     employment_type = x.employment_type,
+                     employment_type = CASE WHEN e.employment_type = 'pkwtt' THEN 'pkwtt' ELSE x.employment_type END,
                      duty_kind = x.duty_kind,
-                     contract_end = x.contract_end,
+                     contract_end = CASE WHEN e.employment_type = 'pkwtt' THEN NULL ELSE x.contract_end END,
                      employment_status = x.employment_status,
                      email = x.email,
                      phone = x.phone,
@@ -803,7 +978,7 @@ pub async fn import_from_bytes(
             .update()
             .await?;
 
-            // Re-sync existing Masterlist contracts (correcting any previously mistaken `pkwtt` contracts)
+            // Preserve PKWTT converted contracts; only sync non-PKWTT Masterlist contracts
             db::query!(
                 tx,
                 "UPDATE employee_contracts AS c
@@ -817,7 +992,9 @@ pub async fn import_from_bytes(
                      start_date date, end_date date, status text, notes text, created_by bigint
                  )
                  WHERE c.employee_id = x.employee_id
-                   AND c.contract_number = x.contract_number"
+                   AND c.contract_number = x.contract_number
+                   AND c.contract_type <> 'pkwtt'
+                   AND c.status <> 'converted_kartap'"
             )
             .update()
             .await?;
@@ -841,6 +1018,91 @@ pub async fn import_from_bytes(
             )
             .insert()
             .await?;
+
+            for (
+                emp_id,
+                old_dept,
+                old_sec,
+                old_pos,
+                old_loc,
+                old_status,
+                old_type,
+                new_dept,
+                new_pos,
+                new_status,
+                new_type,
+                meta,
+            ) in update_movements
+            {
+                let mut parts = meta.splitn(3, '|');
+                let mov_type = parts.next().unwrap_or("transfer");
+                let raw_eff = parts.next().unwrap_or(&today_str);
+                let emp_code = parts.next().unwrap_or("");
+                let mut eff_d = NaiveDate::parse_from_str(raw_eff, "%Y-%m-%d")
+                    .unwrap_or_else(|_| chrono::Local::now().date_naive());
+
+                let cur_mov = db::query!(
+                    tx,
+                    "SELECT id, TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff
+                     FROM employee_movements
+                     WHERE employee_id = {emp_id} AND end_date IS NULL
+                     ORDER BY effective_date DESC, id DESC
+                     LIMIT 1
+                     FOR UPDATE"
+                )
+                .select_one()
+                .await?;
+                if let Some(cm) = cur_mov {
+                    let cm_id: i64 = cm.try_get("id")?;
+                    let cm_eff_s: String = cm.try_get("eff")?;
+                    if let Ok(cm_eff) = NaiveDate::parse_from_str(&cm_eff_s, "%Y-%m-%d") {
+                        if eff_d < cm_eff {
+                            eff_d = cm_eff;
+                        }
+                        let closing = (eff_d - Duration::days(1)).max(cm_eff);
+                        let closing_str = closing.format("%Y-%m-%d").to_string();
+                        db::query!(
+                            tx,
+                            "UPDATE employee_movements SET end_date = CAST({closing_str} AS date), updated_at = NOW() WHERE id = {cm_id}"
+                        )
+                        .update()
+                        .await?;
+                    }
+                }
+                let eff_str = eff_d.format("%Y-%m-%d").to_string();
+                let next_sec = if old_dept == new_dept { old_sec } else { None };
+                let end_d: Option<String> = if matches!(new_status.as_str(), "active" | "probation") {
+                    None
+                } else {
+                    Some(eff_str.clone())
+                };
+                let decree = format!("ML-SYNC-{emp_code}");
+                let reason = "Sinkronisasi perubahan penempatan/status dari Masterlist HRD".to_string();
+                db::query!(
+                    tx,
+                    "INSERT INTO employee_movements (
+                        employee_id, movement_type, effective_date, end_date,
+                        from_department_id, to_department_id,
+                        from_section_id, to_section_id,
+                        from_position_id, to_position_id,
+                        from_work_location_id, to_work_location_id,
+                        from_employment_status, to_employment_status,
+                        from_employment_type, to_employment_type,
+                        decree_number, reason, approved_by, created_by, created_at, updated_at
+                     ) VALUES (
+                        {emp_id}, {mov_type}, CAST({eff_str} AS date), CAST({end_d} AS date),
+                        {old_dept}, {new_dept},
+                        {old_sec}, {next_sec},
+                        {old_pos}, {new_pos},
+                        {old_loc}, {old_loc},
+                        {old_status}, {new_status},
+                        {old_type}, {new_type},
+                        {decree}, {reason}, {actor_id}, {actor_id}, NOW(), NOW()
+                     )"
+                )
+                .insert()
+                .await?;
+            }
 
             Ok(())
         })
@@ -1076,14 +1338,19 @@ fn parse_excel_date(cell: &Data) -> Option<String> {
             {
                 return Some(d);
             }
+            // Try full string first (preserves space-delimited dates like "15 Jan 2025"),
+            // then fall back to the leading date token before 'T' or space (e.g. "2025-01-15 00:00:00").
             let date_part = trimmed.split(['T', ' ']).next().unwrap_or(trimmed);
-            for fmt in [
-                "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%d.%m.%Y", "%d-%b-%Y", "%d %b %Y", "%m/%d/%Y",
-            ] {
-                if let Ok(d) = NaiveDate::parse_from_str(date_part, fmt)
-                    && (1970..=2050).contains(&d.year())
-                {
-                    return Some(d.format("%Y-%m-%d").to_string());
+            for candidate in [trimmed, date_part] {
+                for fmt in [
+                    "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%d.%m.%Y", "%d-%b-%Y", "%d %b %Y", "%d %B %Y",
+                    "%m/%d/%Y",
+                ] {
+                    if let Ok(d) = NaiveDate::parse_from_str(candidate, fmt)
+                        && (1970..=2050).contains(&d.year())
+                    {
+                        return Some(d.format("%Y-%m-%d").to_string());
+                    }
                 }
             }
             None

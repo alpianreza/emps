@@ -3,7 +3,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use calamine::{Data, Dimensions, Range, Reader, Sheets, open_workbook_auto_from_rs};
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Duration, NaiveDate};
 use laravel::db;
 use laravel::prelude::Request;
 use laravel::validation::invalid;
@@ -11,6 +11,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::audit;
+use crate::governance;
+use crate::hrd::holiday;
 use crate::hrd::{
     AttendanceStatus, FRIDAY_BREAK_MINUTES, FRIDAY_END, LeaveType, REGULAR_BREAK_MINUTES, REGULAR_END,
     REGULAR_NET_MINUTES, REGULAR_START, is_friday, is_weekend,
@@ -199,6 +201,27 @@ pub async fn import_from_bytes(
     process_bytes(bytes, original_filename, filter_month, false, actor_id, request).await
 }
 
+pub async fn import_from_bytes_confirmed(
+    bytes: &[u8],
+    original_filename: &str,
+    filter_month: Option<&str>,
+    actor_id: Option<i64>,
+    request: Option<&Request>,
+    confirm_overwrite: bool,
+) -> laravel::Result<AbsenceExcelImportReport> {
+    if !confirm_overwrite {
+        let report = process_bytes(bytes, original_filename, filter_month, true, None, None).await?;
+        let overwrite_count = report.updated_existing + report.confirmed_absent;
+        if overwrite_count > 0 {
+            invalid!(confirm_overwrite => format!(
+                "Impor Excel absensi akan menimpa {} data absensi yang sudah ada. Konfirmasi timpaan diperlukan.",
+                overwrite_count
+            ));
+        }
+    }
+    process_bytes(bytes, original_filename, filter_month, false, actor_id, request).await
+}
+
 #[derive(Serialize)]
 struct ScheduleInsertRow {
     employee_id: i64,
@@ -306,6 +329,8 @@ async fn process_bytes(
     let mut unmatched_niks: BTreeMap<String, usize> = BTreeMap::new();
     let mut matched_emp_ids_set: HashSet<i64> = HashSet::new();
 
+    // Deduplicate entries by (employee_code, date) keeping latest sheet row so duplicate-date sheets never crash ON CONFLICT
+    let mut dedup_idx: HashMap<(String, NaiveDate), usize> = HashMap::with_capacity(parsed.entries.len());
     for mut entry in parsed.entries {
         let Some(emp) = employees_by_code.get(&entry.employee_code) else {
             *unmatched_niks.entry(entry.employee_code).or_insert(0) += 1;
@@ -313,14 +338,34 @@ async fn process_bytes(
         };
         matched_emp_ids_set.insert(emp.id);
         entry.employee = Some(emp.clone());
-        matched_entries.push(entry);
+        let key = (entry.employee_code.clone(), entry.date);
+        if let Some(&pos) = dedup_idx.get(&key) {
+            matched_entries[pos] = entry;
+        } else {
+            dedup_idx.insert(key, matched_entries.len());
+            matched_entries.push(entry);
+        }
     }
 
     let total_rows_parsed = matched_entries.len() + unmatched_niks.values().sum::<usize>();
+    let locked_ranges = governance::locked_date_ranges().await?;
+
+    let mut min_entry_date = matched_entries.iter().map(|e| e.date).min();
+    let mut max_entry_date = matched_entries.iter().map(|e| e.date).max();
+    if let Some(d) = min_entry_date {
+        min_entry_date = Some(d - Duration::days(60));
+    }
+    if let Some(d) = max_entry_date {
+        max_entry_date = Some(d + Duration::days(1));
+    }
+    let holidays: HashSet<NaiveDate> = match (min_entry_date, max_entry_date) {
+        (Some(s), Some(e)) => holiday::holiday_dates_in_range(s, e).await?,
+        _ => HashSet::new(),
+    };
 
     // Apply retroactive SAKIT Nx reclassification (e.g. YHS15348 Fri 27-11 ALPA -> Mon 30-11 SAKIT 2x)
     let (matched_entries, retroactive_reclassifications) =
-        apply_retroactive_sick_streaks(matched_entries, filter_month_norm.as_deref()).await?;
+        apply_retroactive_sick_streaks(matched_entries, filter_month_norm.as_deref(), &holidays).await?;
 
     let mut active_dates_set: HashSet<NaiveDate> = HashSet::new();
     for e in &matched_entries {
@@ -428,10 +473,9 @@ async fn process_bytes(
             *counts_by_leave_label.entry(lbl).or_insert(0) += 1;
         }
 
-        // Guard 1: Locked periods are immutable
-        if let Some(ex) = existing
-            && ex.is_locked
-        {
+        // Guard 1: Locked periods are immutable (both existing locked rows AND any date inside a locked period)
+        let in_locked_period = locked_ranges.iter().any(|(s, e, _)| entry.date >= *s && entry.date <= *e);
+        if in_locked_period || existing.is_some_and(|ex| ex.is_locked) {
             skipped_locked += 1;
             locked_warnings.push(format!(
                 "{date_str} · {} ({}) dilewati karena periode sudah terkunci.",
@@ -469,7 +513,7 @@ async fn process_bytes(
         // Insert missing schedule so full-month sick/maternity employees are scorable
         if !existing_schedules.contains(&(emp.id, entry.date)) {
             schedules_to_create += 1;
-            schedule_rows.push(build_schedule_row(emp, entry.date, actor_id));
+            schedule_rows.push(build_schedule_row(emp, entry.date, &holidays, actor_id));
             existing_schedules.insert((emp.id, entry.date));
         }
 
@@ -519,17 +563,16 @@ async fn process_bytes(
         }
     }
 
-    let grouped_leave_spans = group_consecutive_leave_spans(&leave_entries_to_sync);
+    let grouped_leave_spans = group_consecutive_leave_spans(&leave_entries_to_sync, &holidays);
 
-    // Union of sheet dates + synthesized retroactive DB fallback dates
+    // Only include unlocked uploaded sheet dates in processed_dates_set (never locked dates or synthesized DB fallbacks!)
     let mut processed_dates_set: HashSet<NaiveDate> = HashSet::new();
     for ps in &parsed.processed_sheets {
-        if let Ok(d) = NaiveDate::parse_from_str(&ps.date, "%Y-%m-%d") {
+        if let Ok(d) = NaiveDate::parse_from_str(&ps.date, "%Y-%m-%d")
+            && !locked_ranges.iter().any(|(s, e, _)| d >= *s && d <= *e)
+        {
             processed_dates_set.insert(d);
         }
-    }
-    for d in &dates_list {
-        processed_dates_set.insert(*d);
     }
     let mut processed_dates_list: Vec<NaiveDate> = processed_dates_set.into_iter().collect();
     processed_dates_list.sort();
@@ -595,7 +638,8 @@ async fn process_bytes(
                         raw_payload = EXCLUDED.raw_payload,
                         notes = EXCLUDED.notes,
                         recorded_by = EXCLUDED.recorded_by,
-                        updated_at = NOW()"
+                        updated_at = NOW()
+                     WHERE attendance_records.is_locked = false"
                 )
                 .insert()
                 .await?;
@@ -607,6 +651,8 @@ async fn process_bytes(
                 &grouped_leave_spans,
                 &employee_ids,
                 &processed_dates_list,
+                &holidays,
+                &locked_ranges,
                 original_filename,
                 actor_id,
             )
@@ -1002,6 +1048,7 @@ fn parse_single_date_sheet(
 async fn apply_retroactive_sick_streaks(
     mut entries: Vec<ParsedEntry>,
     filter_month: Option<&str>,
+    holidays: &HashSet<NaiveDate>,
 ) -> laravel::Result<(Vec<ParsedEntry>, Vec<RetroactiveReclassification>)> {
     if entries.is_empty() {
         return Ok((entries, Vec::new()));
@@ -1027,7 +1074,7 @@ async fn apply_retroactive_sick_streaks(
         let max_steps = (streak - 1).min(31);
         let mut cur = e.date;
         for _ in 0..max_steps {
-            cur = previous_working_date(cur);
+            cur = previous_working_date(cur, holidays);
             let cur_str = cur.format("%Y-%m-%d").to_string();
             if let Some(fm) = filter_month
                 && !cur_str.starts_with(fm)
@@ -1054,7 +1101,7 @@ async fn apply_retroactive_sick_streaks(
              FROM attendance_records
              WHERE employee_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({emp_json} AS jsonb)))
                AND attendance_date IN (SELECT value::date FROM jsonb_array_elements_text(CAST({date_json} AS jsonb)))
-               AND source = {src}
+               AND source IN ({src}, 'fingerprint_import')
                AND status = 'unexcused_absent'
                AND is_locked = false"
         )
@@ -1072,6 +1119,7 @@ async fn apply_retroactive_sick_streaks(
 
     let mut reclassifications: Vec<RetroactiveReclassification> = Vec::new();
     let mut synthesized: Vec<ParsedEntry> = Vec::new();
+    let mut promoted_in_db: HashSet<(i64, NaiveDate)> = HashSet::new();
 
     struct SickStreakTrigger {
         emp_code: String,
@@ -1121,7 +1169,7 @@ async fn apply_retroactive_sick_streaks(
         let mut cur = src_date;
 
         for _ in 0..max_steps {
-            cur = previous_working_date(cur);
+            cur = previous_working_date(cur, holidays);
             let cur_str = cur.format("%Y-%m-%d").to_string();
             if let Some(fm) = filter_month
                 && !cur_str.starts_with(fm)
@@ -1167,7 +1215,12 @@ async fn apply_retroactive_sick_streaks(
                 }
             }
 
+            if promoted_in_db.contains(&(emp.id, cur)) {
+                continue;
+            }
+
             if prior_excel_alpa_in_db.remove(&(emp.id, cur)) {
+                promoted_in_db.insert((emp.id, cur));
                 synthesized.push(ParsedEntry {
                     date: cur,
                     sheet: cur.format("%d-%m-%Y").to_string(),
@@ -1220,7 +1273,7 @@ async fn apply_retroactive_sick_streaks(
     Ok((entries, reclassifications))
 }
 
-fn group_consecutive_leave_spans(entries: &[&ParsedEntry]) -> Vec<LeaveSpan> {
+fn group_consecutive_leave_spans(entries: &[&ParsedEntry], holidays: &HashSet<NaiveDate>) -> Vec<LeaveSpan> {
     let mut buckets: HashMap<(i64, LeaveType, String), Vec<&ParsedEntry>> = HashMap::new();
     for &entry in entries {
         let Some(ref emp) = entry.employee else { continue };
@@ -1251,8 +1304,12 @@ fn group_consecutive_leave_spans(entries: &[&ParsedEntry]) -> Vec<LeaveSpan> {
 
         for entry in list.into_iter().skip(1) {
             let diff = (entry.date - end).num_days();
-            let consecutive =
-                diff == 1 || (is_friday(end) && entry.date.weekday() == chrono::Weekday::Mon && diff == 3);
+            let weekend_only_bridge = diff > 1
+                && (1..diff).all(|offset| {
+                    let bridge = end + Duration::days(offset);
+                    is_weekend(bridge) || holidays.contains(&bridge)
+                });
+            let consecutive = diff == 1 || weekend_only_bridge;
 
             if consecutive {
                 end = entry.date;
@@ -1335,23 +1392,39 @@ struct ExistingLeave {
     is_auto: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_grouped_leave_records(
     tx: &mut laravel::db::AnyTransaction<'_>,
     spans: &[LeaveSpan],
     imported_emp_ids: &[i64],
     processed_dates: &[NaiveDate],
+    holidays: &HashSet<NaiveDate>,
+    locked_ranges: &[(NaiveDate, NaiveDate, String)],
     original_filename: &str,
     actor_id: Option<i64>,
 ) -> laravel::Result<LeaveSyncStats> {
     let mut stats = LeaveSyncStats::default();
-    if imported_emp_ids.is_empty() || processed_dates.is_empty() {
+    if imported_emp_ids.is_empty() || (processed_dates.is_empty() && spans.is_empty()) {
         return Ok(stats);
     }
 
-    let min_str = processed_dates[0].format("%Y-%m-%d").to_string();
-    let max_str = processed_dates[processed_dates.len() - 1]
-        .format("%Y-%m-%d")
-        .to_string();
+    let query_min = processed_dates
+        .first()
+        .copied()
+        .into_iter()
+        .chain(spans.iter().map(|s| s.start_date))
+        .min()
+        .expect("non-empty dates");
+    let query_max = processed_dates
+        .last()
+        .copied()
+        .into_iter()
+        .chain(spans.iter().map(|s| s.end_date))
+        .max()
+        .expect("non-empty dates");
+
+    let min_str = query_min.format("%Y-%m-%d").to_string();
+    let max_str = query_max.format("%Y-%m-%d").to_string();
     let processed_set: HashSet<NaiveDate> = processed_dates.iter().copied().collect();
     let emp_json = serde_json::to_string(imported_emp_ids)?;
 
@@ -1453,8 +1526,22 @@ async fn sync_grouped_leave_records(
         if let Some((primary, extras)) = matching_auto.split_first() {
             consumed_auto_ids.insert(primary.id);
 
+            let primary_overlaps_locked = locked_ranges
+                .iter()
+                .any(|(ls, le, _)| primary.start_date <= *le && primary.end_date >= *ls);
+            if primary_overlaps_locked {
+                stats.unchanged += 1;
+                continue;
+            }
+
             for extra in extras {
                 consumed_auto_ids.insert(extra.id);
+                let extra_locked = locked_ranges
+                    .iter()
+                    .any(|(ls, le, _)| extra.start_date <= *le && extra.end_date >= *ls);
+                if extra_locked {
+                    continue;
+                }
                 let extra_id = extra.id;
                 db::query!(tx, "DELETE FROM leave_records WHERE id = {extra_id}")
                     .delete()
@@ -1462,9 +1549,30 @@ async fn sync_grouped_leave_records(
                 stats.cleaned_stale += 1;
             }
 
-            let unchanged = primary.start_date == span.start_date
-                && primary.end_date == span.end_date
-                && primary.total_days == span.total_days
+            // Preserve days of existing auto-leave outside uploaded sheets (prevents single-day upload shrinking 5-day leave!)
+            let (eff_start, eff_end, eff_total_days) =
+                if is_span_covered_by_dates(primary.start_date, primary.end_date, &processed_set, holidays) {
+                    (span.start_date, span.end_date, span.total_days)
+                } else {
+                    let merged_start = primary.start_date.min(span.start_date);
+                    let merged_end = primary.end_date.max(span.end_date);
+                    let mut wd: i16 = 0;
+                    let mut d = merged_start;
+                    while d <= merged_end {
+                        if !is_weekend(d) && !holidays.contains(&d) {
+                            wd = wd.saturating_add(1);
+                        }
+                        d += Duration::days(1);
+                    }
+                    (merged_start, merged_end, wd.max(1))
+                };
+
+            let eff_start_s = eff_start.format("%Y-%m-%d").to_string();
+            let eff_end_s = eff_end.format("%Y-%m-%d").to_string();
+
+            let unchanged = primary.start_date == eff_start
+                && primary.end_date == eff_end
+                && primary.total_days == eff_total_days
                 && primary.reason == span.reason
                 && primary.approval_status == "approved"
                 && primary.is_excused;
@@ -1473,18 +1581,19 @@ async fn sync_grouped_leave_records(
                 stats.unchanged += 1;
             } else {
                 let primary_id = primary.id;
+                let eff_note = format!("{AUTO_LEAVE_TAG} {original_filename} ({eff_total_days} hari kerja)");
                 db::query!(
                     tx,
                     "UPDATE leave_records
-                     SET start_date = CAST({start_s} AS date),
-                         end_date = CAST({end_s} AS date),
-                         total_days = {total_days},
+                     SET start_date = CAST({eff_start_s} AS date),
+                         end_date = CAST({eff_end_s} AS date),
+                         total_days = {eff_total_days},
                          approval_status = 'approved',
                          is_excused = true,
                          reason = {reason},
                          approved_by = {actor_id},
                          approved_at = NOW(),
-                         approval_notes = {approval_note},
+                         approval_notes = {eff_note},
                          updated_at = NOW()
                      WHERE id = {primary_id}"
                 )
@@ -1507,13 +1616,19 @@ async fn sync_grouped_leave_records(
         stats.created += 1;
     }
 
-    // Clean up stale auto-imported LeaveRecords whose working days are all within uploaded sheets
+    // Clean up stale auto-imported LeaveRecords whose working days are all within unlocked uploaded sheets
     for list in auto_by_emp.values() {
         for auto in list {
             if consumed_auto_ids.contains(&auto.id) {
                 continue;
             }
-            if is_span_covered_by_dates(auto.start_date, auto.end_date, &processed_set) {
+            let overlaps_locked = locked_ranges
+                .iter()
+                .any(|(ls, le, _)| auto.start_date <= *le && auto.end_date >= *ls);
+            if overlaps_locked {
+                continue;
+            }
+            if is_span_covered_by_dates(auto.start_date, auto.end_date, &processed_set, holidays) {
                 let stale_id = auto.id;
                 db::query!(tx, "DELETE FROM leave_records WHERE id = {stale_id}")
                     .delete()
@@ -1526,11 +1641,16 @@ async fn sync_grouped_leave_records(
     Ok(stats)
 }
 
-fn is_span_covered_by_dates(start: NaiveDate, end: NaiveDate, processed_set: &HashSet<NaiveDate>) -> bool {
+fn is_span_covered_by_dates(
+    start: NaiveDate,
+    end: NaiveDate,
+    processed_set: &HashSet<NaiveDate>,
+    holidays: &HashSet<NaiveDate>,
+) -> bool {
     let mut cur = start;
     let mut has_weekday = false;
     while cur <= end {
-        if !is_weekend(cur) {
+        if !is_weekend(cur) && !holidays.contains(&cur) {
             has_weekday = true;
             if !processed_set.contains(&cur) {
                 return false;
@@ -1541,7 +1661,12 @@ fn is_span_covered_by_dates(start: NaiveDate, end: NaiveDate, processed_set: &Ha
     has_weekday || processed_set.contains(&start)
 }
 
-fn build_schedule_row(emp: &EmployeeMeta, date: NaiveDate, actor_id: Option<i64>) -> ScheduleInsertRow {
+fn build_schedule_row(
+    emp: &EmployeeMeta,
+    date: NaiveDate,
+    holidays: &HashSet<NaiveDate>,
+    actor_id: Option<i64>,
+) -> ScheduleInsertRow {
     let date_str = date.format("%Y-%m-%d").to_string();
     if emp.dept_code == "SEC" {
         return ScheduleInsertRow {
@@ -1559,29 +1684,32 @@ fn build_schedule_row(emp: &EmployeeMeta, date: NaiveDate, actor_id: Option<i64>
     }
 
     let weekend = is_weekend(date);
+    let is_holiday = holidays.contains(&date);
+    let off_day = weekend || is_holiday;
     let friday = is_friday(date);
     ScheduleInsertRow {
         employee_id: emp.id,
         work_date: date_str,
-        shift_code: if weekend {
-            "OFF-WEEKEND"
+        shift_code: if is_holiday {
+            "OFF-HOLIDAY".to_string()
+        } else if weekend {
+            "OFF-WEEKEND".to_string()
         } else if friday {
-            "SHIFT-JUMAT"
+            "SHIFT-JUMAT".to_string()
         } else {
-            "SHIFT-REG"
-        }
-        .to_string(),
+            "SHIFT-REG".to_string()
+        },
         scheduled_start: REGULAR_START.to_string(),
         scheduled_end: if friday { FRIDAY_END } else { REGULAR_END }.to_string(),
-        scheduled_minutes: if weekend { 0 } else { REGULAR_NET_MINUTES },
-        break_minutes: if weekend {
+        scheduled_minutes: if off_day { 0 } else { REGULAR_NET_MINUTES },
+        break_minutes: if off_day {
             0
         } else if friday {
             FRIDAY_BREAK_MINUTES
         } else {
             REGULAR_BREAK_MINUTES
         },
-        is_working_day: !weekend,
+        is_working_day: !off_day,
         source: SOURCE_NAME,
         created_by: actor_id,
     }
@@ -1739,9 +1867,9 @@ fn extract_streak_count(excel_name: &str) -> Option<usize> {
     None
 }
 
-fn previous_working_date(date: NaiveDate) -> NaiveDate {
+fn previous_working_date(date: NaiveDate, holidays: &HashSet<NaiveDate>) -> NaiveDate {
     let mut cur = date - Duration::days(1);
-    while is_weekend(cur) {
+    while is_weekend(cur) || holidays.contains(&cur) {
         cur -= Duration::days(1);
     }
     cur

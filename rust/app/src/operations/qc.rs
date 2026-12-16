@@ -11,7 +11,9 @@ use crate::audit;
 use crate::governance;
 use crate::hrd::scoring::{format_e2, round2_from_e6};
 use crate::kpi::AssessmentSource;
-use crate::kpi::runtime::{numeric_param_e4, resolve_for_module, resolve_profile_for_employee};
+use crate::kpi::runtime::{
+    numeric_param_e4, resolve_for_module, resolve_profile_for_department, resolve_profile_for_employee,
+};
 use crate::operations::{
     IndicatorRawInput, ModuleEvaluation, clamp_e6_by_def, finalize_evaluation, format_param_factor,
     invalid_config_evaluation, pct_i128_e2, pending_evaluation, resolve_line_attendance,
@@ -752,6 +754,15 @@ pub async fn update_line_qc_inspection_with_employee(
         "notes": existing.try_get::<Option<String>>("notes")?,
     });
 
+    let did = payload.department_id;
+    let dept_ok: i64 = db::query!("SELECT COUNT(*) FROM departments WHERE id = {did}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    if dept_ok == 0 {
+        invalid!(department_id => "Departemen / line tidak ditemukan.");
+    }
+
     let stage = if matches!(payload.stage.as_str(), "inline" | "endline" | "finishing" | "final_aql") {
         payload.stage.clone()
     } else {
@@ -762,7 +773,32 @@ pub async fn update_line_qc_inspection_with_employee(
     } else {
         None
     };
-    let did = payload.department_id;
+    let date_str = payload.inspection_date.format("%Y-%m-%d").to_string();
+    if stage == "inline" {
+        let Some(eid) = next_emp_id else {
+            invalid!(employee_id => "Pilih karyawan line untuk inspeksi QC Inline per orang.");
+        };
+        let emp_name: Option<String> =
+            db::query!("SELECT full_name FROM employees WHERE id = {eid} AND deleted_at IS NULL LIMIT 1")
+                .scalar()
+                .await?;
+        let Some(name) = emp_name else {
+            invalid!(employee_id => "Karyawan tidak ditemukan.");
+        };
+        let dup: i64 = db::query!(
+            "SELECT COUNT(*) FROM line_qc_inspections
+             WHERE employee_id = {eid}
+               AND inspection_date = CAST({date_str} AS date)
+               AND stage = 'inline'
+               AND id <> {id}"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        if dup > 0 {
+            invalid!(employee_id => format!("Karyawan {name} sudah selesai diisi inspeksi QC Inline pada tanggal {date_str}."));
+        }
+    }
     let st_code = payload
         .style_code
         .as_deref()
@@ -770,18 +806,21 @@ pub async fn update_line_qc_inspection_with_employee(
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_uppercase);
     let notes_opt = payload.notes.clone().filter(|s| !s.trim().is_empty());
-    let date_str = payload.inspection_date.format("%Y-%m-%d").to_string();
     let iqty = payload.inspection_qty;
     let dqty = payload.defect_qty;
     let rqty = payload.rework_qty;
     let dcat = payload.defect_category_id;
+    let old_dqty: i32 = existing.try_get("defect_qty")?;
+    let clear_breakdown = dqty != old_dqty;
 
     db::query!(
         "UPDATE line_qc_inspections
          SET department_id = {did}, employee_id = {next_emp_id}, style_code = {st_code},
              inspection_date = CAST({date_str} AS date),
              stage = {stage}, inspection_qty = {iqty}, defect_qty = {dqty}, rework_qty = {rqty},
-             defect_category_id = {dcat}, inspector_id = {actor_id}, notes = {notes_opt}, updated_at = NOW()
+             defect_category_id = {dcat},
+             defect_breakdown_json = CASE WHEN {clear_breakdown} THEN NULL ELSE defect_breakdown_json END,
+             inspector_id = {actor_id}, notes = {notes_opt}, updated_at = NOW()
          WHERE id = {id}"
     )
     .update()
@@ -873,6 +912,7 @@ pub async fn evaluate_line_summary(
                 stage, inspection_qty, defect_qty, rework_qty
          FROM line_qc_inspections
          WHERE department_id = {department_id}
+           AND employee_id IS NULL
            AND inspection_date >= CAST({start_str} AS date)
            AND inspection_date <= CAST({end_str} AS date)"
     )
@@ -975,20 +1015,67 @@ pub async fn evaluate_line_summary(
         });
     }
 
+    let profile = resolve_profile_for_department(department_id, period_end).await?;
+    let cfg = resolve_for_module(profile.as_ref(), AssessmentSource::Qc, period_end, false).await?;
+    if !cfg.is_valid {
+        return Ok(LineQcSummary {
+            has_data: true,
+            inspections_count: counted_rows,
+            inspected_days_count: days.len(),
+            total_inspected_qty: total_iqty,
+            actual_defect_qty: total_dqty,
+            actual_rework_qty: total_rqty,
+            defect_rate_pct: None,
+            fpy_pct: None,
+            rework_rate_pct: None,
+            defect_score: None,
+            fpy_score: None,
+            rework_score: None,
+            total_score: None,
+            primary_stage: Some(if use_finishing_primary {
+                "finishing".to_string()
+            } else {
+                "all".to_string()
+            }),
+            finishing_checked_qty: fin_checked,
+            finishing_defect_qty: fin_defect,
+            finishing_defect_pct,
+            endline_checked_qty: end_checked,
+            endline_defect_qty: end_defect,
+            endline_defect_pct,
+            endline_finishing_gap_qty,
+        });
+    }
+    let def_def = cfg.find("QC-DEF");
+    let fpy_def = cfg.find("QC-FPY");
+    let rwk_def = cfg.find("QC-RWK");
+    let def_factor_e4 = def_def.map_or(120_000, |d| {
+        numeric_param_e4(&d.parameters, "penalty_multiplier", 120_000, 0, 1_000_000)
+    });
+    let rwk_factor_e4 = rwk_def.map_or(100_000, |d| {
+        numeric_param_e4(&d.parameters, "penalty_multiplier", 100_000, 0, 1_000_000)
+    });
+
     let iq = i128::from(total_iqty);
     let raw_def_e6 = (i128::from(total_dqty) * 100_000_000) / iq;
-    let def_raw_e6 = (100_000_000 - raw_def_e6 * 12).clamp(0, 100_000_000);
+    let def_raw_e6 = clamp_e6_by_def(
+        100_000_000 - (raw_def_e6 * def_factor_e4) / 10_000,
+        def_def,
+    );
 
     let clean_fpy = (total_iqty - total_dqty).max(0);
     let fpy_e2 = pct_i128_e2(i128::from(clean_fpy), iq);
-    let fpy_raw_e6 = (fpy_e2 * 10_000).clamp(0, 100_000_000);
+    let fpy_raw_e6 = clamp_e6_by_def(fpy_e2 * 10_000, fpy_def);
 
     let raw_rwk_e6 = (i128::from(total_rqty) * 100_000_000) / iq;
-    let rwk_raw_e6 = (100_000_000 - raw_rwk_e6 * 10).clamp(0, 100_000_000);
+    let rwk_raw_e6 = clamp_e6_by_def(
+        100_000_000 - (raw_rwk_e6 * rwk_factor_e4) / 10_000,
+        rwk_def,
+    );
 
-    let w_def_e4 = (def_raw_e6 * 5000) / 1_000_000;
-    let w_fpy_e4 = (fpy_raw_e6 * 3000) / 1_000_000;
-    let w_rwk_e4 = (rwk_raw_e6 * 2000) / 1_000_000;
+    let w_def_e4 = (def_raw_e6 * def_def.map_or(5000, |d| d.weight_e2)) / 1_000_000;
+    let w_fpy_e4 = (fpy_raw_e6 * fpy_def.map_or(3000, |d| d.weight_e2)) / 1_000_000;
+    let w_rwk_e4 = (rwk_raw_e6 * rwk_def.map_or(2000, |d| d.weight_e2)) / 1_000_000;
     let weighted_e4 = (w_def_e4 + w_fpy_e4 + w_rwk_e4).clamp(0, 1_000_000);
 
     Ok(LineQcSummary {
@@ -1235,12 +1322,14 @@ async fn evaluate_line_non_smv(
 
     let start_str = start.format("%Y-%m-%d").to_string();
     let end_str = end.format("%Y-%m-%d").to_string();
+    let dept_ids_json = serde_json::to_string(&att.department_ids)?;
 
     let rows = db::query!(
         "SELECT department_id, employee_id, stage, TO_CHAR(inspection_date, 'YYYY-MM-DD') AS idate_str,
                 inspection_qty, defect_qty, rework_qty
          FROM line_qc_inspections
-         WHERE inspection_date >= CAST({start_str} AS date)
+         WHERE department_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({dept_ids_json} AS jsonb)))
+           AND inspection_date >= CAST({start_str} AS date)
            AND inspection_date <= CAST({end_str} AS date)
            AND (employee_id IS NULL OR employee_id = {employee_id})
          ORDER BY inspection_date ASC"
@@ -1277,32 +1366,57 @@ async fn evaluate_line_non_smv(
 
     let fin_checked: i64 = all_matched
         .iter()
-        .filter(|m| m.stage == "finishing")
+        .filter(|m| m.stage == "finishing" && m.employee_id.is_none())
         .map(|m| m.iqty)
         .sum();
     let fin_defect: i64 = all_matched
         .iter()
-        .filter(|m| m.stage == "finishing")
+        .filter(|m| m.stage == "finishing" && m.employee_id.is_none())
         .map(|m| m.dqty)
         .sum();
     let end_checked: i64 = all_matched
         .iter()
-        .filter(|m| m.stage == "endline")
+        .filter(|m| m.stage == "endline" && m.employee_id.is_none())
         .map(|m| m.iqty)
         .sum();
     let end_defect: i64 = all_matched
         .iter()
-        .filter(|m| m.stage == "endline")
+        .filter(|m| m.stage == "endline" && m.employee_id.is_none())
         .map(|m| m.dqty)
         .sum();
     let use_finishing_primary = fin_checked > 0;
+    // Prevent double-counting per-employee inline rows on top of line-level finishing/endline totals on the same day.
+    let line_level_days: HashSet<(i64, String)> = all_matched
+        .iter()
+        .filter(|m| m.employee_id.is_none() && (!use_finishing_primary || m.stage == "finishing"))
+        .map(|m| (m.dept_id, m.date.clone()))
+        .collect();
     let matched: Vec<MatchedLineQc> = if use_finishing_primary {
         all_matched
             .into_iter()
-            .filter(|m| m.stage == "finishing" || m.employee_id.is_some())
+            .filter(|m| {
+                (m.stage == "finishing" && m.employee_id.is_none())
+                    || (m.employee_id.is_some() && !line_level_days.contains(&(m.dept_id, m.date.clone())))
+            })
             .collect()
     } else {
+        // When no finishing data exists, prefer line-level endline/final_aql on days that have it,
+        // and include per-employee inline only on days without line-level totals.
+        let endline_days: HashSet<(i64, String)> = all_matched
+            .iter()
+            .filter(|m| m.employee_id.is_none() && m.stage == "endline")
+            .map(|m| (m.dept_id, m.date.clone()))
+            .collect();
         all_matched
+            .into_iter()
+            .filter(|m| {
+                if m.employee_id.is_some() {
+                    !line_level_days.contains(&(m.dept_id, m.date.clone()))
+                } else {
+                    !(m.stage != "endline" && endline_days.contains(&(m.dept_id, m.date.clone())))
+                }
+            })
+            .collect()
     };
 
     let total_iqty: i64 = matched.iter().map(|m| m.iqty).sum();

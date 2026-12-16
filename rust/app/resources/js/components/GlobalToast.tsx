@@ -1,4 +1,4 @@
-import { usePage } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -48,6 +48,13 @@ export default function GlobalToast() {
     const seqRef = useRef(1);
     const timersRef = useRef<Map<number, number>>(new Map());
     const lastKeyRef = useRef<string>('');
+    const [visitTick, setVisitTick] = useState(0);
+
+    useEffect(() => {
+        return router.on('navigate', () => {
+            setVisitTick((n) => n + 1);
+        });
+    }, []);
 
     const dismiss = useCallback((id: number) => {
         const t = timersRef.current.get(id);
@@ -90,7 +97,7 @@ export default function GlobalToast() {
     })();
 
     useEffect(() => {
-        const key = JSON.stringify([page.url, flashToast, flashSuccess, flashError, flashWarning, firstError]);
+        const key = JSON.stringify([visitTick, page.url, flashToast, flashSuccess, flashError, flashWarning, firstError]);
         if (key === lastKeyRef.current) return;
         lastKeyRef.current = key;
 
@@ -104,7 +111,7 @@ export default function GlobalToast() {
             pushToast('error', 'Validasi Gagal', `${firstError}${extra}`);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [page.url, flashToast, flashSuccess, flashError, flashWarning, firstError]);
+    }, [visitTick, page.url, flashToast, flashSuccess, flashError, flashWarning, firstError]);
 
     useEffect(() => {
         const timers = timersRef.current;

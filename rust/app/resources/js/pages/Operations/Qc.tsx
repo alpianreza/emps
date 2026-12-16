@@ -18,7 +18,7 @@ import OpScoreBoard, {
 } from '../../components/OpScoreBoard';
 import PeriodFilterBar from '../../components/PeriodFilterBar';
 import StyleDropdown from '../../components/StyleDropdown';
-import { formatDateId } from '../../lib/dateFormat';
+import { formatDateId, todayIsoLocal } from '../../lib/dateFormat';
 import { useImportProgress } from '../../lib/useImportProgress';
 
 interface ProdLineOption {
@@ -173,7 +173,7 @@ interface PageProps {
     [key: string]: unknown;
 }
 
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = todayIsoLocal();
 
 export default function QcPage({
     canManage,
@@ -211,10 +211,18 @@ export default function QcPage({
     // QC Daily Defect (Finishing / Endline) Excel Importer state
     const [importQcModal, setImportQcModal] = useState(false);
     const [importQcFile, setImportQcFile] = useState<File | null>(null);
+    const [importQcFileKey, setImportQcFileKey] = useState(0);
     const [importQcStage, setImportQcStage] = useState<'auto' | 'finishing' | 'endline'>('auto');
     const [importFilterMonthOnly, setImportFilterMonthOnly] = useState(false);
     const [importingQc, setImportingQc] = useState(false);
     const importProg = useImportProgress();
+
+    function closeImportQcModal() {
+        if (importingQc) return;
+        setImportQcModal(false);
+        setImportQcFile(null);
+        setImportQcFileKey((k) => k + 1);
+    }
 
     function submitQcDefectImport(e: FormEvent) {
         e.preventDefault();
@@ -247,6 +255,7 @@ export default function QcPage({
             onSuccess: () => {
                 setImportQcModal(false);
                 setImportQcFile(null);
+                setImportQcFileKey((k) => k + 1);
             },
             onFinish: () => {
                 setImportingQc(false);
@@ -1961,7 +1970,7 @@ export default function QcPage({
             {/* MODAL: Import Daily Defect QC Finishing / Endline (.xlsx) */}
             <Modal
                 open={importQcModal}
-                onClose={() => !importingQc && setImportQcModal(false)}
+                onClose={closeImportQcModal}
                 size="md"
                 title="Impor Laporan Cacat Harian QC (.xlsx)"
                 subtitle="QC Finishing otomatis memperbarui output bersih Produksi dan style. QC Endline disimpan terpisah untuk perbandingan selisih ironing/WIP. Sheet rekap (WEEKLY/MONTHLY) dilewati otomatis."
@@ -1998,12 +2007,16 @@ export default function QcPage({
                             Berkas Excel Daily Defect QC (.xlsx / .xls) *
                         </label>
                         <input
+                            key={importQcFileKey}
                             type="file"
                             required
                             accept=".xlsx,.xls"
                             onChange={(e) => setImportQcFile(e.target.files?.[0] ?? null)}
                             className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs file:mr-3 file:rounded-md file:border-0 file:bg-[#EEF4FC] file:px-3 file:py-1 file:text-xs file:font-semibold file:text-[#1E4D8C]"
                         />
+                        {errors.qc_file && (
+                            <p className="mt-1.5 text-xs text-red-600">{errors.qc_file}</p>
+                        )}
                     </div>
 
                     <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 cursor-pointer">
@@ -2024,7 +2037,7 @@ export default function QcPage({
                         <button
                             type="button"
                             disabled={importingQc}
-                            onClick={() => setImportQcModal(false)}
+                            onClick={closeImportQcModal}
                             className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                         >
                             Batal

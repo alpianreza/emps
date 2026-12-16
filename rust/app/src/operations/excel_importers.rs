@@ -377,6 +377,12 @@ fn extract_sheet_day(sheet_name: &str) -> Option<u32> {
     if digits.is_empty() || digits.len() > 2 {
         return None;
     }
+    // Reject MM-DD / DD-MM / DD/MM / DD.MM sheet names so month-day titles are never treated as bare day numbers.
+    if let Some(next_ch) = trimmed.chars().nth(digits.len())
+        && matches!(next_ch, '-' | '/' | '.')
+    {
+        return None;
+    }
     let day = digits.parse::<u32>().ok()?;
     if (1..=31).contains(&day) { Some(day) } else { None }
 }
@@ -536,6 +542,10 @@ pub fn parse_weekly_target_bytes(
                     let h_cell = h_row.and_then(|hr| hr.get(ci)).map(|s| s.as_str()).unwrap_or("");
 
                     let raw_target_slot = parse_positive_int(t_cell);
+                    // Explicit jam = 0 means line did not run that day; do not silently substitute 24 slots.
+                    if parse_nonneg_int(j_cell) == Some(0) {
+                        continue;
+                    }
                     let parsed_slots = parse_positive_int(j_cell)
                         .and_then(|v| i16::try_from(v).ok())
                         .unwrap_or(DEFAULT_TIME_SLOTS);
@@ -924,8 +934,15 @@ pub fn parse_qc_defect_bytes(
     for cand in candidates {
         let sheet_day = extract_sheet_day(&cand.name);
         let resolved_date = match (cand.b2_date, sheet_day, majority_ym) {
-            (Some(b2), Some(sday), Some((my, mm))) if b2.day() != sday || b2.year() != my || b2.month() != mm => {
-                if let Some(fixed) = NaiveDate::from_ymd_opt(my, mm, sday) {
+            (Some(b2), Some(sday), Some((my, mm))) if b2.day() != sday => {
+                // Only override B2 when the sheet day disagrees with B2 (classic copy-paste template typo),
+                // preserving valid cross-month sheets whose B2 day already matches the sheet name!
+                let (ty, tm) = if (b2.year(), b2.month()) != (my, mm) {
+                    (my, mm)
+                } else {
+                    (b2.year(), b2.month())
+                };
+                if let Some(fixed) = NaiveDate::from_ymd_opt(ty, tm, sday) {
                     push_unique_warning(
                         &mut warnings,
                         format!(
@@ -1330,9 +1347,10 @@ pub async fn import_weekly_target_bytes_with_progress(
             "SELECT department_id,
                     TO_CHAR(inspection_date, 'YYYY-MM-DD') AS d,
                     COALESCE(SUM(inspection_qty), 0)::int AS total_qty,
-                    MAX(style_code) AS style_code
+                    LEFT(STRING_AGG(DISTINCT NULLIF(TRIM(style_code), ''), ' / ' ORDER BY NULLIF(TRIM(style_code), '')), 60) AS style_code
              FROM line_qc_inspections
              WHERE stage = 'finishing'
+               AND employee_id IS NULL
                AND inspection_date >= CAST({min_s} AS date)
                AND inspection_date <= CAST({max_s} AS date)
              GROUP BY department_id, inspection_date"
@@ -1353,114 +1371,139 @@ pub async fn import_weekly_target_bytes_with_progress(
     }
 
     let total = resolved_rows.len();
-    let mut targets_saved = 0usize;
-    let mut production_records_updated = 0usize;
-    let mut production_records_created_from_finishing = 0usize;
-    let mut lines_imported: BTreeSet<String> = BTreeSet::new();
-    let mut min_date: Option<NaiveDate> = None;
-    let mut max_date: Option<NaiveDate> = None;
     let source_fn: String = filename.chars().take(255).collect();
+    let progress_key_owned = progress_key.map(str::to_string);
 
-    for (idx, (dept, entry)) in resolved_rows.into_iter().enumerate() {
-        let did = dept.id;
-        let date_str = entry.target_date.format("%Y-%m-%d").to_string();
-        let tps = entry.target_per_slot;
-        let slots = entry.time_slots;
-        let daily_target = entry.daily_target_output;
-        let style_note = entry.style_note.clone();
+    let (
+        targets_saved,
+        production_records_updated,
+        production_records_created_from_finishing,
+        lines_imported,
+        min_date,
+        max_date,
+    ) = db::transaction(async move |tx| {
+        let mut targets_saved = 0usize;
+        let mut production_records_updated = 0usize;
+        let mut production_records_created_from_finishing = 0usize;
+        let mut lines_imported: BTreeSet<String> = BTreeSet::new();
+        let mut min_date: Option<NaiveDate> = None;
+        let mut max_date: Option<NaiveDate> = None;
 
-        db::query!(
-            "INSERT INTO line_production_targets
-                (department_id, target_date, target_per_slot, time_slots, daily_target_output,
-                 style_note, source_filename, imported_by, created_at, updated_at)
-             VALUES
-                ({did}, CAST({date_str} AS date), {tps}, {slots}, {daily_target},
-                 {style_note}, {source_fn}, {actor_id}, NOW(), NOW())
-             ON CONFLICT (department_id, target_date) DO UPDATE SET
-                target_per_slot = EXCLUDED.target_per_slot,
-                time_slots = EXCLUDED.time_slots,
-                daily_target_output = EXCLUDED.daily_target_output,
-                style_note = EXCLUDED.style_note,
-                source_filename = EXCLUDED.source_filename,
-                imported_by = EXCLUDED.imported_by,
-                updated_at = NOW()"
-        )
-        .insert()
-        .await?;
+        for (idx, (dept, entry)) in resolved_rows.into_iter().enumerate() {
+            let did = dept.id;
+            let date_str = entry.target_date.format("%Y-%m-%d").to_string();
+            let tps = entry.target_per_slot;
+            let slots = entry.time_slots;
+            let daily_target = entry.daily_target_output;
+            let style_note = entry.style_note.clone();
 
-        targets_saved += 1;
-        lines_imported.insert(dept.code.clone());
-        min_date = Some(min_date.map_or(entry.target_date, |m| m.min(entry.target_date)));
-        max_date = Some(max_date.map_or(entry.target_date, |m| m.max(entry.target_date)));
-
-        // Auto-sync line_production_records
-        let existing_prod_id: Option<i64> = db::query!(
-            "SELECT id FROM line_production_records
-             WHERE department_id = {did}
-               AND record_date = CAST({date_str} AS date)
-             ORDER BY CASE WHEN output_source = 'qc_finishing' THEN 0 ELSE 1 END, id DESC
-             LIMIT 1"
-        )
-        .scalar()
-        .await?;
-
-        if let Some(prod_id) = existing_prod_id {
-            let sync_note_opt = style_note
-                .as_ref()
-                .map(|sn| format!("Target harian {tps}×{slots}={daily_target} pcs (Catatan: {sn})"));
             db::query!(
-                "UPDATE line_production_records
-                 SET target_output = {daily_target},
-                     target_per_slot = {tps},
-                     time_slots = {slots},
-                     notes = CASE
-                         WHEN notes ILIKE '%Menunggu impor Weekly Target%' THEN COALESCE({sync_note_opt}, 'Disinkronkan otomatis dari QC Finishing & Weekly Target')
-                         ELSE notes
-                     END,
-                     updated_at = NOW()
-                 WHERE id = {prod_id}"
-            )
-            .update()
-            .await?;
-            production_records_updated += 1;
-        } else if let Some((fin_qty, fin_style)) = finishing_agg.get(&(did, entry.target_date)) {
-            let (std_mp, act_mp) = mp_cache.get(did, entry.target_date);
-            let act_out = *fin_qty;
-            let st_opt = fin_style.clone();
-            let note_str = match &style_note {
-                Some(sn) => format!("Disinkronkan otomatis dari QC Finishing & Weekly Target (Catatan: {sn})"),
-                None => "Disinkronkan otomatis dari QC Finishing & Weekly Target".to_string(),
-            };
-            db::query!(
-                "INSERT INTO line_production_records
-                    (department_id, style_code, record_date, target_output, actual_output,
-                     target_per_slot, time_slots, output_source,
-                     standard_manpower, actual_manpower, standard_working_minutes, actual_working_minutes,
-                     rework_qty, notes, recorded_by, created_at, updated_at)
+                tx,
+                "INSERT INTO line_production_targets
+                    (department_id, target_date, target_per_slot, time_slots, daily_target_output,
+                     style_note, source_filename, imported_by, created_at, updated_at)
                  VALUES
-                    ({did}, {st_opt}, CAST({date_str} AS date), {daily_target}, {act_out},
-                     {tps}, {slots}, 'qc_finishing',
-                     {std_mp}, {act_mp}, 480, 480,
-                     0, {note_str}, {actor_id}, NOW(), NOW())"
+                    ({did}, CAST({date_str} AS date), {tps}, {slots}, {daily_target},
+                     {style_note}, {source_fn}, {actor_id}, NOW(), NOW())
+                 ON CONFLICT (department_id, target_date) DO UPDATE SET
+                    target_per_slot = EXCLUDED.target_per_slot,
+                    time_slots = EXCLUDED.time_slots,
+                    daily_target_output = EXCLUDED.daily_target_output,
+                    style_note = EXCLUDED.style_note,
+                    source_filename = EXCLUDED.source_filename,
+                    imported_by = EXCLUDED.imported_by,
+                    updated_at = NOW()"
             )
             .insert()
             .await?;
-            production_records_created_from_finishing += 1;
+
+            targets_saved += 1;
+            lines_imported.insert(dept.code.clone());
+            min_date = Some(min_date.map_or(entry.target_date, |m| m.min(entry.target_date)));
+            max_date = Some(max_date.map_or(entry.target_date, |m| m.max(entry.target_date)));
+
+            // Auto-sync line_production_records (avoid duplicating or silently leaving stale rows)
+            let existing_prod_id: Option<i64> = db::query!(
+                tx,
+                "SELECT id FROM line_production_records
+                 WHERE department_id = {did}
+                   AND record_date = CAST({date_str} AS date)
+                 ORDER BY CASE WHEN output_source = 'qc_finishing' THEN 0 ELSE 1 END, id DESC
+                 LIMIT 1"
+            )
+            .scalar()
+            .await?;
+
+            if let Some(prod_id) = existing_prod_id {
+                let sync_note_opt = style_note
+                    .as_ref()
+                    .map(|sn| format!("Target harian {tps}×{slots}={daily_target} pcs (Catatan: {sn})"));
+                db::query!(
+                    tx,
+                    "UPDATE line_production_records
+                     SET target_output = {daily_target},
+                         target_per_slot = {tps},
+                         time_slots = {slots},
+                         notes = CASE
+                             WHEN notes ILIKE '%Menunggu impor Weekly Target%' THEN COALESCE({sync_note_opt}, 'Disinkronkan otomatis dari QC Finishing & Weekly Target')
+                             ELSE notes
+                         END,
+                         updated_at = NOW()
+                     WHERE id = {prod_id}"
+                )
+                .update()
+                .await?;
+                production_records_updated += 1;
+            } else if let Some((fin_qty, fin_style)) = finishing_agg.get(&(did, entry.target_date)) {
+                let (std_mp, act_mp) = mp_cache.get(did, entry.target_date);
+                let act_out = *fin_qty;
+                let st_opt = fin_style.clone();
+                let note_str = match &style_note {
+                    Some(sn) => format!("Disinkronkan otomatis dari QC Finishing & Weekly Target (Catatan: {sn})"),
+                    None => "Disinkronkan otomatis dari QC Finishing & Weekly Target".to_string(),
+                };
+                db::query!(
+                    tx,
+                    "INSERT INTO line_production_records
+                        (department_id, style_code, record_date, target_output, actual_output,
+                         target_per_slot, time_slots, output_source,
+                         standard_manpower, actual_manpower, standard_working_minutes, actual_working_minutes,
+                         rework_qty, notes, recorded_by, created_at, updated_at)
+                     VALUES
+                        ({did}, {st_opt}, CAST({date_str} AS date), {daily_target}, {act_out},
+                         {tps}, {slots}, 'qc_finishing',
+                         {std_mp}, {act_mp}, 480, 480,
+                         0, {note_str}, {actor_id}, NOW(), NOW())"
+                )
+                .insert()
+                .await?;
+                production_records_created_from_finishing += 1;
+            }
+
+            if idx % 20 == 0 || idx + 1 == total {
+                let pct = 35 + (((idx + 1) * 60) / total.max(1)) as u8;
+                report_job_progress(
+                    progress_key_owned.as_deref(),
+                    pct.min(95),
+                    idx + 1,
+                    total,
+                    Some(format!("{} · {}", dept.code, date_str)),
+                    "running",
+                    format!("Menyimpan target harian ({}/{})...", idx + 1, total),
+                );
+            }
         }
 
-        if idx % 20 == 0 || idx + 1 == total {
-            let pct = 35 + (((idx + 1) * 60) / total.max(1)) as u8;
-            report_job_progress(
-                progress_key,
-                pct.min(95),
-                idx + 1,
-                total,
-                Some(format!("{} · {}", dept.code, date_str)),
-                "running",
-                format!("Menyimpan target harian ({}/{})...", idx + 1, total),
-            );
-        }
-    }
+        Ok((
+            targets_saved,
+            production_records_updated,
+            production_records_created_from_finishing,
+            lines_imported,
+            min_date,
+            max_date,
+        ))
+    })
+    .await?;
 
     let report = WeeklyTargetImportReport {
         filename: filename.to_string(),
@@ -1646,213 +1689,268 @@ pub async fn import_qc_defect_bytes_with_progress(
     }
 
     let total_groups = grouped.len();
-    let mut inspections_saved = 0usize;
-    let mut production_synced = 0usize;
-    let mut production_waiting_target = 0usize;
-    let mut total_checked_qty: i64 = 0;
-    let mut total_defect_qty: i64 = 0;
-    let mut unique_styles: BTreeSet<String> = BTreeSet::new();
-    let mut lines_imported: BTreeSet<String> = BTreeSet::new();
-    let mut min_date: Option<NaiveDate> = None;
-    let mut max_date: Option<NaiveDate> = None;
+    let stage_tx = stage.clone();
+    let progress_key_owned = progress_key.map(str::to_string);
 
-    for (idx, ((did, insp_date), (dept, day_entries))) in grouped.into_iter().enumerate() {
-        let date_str = insp_date.format("%Y-%m-%d").to_string();
+    let (
+        inspections_saved,
+        production_synced,
+        production_waiting_target,
+        total_checked_qty,
+        total_defect_qty,
+        unique_styles,
+        lines_imported,
+        min_date,
+        max_date,
+    ) = db::transaction(async move |tx| {
+        let mut inspections_saved = 0usize;
+        let mut production_synced = 0usize;
+        let mut production_waiting_target = 0usize;
+        let mut total_checked_qty: i64 = 0;
+        let mut total_defect_qty: i64 = 0;
+        let mut unique_styles: BTreeSet<String> = BTreeSet::new();
+        let mut lines_imported: BTreeSet<String> = BTreeSet::new();
+        let mut min_date: Option<NaiveDate> = None;
+        let mut max_date: Option<NaiveDate> = None;
 
-        // Idempotently replace only rows of this exact stage for (department_id, inspection_date)
-        db::query!(
-            "DELETE FROM line_qc_inspections
-             WHERE department_id = {did}
-               AND inspection_date = CAST({date_str} AS date)
-               AND stage = {stage}
-               AND employee_id IS NULL"
-        )
-        .delete()
-        .await?;
+        for (idx, ((did, insp_date), (dept, day_entries))) in grouped.into_iter().enumerate() {
+            let date_str = insp_date.format("%Y-%m-%d").to_string();
 
-        let mut day_checked_sum: i32 = 0;
-        let mut day_styles: Vec<String> = Vec::new();
-        let mut day_tags: Vec<String> = Vec::new();
-
-        for entry in day_entries {
-            let iqty = entry.checked_qty;
-            let dqty = entry.total_defect_qty;
-            let st_code = entry.style_code.clone();
-            if let Some(ref sc) = st_code {
-                unique_styles.insert(sc.clone());
-                if !day_styles.contains(sc) {
-                    day_styles.push(sc.clone());
-                }
-            }
-            if let Some(ref tg) = entry.style_tag
-                && !day_tags.contains(tg)
-            {
-                day_tags.push(tg.clone());
-            }
-
-            let breakdown_val = serde_json::to_value(&entry.breakdown).unwrap_or_else(|_| json!([]));
-            let breakdown_str = breakdown_val.to_string();
-            let note_str = match &entry.style_tag {
-                Some(tg) => format!(
-                    "Impor Excel QC {} (Sheet {}, Tag: {})",
-                    if is_finishing { "Finishing" } else { "Endline" },
-                    entry.sheet_name,
-                    tg
-                ),
-                None => format!(
-                    "Impor Excel QC {} (Sheet {})",
-                    if is_finishing { "Finishing" } else { "Endline" },
-                    entry.sheet_name
-                ),
-            };
-
+            // Idempotently replace only imported / zero-rework rows of this exact stage for (department_id, inspection_date),
+            // preserving any manual line QC rows carrying rework_qty > 0.
             db::query!(
-                "INSERT INTO line_qc_inspections
-                    (department_id, style_code, inspection_date, stage,
-                     inspection_qty, defect_qty, rework_qty, defect_breakdown_json,
-                     inspector_id, notes, created_at, updated_at)
-                 VALUES
-                    ({did}, {st_code}, CAST({date_str} AS date), {stage},
-                     {iqty}, {dqty}, 0, CAST({breakdown_str} AS json),
-                     {actor_id}, {note_str}, NOW(), NOW())"
-            )
-            .insert()
-            .await?;
-
-            inspections_saved += 1;
-            day_checked_sum = day_checked_sum.saturating_add(iqty);
-            total_checked_qty += i64::from(iqty);
-            total_defect_qty += i64::from(dqty);
-        }
-
-        lines_imported.insert(dept.code.clone());
-        min_date = Some(min_date.map_or(insp_date, |m| m.min(insp_date)));
-        max_date = Some(max_date.map_or(insp_date, |m| m.max(insp_date)));
-
-        // Authoritative clean output sync: ONLY when stage == "finishing"
-        if is_finishing && day_checked_sum > 0 {
-            let (std_mp, act_mp) = mp_cache.as_ref().map(|c| c.get(did, insp_date)).unwrap_or((1, 1));
-            let combined_style: Option<String> = if day_styles.is_empty() {
-                None
-            } else {
-                Some(day_styles.join(" / ").chars().take(60).collect())
-            };
-            let target_spec = targets_map.get(&(did, insp_date));
-
-            let existing_prod_id: Option<i64> = db::query!(
-                "SELECT id FROM line_production_records
+                tx,
+                "DELETE FROM line_qc_inspections
                  WHERE department_id = {did}
-                   AND record_date = CAST({date_str} AS date)
-                 ORDER BY CASE WHEN output_source = 'qc_finishing' THEN 0 ELSE 1 END, id DESC
-                 LIMIT 1"
+                   AND inspection_date = CAST({date_str} AS date)
+                   AND stage = {stage_tx}
+                   AND employee_id IS NULL
+                   AND (rework_qty = 0 OR notes LIKE 'Impor Excel QC %')"
             )
-            .scalar()
+            .delete()
             .await?;
 
-            if let Some(prod_id) = existing_prod_id {
-                if let Some(ts) = target_spec {
+            let mut day_checked_sum: i32 = 0;
+            let mut day_styles: Vec<String> = Vec::new();
+            let mut day_tags: Vec<String> = Vec::new();
+
+            for entry in day_entries {
+                let iqty = entry.checked_qty;
+                let dqty = entry.total_defect_qty;
+                let st_code = entry.style_code.clone();
+                if let Some(ref sc) = st_code {
+                    unique_styles.insert(sc.clone());
+                    if !day_styles.contains(sc) {
+                        day_styles.push(sc.clone());
+                    }
+                }
+                if let Some(ref tg) = entry.style_tag
+                    && !day_tags.contains(tg)
+                {
+                    day_tags.push(tg.clone());
+                }
+
+                let breakdown_val = serde_json::to_value(&entry.breakdown).unwrap_or_else(|_| json!([]));
+                let breakdown_str = breakdown_val.to_string();
+                let note_str = match &entry.style_tag {
+                    Some(tg) => format!(
+                        "Impor Excel QC {} (Sheet {}, Tag: {})",
+                        if is_finishing { "Finishing" } else { "Endline" },
+                        entry.sheet_name,
+                        tg
+                    ),
+                    None => format!(
+                        "Impor Excel QC {} (Sheet {})",
+                        if is_finishing { "Finishing" } else { "Endline" },
+                        entry.sheet_name
+                    ),
+                };
+
+                db::query!(
+                    tx,
+                    "INSERT INTO line_qc_inspections
+                        (department_id, style_code, inspection_date, stage,
+                         inspection_qty, defect_qty, rework_qty, defect_breakdown_json,
+                         inspector_id, notes, created_at, updated_at)
+                     VALUES
+                        ({did}, {st_code}, CAST({date_str} AS date), {stage_tx},
+                         {iqty}, {dqty}, 0, CAST({breakdown_str} AS json),
+                         {actor_id}, {note_str}, NOW(), NOW())"
+                )
+                .insert()
+                .await?;
+
+                inspections_saved += 1;
+                day_checked_sum = day_checked_sum.saturating_add(iqty);
+                total_checked_qty += i64::from(iqty);
+                total_defect_qty += i64::from(dqty);
+            }
+
+            lines_imported.insert(dept.code.clone());
+            min_date = Some(min_date.map_or(insp_date, |m| m.min(insp_date)));
+            max_date = Some(max_date.map_or(insp_date, |m| m.max(insp_date)));
+
+            // Authoritative clean output sync: ONLY when stage == "finishing"
+            if is_finishing && day_checked_sum > 0 {
+                let (std_mp, act_mp) = mp_cache.as_ref().map(|c| c.get(did, insp_date)).unwrap_or((1, 1));
+                let combined_style: Option<String> = if day_styles.is_empty() {
+                    None
+                } else {
+                    Some(day_styles.join(" / ").chars().take(60).collect())
+                };
+                let target_spec = targets_map.get(&(did, insp_date));
+
+                // Prefer updating an existing `qc_finishing` row (or single existing row); if multiple manual rows
+                // exist, clean up duplicate `qc_finishing` rows so day totals are never double-counted.
+                let existing_prod_rows = db::query!(
+                    tx,
+                    "SELECT id, output_source FROM line_production_records
+                     WHERE department_id = {did}
+                       AND record_date = CAST({date_str} AS date)
+                     ORDER BY CASE WHEN output_source = 'qc_finishing' THEN 0 ELSE 1 END, id DESC"
+                )
+                .select()
+                .await?;
+
+                let existing_prod_id: Option<i64> = existing_prod_rows
+                    .first()
+                    .map(|r| r.try_get::<i64>("id"))
+                    .transpose()?;
+
+                if existing_prod_rows.len() > 1 {
+                    for extra in existing_prod_rows.iter().skip(1) {
+                        let extra_id: i64 = extra.try_get("id")?;
+                        let extra_src: Option<String> = extra.try_get("output_source")?;
+                        if extra_src.as_deref() == Some("qc_finishing") {
+                            db::query!(tx, "DELETE FROM line_production_records WHERE id = {extra_id}")
+                                .delete()
+                                .await?;
+                        }
+                    }
+                }
+
+                if let Some(prod_id) = existing_prod_id {
+                    if let Some(ts) = target_spec {
+                        let tgt = ts.daily_target_output;
+                        let tps = ts.target_per_slot;
+                        let slots = ts.time_slots;
+                        db::query!(
+                            tx,
+                            "UPDATE line_production_records
+                             SET actual_output = {day_checked_sum},
+                                 target_output = {tgt},
+                                 target_per_slot = {tps},
+                                 time_slots = {slots},
+                                 style_code = COALESCE({combined_style}, style_code),
+                                 output_source = 'qc_finishing',
+                                 standard_manpower = {std_mp},
+                                 actual_manpower = {act_mp},
+                                 updated_at = NOW()
+                             WHERE id = {prod_id}"
+                        )
+                        .update()
+                        .await?;
+                    } else {
+                        db::query!(
+                            tx,
+                            "UPDATE line_production_records
+                             SET actual_output = {day_checked_sum},
+                                 style_code = COALESCE({combined_style}, style_code),
+                                 output_source = 'qc_finishing',
+                                 standard_manpower = {std_mp},
+                                 actual_manpower = {act_mp},
+                                 updated_at = NOW()
+                             WHERE id = {prod_id}"
+                        )
+                        .update()
+                        .await?;
+                    }
+                } else if let Some(ts) = target_spec {
                     let tgt = ts.daily_target_output;
                     let tps = ts.target_per_slot;
                     let slots = ts.time_slots;
+                    let note_str = match (&ts.style_note, day_tags.first()) {
+                        (Some(sn), Some(tg)) => {
+                            format!("Disinkronkan otomatis dari QC Finishing & Weekly Target (Tag: {tg}, Catatan: {sn})")
+                        }
+                        (Some(sn), None) => {
+                            format!("Disinkronkan otomatis dari QC Finishing & Weekly Target (Catatan: {sn})")
+                        }
+                        (None, Some(tg)) => {
+                            format!("Disinkronkan otomatis dari QC Finishing & Weekly Target (Tag: {tg})")
+                        }
+                        (None, None) => "Disinkronkan otomatis dari QC Finishing & Weekly Target".to_string(),
+                    };
                     db::query!(
-                        "UPDATE line_production_records
-                         SET actual_output = {day_checked_sum},
-                             target_output = {tgt},
-                             target_per_slot = {tps},
-                             time_slots = {slots},
-                             style_code = COALESCE({combined_style}, style_code),
-                             output_source = 'qc_finishing',
-                             standard_manpower = {std_mp},
-                             actual_manpower = {act_mp},
-                             updated_at = NOW()
-                         WHERE id = {prod_id}"
+                        tx,
+                        "INSERT INTO line_production_records
+                            (department_id, style_code, record_date, target_output, actual_output,
+                             target_per_slot, time_slots, output_source,
+                             standard_manpower, actual_manpower, standard_working_minutes, actual_working_minutes,
+                             rework_qty, notes, recorded_by, created_at, updated_at)
+                         VALUES
+                            ({did}, {combined_style}, CAST({date_str} AS date), {tgt}, {day_checked_sum},
+                             {tps}, {slots}, 'qc_finishing',
+                             {std_mp}, {act_mp}, 480, 480,
+                             0, {note_str}, {actor_id}, NOW(), NOW())"
                     )
-                    .update()
+                    .insert()
                     .await?;
                 } else {
+                    // Store target_output = 0 (waiting for Weekly Target) instead of fabricating target = actual (100% score).
+                    let note_str = "Output aktual dari QC Finishing (Menunggu impor Weekly Target)".to_string();
                     db::query!(
-                        "UPDATE line_production_records
-                         SET actual_output = {day_checked_sum},
-                             style_code = COALESCE({combined_style}, style_code),
-                             output_source = 'qc_finishing',
-                             standard_manpower = {std_mp},
-                             actual_manpower = {act_mp},
-                             updated_at = NOW()
-                         WHERE id = {prod_id}"
+                        tx,
+                        "INSERT INTO line_production_records
+                            (department_id, style_code, record_date, target_output, actual_output,
+                             output_source,
+                             standard_manpower, actual_manpower, standard_working_minutes, actual_working_minutes,
+                             rework_qty, notes, recorded_by, created_at, updated_at)
+                         VALUES
+                            ({did}, {combined_style}, CAST({date_str} AS date), 0, {day_checked_sum},
+                             'qc_finishing',
+                             {std_mp}, {act_mp}, 480, 480,
+                             0, {note_str}, {actor_id}, NOW(), NOW())"
                     )
-                    .update()
+                    .insert()
                     .await?;
+                    production_waiting_target += 1;
                 }
-            } else if let Some(ts) = target_spec {
-                let tgt = ts.daily_target_output;
-                let tps = ts.target_per_slot;
-                let slots = ts.time_slots;
-                let note_str = match (&ts.style_note, day_tags.first()) {
-                    (Some(sn), Some(tg)) => {
-                        format!("Disinkronkan otomatis dari QC Finishing & Weekly Target (Tag: {tg}, Catatan: {sn})")
-                    }
-                    (Some(sn), None) => {
-                        format!("Disinkronkan otomatis dari QC Finishing & Weekly Target (Catatan: {sn})")
-                    }
-                    (None, Some(tg)) => {
-                        format!("Disinkronkan otomatis dari QC Finishing & Weekly Target (Tag: {tg})")
-                    }
-                    (None, None) => "Disinkronkan otomatis dari QC Finishing & Weekly Target".to_string(),
-                };
-                db::query!(
-                    "INSERT INTO line_production_records
-                        (department_id, style_code, record_date, target_output, actual_output,
-                         target_per_slot, time_slots, output_source,
-                         standard_manpower, actual_manpower, standard_working_minutes, actual_working_minutes,
-                         rework_qty, notes, recorded_by, created_at, updated_at)
-                     VALUES
-                        ({did}, {combined_style}, CAST({date_str} AS date), {tgt}, {day_checked_sum},
-                         {tps}, {slots}, 'qc_finishing',
-                         {std_mp}, {act_mp}, 480, 480,
-                         0, {note_str}, {actor_id}, NOW(), NOW())"
-                )
-                .insert()
-                .await?;
-            } else {
-                let placeholder_target = day_checked_sum.max(1);
-                let note_str = "Output aktual dari QC Finishing (Menunggu impor Weekly Target)".to_string();
-                db::query!(
-                    "INSERT INTO line_production_records
-                        (department_id, style_code, record_date, target_output, actual_output,
-                         output_source,
-                         standard_manpower, actual_manpower, standard_working_minutes, actual_working_minutes,
-                         rework_qty, notes, recorded_by, created_at, updated_at)
-                     VALUES
-                        ({did}, {combined_style}, CAST({date_str} AS date), {placeholder_target}, {day_checked_sum},
-                         'qc_finishing',
-                         {std_mp}, {act_mp}, 480, 480,
-                         0, {note_str}, {actor_id}, NOW(), NOW())"
-                )
-                .insert()
-                .await?;
-                production_waiting_target += 1;
+                production_synced += 1;
             }
-            production_synced += 1;
+
+            if idx % 15 == 0 || idx + 1 == total_groups {
+                let pct = 30 + (((idx + 1) * 62) / total_groups.max(1)) as u8;
+                report_job_progress(
+                    progress_key_owned.as_deref(),
+                    pct.min(95),
+                    idx + 1,
+                    total_groups,
+                    Some(format!("{} · {}", dept.code, date_str)),
+                    "running",
+                    format!(
+                        "Menyimpan data QC {} ({}/{})...",
+                        if is_finishing { "Finishing" } else { "Endline" },
+                        idx + 1,
+                        total_groups
+                    ),
+                );
+            }
         }
 
-        if idx % 15 == 0 || idx + 1 == total_groups {
-            let pct = 30 + (((idx + 1) * 62) / total_groups.max(1)) as u8;
-            report_job_progress(
-                progress_key,
-                pct.min(95),
-                idx + 1,
-                total_groups,
-                Some(format!("{} · {}", dept.code, date_str)),
-                "running",
-                format!(
-                    "Menyimpan data QC {} ({}/{})...",
-                    if is_finishing { "Finishing" } else { "Endline" },
-                    idx + 1,
-                    total_groups
-                ),
-            );
-        }
-    }
+        Ok((
+            inspections_saved,
+            production_synced,
+            production_waiting_target,
+            total_checked_qty,
+            total_defect_qty,
+            unique_styles,
+            lines_imported,
+            min_date,
+            max_date,
+        ))
+    })
+    .await?;
 
     // Persist discovered styles cleanly into master `styles` table
     let mut styles_saved = 0usize;

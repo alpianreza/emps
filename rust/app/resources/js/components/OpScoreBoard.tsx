@@ -1,6 +1,6 @@
 import { router } from '@inertiajs/react';
 import { Search, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLiveSearch } from '../lib/useLiveSearch';
 import Modal from './Modal';
 
@@ -174,6 +174,22 @@ export default function OpScoreBoard({
     const [monthInput, setMonthInput] = useState(month);
     const [deptInput, setDeptInput] = useState(departmentId ? String(departmentId) : '');
     const [modalRow, setModalRow] = useState<OpScoreRow | null>(board.detail);
+
+    useEffect(() => {
+        setSearchInput(search);
+    }, [search]);
+
+    useEffect(() => {
+        setMonthInput(month);
+    }, [month]);
+
+    useEffect(() => {
+        setDeptInput(departmentId ? String(departmentId) : '');
+    }, [departmentId]);
+
+    useEffect(() => {
+        setModalRow(board.detail);
+    }, [board.detail]);
 
     function applyFilter(
         page = 1,

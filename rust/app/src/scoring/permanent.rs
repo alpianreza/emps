@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Duration, Months, NaiveDate};
 use laravel::db;
 use laravel::prelude::Request;
 use laravel::validation::invalid;
@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::audit;
-use crate::employee::{self, EmploymentStatus, EmploymentType, MovementType, RecordMovementPayload};
+use crate::employee::{EmploymentStatus, EmploymentType, MovementType};
 use crate::governance;
 use crate::hrd::scoring::{format_e2, format_e4, parse_e2, parse_e4, round2_from_e4, round2_from_e6};
 use crate::scoring::{
@@ -154,13 +154,14 @@ pub async fn evaluate_employee_for_period(
     actor_id: Option<i64>,
 ) -> laravel::Result<PermanentRecSummary> {
     let p_row = db::query!(
-        "SELECT code, TO_CHAR(end_date, 'YYYY-MM-DD') AS end_str
+        "SELECT code, TO_CHAR(start_date, 'YYYY-MM-DD') AS start_str, TO_CHAR(end_date, 'YYYY-MM-DD') AS end_str
          FROM assessment_periods WHERE id = {period_id} LIMIT 1"
     )
     .select_one()
     .await?
     .ok_or_else(|| laravel::abort(404))?;
     let p_code: String = p_row.try_get("code")?;
+    let start_str: String = p_row.try_get("start_str")?;
     let end_str: String = p_row.try_get("end_str")?;
     let ref_date =
         NaiveDate::parse_from_str(&end_str, "%Y-%m-%d").unwrap_or_else(|_| chrono::Local::now().date_naive());
@@ -257,7 +258,7 @@ pub async fn evaluate_employee_for_period(
            AND status = 'active'
            AND letter_type IN ('sp2', 'sp3', 'suspension')
            AND issued_date <= CAST({end_str} AS date)
-           AND (valid_until IS NULL OR valid_until >= CAST({end_str} AS date))"
+           AND (valid_until IS NULL OR valid_until >= CAST({start_str} AS date))"
     )
     .scalar()
     .await?
@@ -265,8 +266,8 @@ pub async fn evaluate_employee_for_period(
     let no_severe_sp = active_severe_sp == 0;
 
     let one_year_ago = ref_date
-        .with_year(ref_date.year() - 1)
-        .unwrap_or_else(|| ref_date - chrono::Duration::days(365));
+        .checked_sub_months(Months::new(12))
+        .unwrap_or_else(|| ref_date - Duration::days(365));
     let one_year_ago_str = one_year_ago.format("%Y-%m-%d").to_string();
     let critical_hse: i64 = db::query!(
         "SELECT COUNT(*) FROM safety_violations
@@ -346,9 +347,17 @@ pub async fn evaluate_employee_for_period(
         SystemRecommendation::BlockedIncompleteData
     } else if eligibility_passed {
         SystemRecommendation::RecommendPermanent
-    } else if cum_2dp_opt.as_deref().is_some_and(|c| parse_e2(c) >= 8000) && no_severe_sp && no_critical_hse {
+    } else if is_active_pkwt
+        && cum_2dp_opt.as_deref().is_some_and(|c| parse_e2(c) >= 8000)
+        && no_severe_sp
+        && no_critical_hse
+    {
         SystemRecommendation::RecommendWithReview
-    } else if cum_2dp_opt.as_deref().is_some_and(|c| parse_e2(c) >= 7000) {
+    } else if is_active_pkwt
+        && cum_2dp_opt.as_deref().is_some_and(|c| parse_e2(c) >= 7000)
+        && no_severe_sp
+        && no_critical_hse
+    {
         SystemRecommendation::ExtendContract
     } else {
         SystemRecommendation::NotRecommended
@@ -465,115 +474,234 @@ pub async fn record_management_decision(
         invalid!(management_decision => "Silakan pilih keputusan manajemen resmi.");
     }
 
-    let row = db::query!(
-        "SELECT kr.employee_id, kr.is_data_complete, kr.management_decision,
-                e.employee_code, e.employment_type,
-                e.department_id, e.section_id, e.position_id, e.work_location_id, e.supervisor_id
-         FROM kartap_recommendations kr
-         INNER JOIN employees e ON e.id = kr.employee_id
-         WHERE kr.id = {rec_id} LIMIT 1"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort(404))?;
-
-    let is_data_complete: bool = row.try_get("is_data_complete")?;
-    if decision == ManagementDecision::ApprovedPermanent && !is_data_complete {
-        invalid!(
-            management_decision => "Pengangkatan karyawan tetap (PKWTT) diblokir karena data penilaian karyawan belum lengkap (PENDING ASSESSMENT)."
-        );
-    }
-
-    let emp_id: i64 = row.try_get("employee_id")?;
-    let emp_code: String = row.try_get("employee_code")?;
-    let cur_emp_type: String = row.try_get("employment_type")?;
-    let old_decision: String = row.try_get("management_decision")?;
-
     let clean_notes = decision_notes.trim().to_string();
-    let mut clean_decree = decree_number
+    let initial_decree = decree_number
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_uppercase);
     let dec_str = decision.as_str().to_string();
+    let notes_tx = clean_notes.clone();
+    let decree_tx = initial_decree.clone();
+    let dec_str_tx = dec_str.clone();
 
-    db::query!(
-        "UPDATE kartap_recommendations
-         SET management_decision = {dec_str},
-             decided_by = {actor_id},
-             decided_at = NOW(),
-             decision_notes = {clean_notes},
-             decree_number = {clean_decree},
-             updated_at = NOW()
-         WHERE id = {rec_id}"
-    )
-    .update()
-    .await?;
-
-    let mut converted = false;
-    if decision == ManagementDecision::ApprovedPermanent && execute_pkwtt_conversion && cur_emp_type != "pkwtt" {
-        let today = chrono::Local::now().date_naive();
-        let sk_number = clean_decree
-            .clone()
-            .unwrap_or_else(|| format!("SK-PKWTT-{}-{emp_code}", today.format("%Y")));
-
-        employee::record_movement(
-            emp_id,
-            RecordMovementPayload {
-                movement_type: MovementType::KartapConversion,
-                effective_date: today,
-                to_department_id: Some(row.try_get("department_id")?),
-                to_section_id: Some(row.try_get("section_id")?),
-                to_position_id: Some(row.try_get("position_id")?),
-                to_work_location_id: Some(row.try_get("work_location_id")?),
-                to_employment_status: Some(EmploymentStatus::Active),
-                to_employment_type: Some(EmploymentType::Pkwtt),
-                to_supervisor_id: Some(row.try_get("supervisor_id")?),
-                decree_number: Some(sk_number.clone()),
-                reason: format!("Pengangkatan karyawan tetap (PKWTT) disetujui manajemen: {clean_notes}"),
-            },
-            actor_id,
-            request,
+    let (old_decision, final_decree, converted, mov_audit) = db::transaction(async move |tx| {
+        let row = db::query!(
+            tx,
+            "SELECT kr.employee_id, kr.is_data_complete, kr.management_decision,
+                    e.employee_code, e.employment_type, e.employment_status, e.deleted_at,
+                    e.department_id, e.section_id, e.position_id, e.work_location_id, e.supervisor_id
+             FROM kartap_recommendations kr
+             INNER JOIN employees e ON e.id = kr.employee_id
+             WHERE kr.id = {rec_id}
+             FOR UPDATE OF kr, e"
         )
-        .await?;
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
 
-        let base_cnum = format!("PKWTT-{emp_code}-{}", today.format("%Y%m"));
-        let existing_cnt: i64 =
-            db::query!("SELECT COUNT(*) FROM employee_contracts WHERE contract_number = {base_cnum}")
-                .scalar()
-                .await?
-                .unwrap_or(0);
-        let c_num = if existing_cnt > 0 {
-            format!("{base_cnum}-{}", chrono::Local::now().format("%H%M%S"))
-        } else {
-            base_cnum
-        };
-        let t_str = today.format("%Y-%m-%d").to_string();
-        let c_notes = format!("Konversi resmi menjadi Karyawan Tetap (PKWTT) berdasarkan {sk_number}.");
+        let is_data_complete: bool = row.try_get("is_data_complete")?;
+        if decision == ManagementDecision::ApprovedPermanent && !is_data_complete {
+            invalid!(
+                management_decision => "Pengangkatan karyawan tetap (PKWTT) diblokir karena data penilaian karyawan belum lengkap (PENDING ASSESSMENT)."
+            );
+        }
 
-        db::query!(
-            "INSERT INTO employee_contracts
-                (employee_id, contract_number, contract_type, start_date, end_date, status, notes, created_by, created_at, updated_at)
-             VALUES
-                ({emp_id}, {c_num}, 'pkwtt', CAST({t_str} AS date), NULL, 'active', {c_notes}, {actor_id}, NOW(), NOW())"
-        )
-        .insert()
-        .await?;
+        let emp_id: i64 = row.try_get("employee_id")?;
+        let emp_code: String = row.try_get("employee_code")?;
+        let cur_emp_type: String = row.try_get("employment_type")?;
+        let cur_emp_status: String = row.try_get("employment_status")?;
+        let deleted_at: Option<laravel::time::Timestamp> = row.try_get("deleted_at")?;
+        let old_decision: String = row.try_get("management_decision")?;
 
-        if clean_decree.is_none() {
-            clean_decree = Some(sk_number.clone());
+        if decision == ManagementDecision::ApprovedPermanent && execute_pkwtt_conversion {
+            if deleted_at.is_some() || cur_emp_status != "active" {
+                invalid!(
+                    management_decision => "Konversi PKWTT ditolak karena status karyawan tidak lagi aktif."
+                );
+            }
+            if old_decision == "approved_permanent" && cur_emp_type == "pkwtt" {
+                invalid!(
+                    management_decision => "Pengangkatan PKWTT untuk rekomendasi ini sudah pernah diproses sebelumnya."
+                );
+            }
+        }
+
+        let mut clean_decree = decree_tx;
+        let mut converted = false;
+        let mut mov_audit_info: Option<(i64, String, String, Value, Value)> = None;
+
+        if decision == ManagementDecision::ApprovedPermanent && execute_pkwtt_conversion && cur_emp_type != "pkwtt" {
+            let today = chrono::Local::now().date_naive();
+            let sk_number = clean_decree
+                .clone()
+                .unwrap_or_else(|| format!("SK-PKWTT-{}-{emp_code}", today.format("%Y")));
+            let cur_dept: i64 = row.try_get("department_id")?;
+            let cur_sec: Option<i64> = row.try_get("section_id")?;
+            let cur_pos: i64 = row.try_get("position_id")?;
+            let cur_loc: i64 = row.try_get("work_location_id")?;
+            let cur_sup: Option<i64> = row.try_get("supervisor_id")?;
+
+            let current_mov = db::query!(
+                tx,
+                "SELECT id, TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff
+                 FROM employee_movements
+                 WHERE employee_id = {emp_id} AND end_date IS NULL
+                 ORDER BY effective_date DESC, id DESC
+                 LIMIT 1
+                 FOR UPDATE"
+            )
+            .select_one()
+            .await?;
+
+            let mut eff_date = today;
+            if let Some(cm) = current_mov {
+                let cm_id: i64 = cm.try_get("id")?;
+                let cm_eff_s: String = cm.try_get("eff")?;
+                if let Ok(cm_eff) = NaiveDate::parse_from_str(&cm_eff_s, "%Y-%m-%d") {
+                    if eff_date < cm_eff {
+                        eff_date = cm_eff;
+                    }
+                    let closing = (eff_date - Duration::days(1)).max(cm_eff);
+                    let closing_str = closing.format("%Y-%m-%d").to_string();
+                    db::query!(
+                        tx,
+                        "UPDATE employee_movements SET end_date = CAST({closing_str} AS date), updated_at = NOW() WHERE id = {cm_id}"
+                    )
+                    .update()
+                    .await?;
+                }
+            }
+
+            let eff_str = eff_date.format("%Y-%m-%d").to_string();
+            let mov_type = MovementType::KartapConversion.as_str();
+            let mov_reason = format!("Pengangkatan karyawan tetap (PKWTT) disetujui manajemen: {notes_tx}");
+            let m_row = db::query!(
+                tx,
+                "INSERT INTO employee_movements (
+                    employee_id, movement_type, effective_date, end_date,
+                    from_department_id, to_department_id,
+                    from_section_id, to_section_id,
+                    from_position_id, to_position_id,
+                    from_work_location_id, to_work_location_id,
+                    from_employment_status, to_employment_status,
+                    from_employment_type, to_employment_type,
+                    from_supervisor_id, to_supervisor_id,
+                    decree_number, reason, approved_by, created_by, created_at, updated_at
+                 ) VALUES (
+                    {emp_id}, {mov_type}, CAST({eff_str} AS date), NULL,
+                    {cur_dept}, {cur_dept},
+                    {cur_sec}, {cur_sec},
+                    {cur_pos}, {cur_pos},
+                    {cur_loc}, {cur_loc},
+                    {cur_emp_status}, 'active',
+                    {cur_emp_type}, 'pkwtt',
+                    {cur_sup}, {cur_sup},
+                    {sk_number}, {mov_reason}, {actor_id}, {actor_id}, NOW(), NOW()
+                 ) RETURNING id"
+            )
+            .select_one()
+            .await?
+            .expect("movement id");
+            let mov_id: i64 = m_row.try_get("id")?;
+
+            // Update employee to PKWTT and clear contract_end (permanent has no expiry date!)
             db::query!(
-                "UPDATE kartap_recommendations SET decree_number = {sk_number}, updated_at = NOW() WHERE id = {rec_id}"
+                tx,
+                "UPDATE employees
+                 SET employment_type = 'pkwtt',
+                     employment_status = 'active',
+                     contract_start = CAST({eff_str} AS date),
+                     contract_end = NULL,
+                     updated_by = {actor_id},
+                     updated_at = NOW()
+                 WHERE id = {emp_id}"
             )
             .update()
             .await?;
+
+            // Close prior active PKWT contracts cleanly as converted_kartap
+            db::query!(
+                tx,
+                "UPDATE employee_contracts
+                 SET status = 'converted_kartap', updated_at = NOW()
+                 WHERE employee_id = {emp_id} AND status = 'active'"
+            )
+            .update()
+            .await?;
+
+            let base_cnum = format!("PKWTT-{emp_code}-{}", today.format("%Y%m"));
+            let existing_cnt: i64 =
+                db::query!(tx, "SELECT COUNT(*) FROM employee_contracts WHERE contract_number = {base_cnum}")
+                    .scalar()
+                    .await?
+                    .unwrap_or(0);
+            let c_num = if existing_cnt > 0 {
+                format!("{base_cnum}-{}", chrono::Local::now().format("%H%M%S%3f"))
+            } else {
+                base_cnum
+            };
+            let c_notes = format!("Konversi resmi menjadi Karyawan Tetap (PKWTT) berdasarkan {sk_number}.");
+
+            db::query!(
+                tx,
+                "INSERT INTO employee_contracts
+                    (employee_id, contract_number, contract_type, start_date, end_date, status, notes, created_by, created_at, updated_at)
+                 VALUES
+                    ({emp_id}, {c_num}, 'pkwtt', CAST({eff_str} AS date), NULL, 'active', {c_notes}, {actor_id}, NOW(), NOW())"
+            )
+            .insert()
+            .await?;
+
+            if clean_decree.is_none() {
+                clean_decree = Some(sk_number.clone());
+            }
+            mov_audit_info = Some((
+                mov_id,
+                sk_number,
+                mov_reason,
+                json!({ "employment_type": cur_emp_type, "employment_status": cur_emp_status }),
+                json!({ "employment_type": "pkwtt", "employment_status": "active", "movement_type": mov_type, "effective_date": eff_str }),
+            ));
+            converted = true;
         }
-        converted = true;
+
+        db::query!(
+            tx,
+            "UPDATE kartap_recommendations
+             SET management_decision = {dec_str_tx},
+                 decided_by = {actor_id},
+                 decided_at = NOW(),
+                 decision_notes = {notes_tx},
+                 decree_number = {clean_decree},
+                 updated_at = NOW()
+             WHERE id = {rec_id}"
+        )
+        .update()
+        .await?;
+
+        Ok((old_decision, clean_decree, converted, mov_audit_info))
+    })
+    .await?;
+
+    if let Some((mov_id, sk_num, mov_reason, mov_old, mov_new)) = mov_audit {
+        audit::record(
+            actor_id,
+            "employee_movement_recorded",
+            r"App\Modules\Employee\Models\EmployeeMovement",
+            Some(mov_id),
+            Some(&mov_old),
+            Some(&mov_new),
+            Some(&mov_reason),
+            Some(&sk_num),
+            request,
+        )
+        .await?;
     }
 
     let old_v = json!({ "management_decision": old_decision });
     let new_v = json!({
         "management_decision": decision.as_str(),
-        "decree_number": clean_decree,
+        "decree_number": final_decree,
         "executed_pkwtt_conversion": converted,
     });
     audit::record(
@@ -584,7 +712,7 @@ pub async fn record_management_decision(
         Some(&old_v),
         Some(&new_v),
         Some(&clean_notes),
-        clean_decree.as_deref(),
+        final_decree.as_deref(),
         request,
     )
     .await?;
@@ -672,7 +800,7 @@ pub async fn rank_peers(period_id: i64, filters: RankFilters) -> laravel::Result
                 COALESCE(d.name, '—') AS dept_name, s.name AS sec_name,
                 COALESCE(p.name, '—') AS pos_name, COALESCE(prof.code, '—') AS prof_code
          FROM assessment_results r
-         INNER JOIN employees e ON e.id = r.employee_id
+         INNER JOIN employees e ON e.id = r.employee_id AND e.deleted_at IS NULL
          LEFT JOIN departments d ON d.id = r.department_id_at_period
          LEFT JOIN sections s ON s.id = r.section_id_at_period
          LEFT JOIN positions p ON p.id = r.position_id_at_period
@@ -720,12 +848,6 @@ pub async fn rank_peers(period_id: i64, filters: RankFilters) -> laravel::Result
 
         let emp_code: String = r.try_get("employee_code")?;
         let full_name: String = r.try_get("full_name")?;
-        if !search_lower.is_empty()
-            && !emp_code.to_ascii_lowercase().contains(&search_lower)
-            && !full_name.to_ascii_lowercase().contains(&search_lower)
-        {
-            continue;
-        }
 
         let j_str: String = r.try_get("j_str")?;
         let j_date = NaiveDate::parse_from_str(&j_str, "%Y-%m-%d").unwrap_or(ref_date);
@@ -844,13 +966,34 @@ pub async fn rank_peers(period_id: i64, filters: RankFilters) -> laravel::Result
 
     pending_pool.sort_by(|a, b| a.employee_code.cmp(&b.employee_code));
 
+    // Apply display search filter AFTER true peer ranks, averages & percentiles have been calculated!
+    let (visible_ranked, visible_pending) = if search_lower.is_empty() {
+        (final_ranked, pending_pool)
+    } else {
+        let r_filt = final_ranked
+            .into_iter()
+            .filter(|item| {
+                item.employee_code.to_ascii_lowercase().contains(&search_lower)
+                    || item.full_name.to_ascii_lowercase().contains(&search_lower)
+            })
+            .collect();
+        let p_filt = pending_pool
+            .into_iter()
+            .filter(|item| {
+                item.employee_code.to_ascii_lowercase().contains(&search_lower)
+                    || item.full_name.to_ascii_lowercase().contains(&search_lower)
+            })
+            .collect();
+        (r_filt, p_filt)
+    };
+
     Ok(PeerRankingResult {
         basis,
         peer_count,
-        pending_count: pending_pool.len(),
+        pending_count: visible_pending.len(),
         peer_average,
         top_score,
-        ranked: final_ranked,
-        unranked_pending: pending_pool,
+        ranked: visible_ranked,
+        unranked_pending: visible_pending,
     })
 }

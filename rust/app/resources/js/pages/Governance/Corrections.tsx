@@ -95,7 +95,6 @@ const ALLOWED_FIELDS: Record<string, Array<{ key: string; label: string }>> = {
     attendance_records: [
         { key: 'status', label: 'status (present/late/excused_leave/sick_verified/unexcused_absent/holiday)' },
         { key: 'late_minutes', label: 'late_minutes (Menit Terlambat)' },
-        { key: 'early_leave_minutes', label: 'early_leave_minutes (Pulang Cepat)' },
         { key: 'actual_work_minutes', label: 'actual_work_minutes (Menit Kerja)' },
         { key: 'notes', label: 'notes (Catatan)' },
     ],
@@ -113,7 +112,7 @@ const ALLOWED_FIELDS: Record<string, Array<{ key: string; label: string }>> = {
         { key: 'notes', label: 'notes (Catatan)' },
     ],
     safety_violations: [
-        { key: 'status', label: 'status (open/resolved/dismissed)' },
+        { key: 'status', label: 'status (reported/verified/dismissed)' },
         { key: 'verification_notes', label: 'verification_notes (Catatan Verifikasi)' },
     ],
 };
@@ -170,29 +169,35 @@ export default function Corrections({
     const [reviewNotes, setReviewNotes] = useState('');
 
     useEffect(() => {
+        setTargetRecordId('');
         if (!empId || !targetTable) {
             setSourceOptions([]);
             return;
         }
-        let cancelled = false;
+        const ctrl = new AbortController();
         (async () => {
-            const params = new URLSearchParams({
-                employee_id: String(empId),
-                target_table: targetTable,
-            });
-            const res = await fetch(`/corrections/sources?${params.toString()}`, {
-                headers: { Accept: 'application/json' },
-            });
-            if (res.ok && !cancelled) {
-                const items: SourceRecordOption[] = await res.json();
-                setSourceOptions(items);
-                if (items.length > 0) {
-                    setTargetRecordId(String(items[0].id));
+            try {
+                const params = new URLSearchParams({
+                    employee_id: String(empId),
+                    target_table: targetTable,
+                });
+                const res = await fetch(`/corrections/sources?${params.toString()}`, {
+                    headers: { Accept: 'application/json' },
+                    signal: ctrl.signal,
+                });
+                if (res.ok && !ctrl.signal.aborted) {
+                    const items: SourceRecordOption[] = await res.json();
+                    setSourceOptions(items);
+                    if (items.length > 0) {
+                        setTargetRecordId(String(items[0].id));
+                    }
                 }
+            } catch {
+                // aborted or network error
             }
         })();
         return () => {
-            cancelled = true;
+            ctrl.abort();
         };
     }, [empId, targetTable]);
 

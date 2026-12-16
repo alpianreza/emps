@@ -253,7 +253,9 @@ interface PageProps {
 }
 
 export default function EmployeeShow() {
-    const props = usePage<PageProps>().props;
+    const page = usePage<PageProps>();
+    const props = page.props;
+    const flash = ((page.flash ?? props.flash ?? {}) as NonNullable<PageProps['flash']>);
     const emp = props.employee;
 
     const [tab, setTab] = useState(props.activeTab);
@@ -420,7 +422,10 @@ export default function EmployeeShow() {
         router.post(
             `/employees/${emp.id}/provision-account`,
             { send_email: sendEmail },
-            { onFinish: () => setBusy(false) },
+            {
+                onSuccess: () => setShowProvisionModal(false),
+                onFinish: () => setBusy(false),
+            },
         );
     }
 
@@ -486,19 +491,19 @@ export default function EmployeeShow() {
                     </div>
                 )}
 
-                {props.flash?.toast && (
+                {flash.toast && (
                     <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">
-                        {props.flash.toast}
+                        {flash.toast}
                     </div>
                 )}
 
-                {props.flash?.provisionedCredentials && (
+                {flash.provisionedCredentials && (
                     <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-900 space-y-1">
                         <p className="font-semibold">Kredensial Login Karyawan Baru / Ter-reset</p>
                         <p className="font-mono">
-                            NIK Login: <strong>{props.flash.provisionedCredentials.nik_login}</strong>{' '}
+                            NIK Login: <strong>{flash.provisionedCredentials.nik_login}</strong>{' '}
                             | Kata Sandi Sementara:{' '}
-                            <strong>{props.flash.provisionedCredentials.plain_password}</strong>
+                            <strong>{flash.provisionedCredentials.plain_password}</strong>
                         </p>
                     </div>
                 )}
@@ -1654,6 +1659,11 @@ export default function EmployeeShow() {
                             />
                             <span>Catat pengiriman ke email ({emp.email ?? 'tidak tersedia'})</span>
                         </label>
+                        {(props.errors?.email || props.errors?.employee_id) && (
+                            <p className="text-xs text-red-600">
+                                {props.errors.email ?? props.errors.employee_id}
+                            </p>
+                        )}
                         <div className="epms-modal-footer">
                             <button
                                 type="button"

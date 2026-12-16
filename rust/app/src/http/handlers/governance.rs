@@ -746,23 +746,29 @@ pub async fn corrections_index(
     .select()
     .await?;
 
-    let mut requests = Vec::with_capacity(c_rows.len());
-    for row in c_rows {
-        let cid: i64 = row.try_get("id")?;
+    let mut cids: Vec<i64> = Vec::with_capacity(c_rows.len());
+    for row in &c_rows {
+        cids.push(row.try_get("id")?);
+    }
 
+    let mut steps_by_cid: std::collections::HashMap<i64, Vec<WorkflowStepView>> = std::collections::HashMap::new();
+    let mut evidence_by_cid: std::collections::HashMap<i64, Vec<EvidenceView>> = std::collections::HashMap::new();
+    if !cids.is_empty() {
+        let cids_json = serde_json::to_string(&cids)?;
         let s_rows = db::query!(
-            "SELECT aw.step_order, aw.required_role, aw.status, u.name AS approver_name,
+            "SELECT aw.approvable_id, aw.step_order, aw.required_role, aw.status, u.name AS approver_name,
                     aw.notes, TO_CHAR(aw.acted_at, 'YYYY-MM-DD HH24:MI') AS acted_str
              FROM approval_workflows aw
              LEFT JOIN users u ON u.id = aw.approver_id
-             WHERE aw.approvable_type = {AUDITABLE_CORRECTION} AND aw.approvable_id = {cid}
-             ORDER BY aw.step_order ASC"
+             WHERE aw.approvable_type = {AUDITABLE_CORRECTION}
+               AND aw.approvable_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({cids_json} AS jsonb)))
+             ORDER BY aw.approvable_id ASC, aw.step_order ASC"
         )
         .select()
         .await?;
-        let mut steps = Vec::with_capacity(s_rows.len());
         for sr in s_rows {
-            steps.push(WorkflowStepView {
+            let cid: i64 = sr.try_get("approvable_id")?;
+            steps_by_cid.entry(cid).or_default().push(WorkflowStepView {
                 step_order: sr.try_get("step_order")?,
                 required_role: sr.try_get("required_role")?,
                 status: sr.try_get("status")?,
@@ -773,22 +779,30 @@ pub async fn corrections_index(
         }
 
         let e_rows = db::query!(
-            "SELECT id, original_filename, sha256_hash, file_size
+            "SELECT attachable_id, id, original_filename, sha256_hash, file_size
              FROM evidence_attachments
-             WHERE attachable_type = {AUDITABLE_CORRECTION} AND attachable_id = {cid}
-             ORDER BY id ASC"
+             WHERE attachable_type = {AUDITABLE_CORRECTION}
+               AND attachable_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({cids_json} AS jsonb)))
+             ORDER BY attachable_id ASC, id ASC"
         )
         .select()
         .await?;
-        let mut evidence = Vec::with_capacity(e_rows.len());
         for er in e_rows {
-            evidence.push(EvidenceView {
+            let cid: i64 = er.try_get("attachable_id")?;
+            evidence_by_cid.entry(cid).or_default().push(EvidenceView {
                 id: er.try_get("id")?,
                 original_filename: er.try_get("original_filename")?,
                 sha256_hash: er.try_get("sha256_hash")?,
                 file_size: er.try_get("file_size")?,
             });
         }
+    }
+
+    let mut requests = Vec::with_capacity(c_rows.len());
+    for row in c_rows {
+        let cid: i64 = row.try_get("id")?;
+        let steps = steps_by_cid.remove(&cid).unwrap_or_default();
+        let evidence = evidence_by_cid.remove(&cid).unwrap_or_default();
 
         requests.push(CorrectionRow {
             id: cid,
@@ -863,10 +877,12 @@ pub async fn correction_sources(
 ) -> laravel::Result<Json<Vec<SourceRecordOption>>> {
     user.require_permission("corrections.submit").await?;
     let scope_view_all = user.can("corrections.view-any").await? || user.can("corrections.approve").await?;
-    let target_emp_id = if !scope_view_all && let Some(self_id) = user.employee_id {
+    let target_emp_id = if scope_view_all {
+        query.employee_id
+    } else if let Some(self_id) = user.employee_id {
         self_id
     } else {
-        query.employee_id
+        return Err(laravel::abort(403));
     };
 
     let tbl = query.target_table.trim();
@@ -1259,13 +1275,10 @@ pub async fn anomalies_index(
 
     let (mut snap_total, mut snap_intact, mut snap_corrupted) = (0usize, 0usize, 0usize);
     if let Some(pid) = selected_period_id {
-        let snaps = db::query!("SELECT id FROM assessment_snapshots WHERE assessment_period_id = {pid}")
-            .select()
-            .await?;
-        snap_total = snaps.len();
-        for s in snaps {
-            let sid: i64 = s.try_get("id")?;
-            if crate::scoring::engine::verify_snapshot_row(sid).await? {
+        let checks = crate::scoring::engine::verify_snapshots_for_period(pid).await?;
+        snap_total = checks.len();
+        for (_, _, _, _, is_intact) in checks {
+            if is_intact {
                 snap_intact += 1;
             } else {
                 snap_corrupted += 1;
@@ -1300,9 +1313,7 @@ pub async fn anomalies_index(
 }
 
 pub async fn scan_anomalies(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Redirect> {
-    if !user.can("anomalies.resolve").await? && !user.can("anomalies.view").await? {
-        return Err(laravel::abort(403));
-    }
+    user.require_permission("anomalies.resolve").await?;
     let form: ScanAnomaliesInput = request.validate().await?;
     let summary = anomalies::run_reconciliation_scan(form.period_id, Some(user.id), Some(&request)).await?;
     inertia::flash(

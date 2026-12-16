@@ -1,3 +1,4 @@
+
 use chrono::{Datelike, Duration, NaiveDate, NaiveTime};
 use laravel::auth::Authenticated;
 use laravel::db;
@@ -9,12 +10,11 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::audit;
-use crate::employee::can_view_employee;
 use crate::governance;
 use crate::hrd::scoring::{self, HrdEvaluation, format_e2, parse_e2};
 use crate::hrd::{
     AttendanceStatus, DisciplinaryLetterType, GRACE_MINUTES, LeaveType, TrainingCategory, TrainingCompletionStatus,
-    TrainingTier, absence_excel_import, fingerprint_import, is_friday, is_weekend,
+    TrainingTier, absence_excel_import, fingerprint_import, holiday, is_friday, is_weekend,
 };
 use crate::models::User;
 use crate::storage_compat;
@@ -40,6 +40,8 @@ pub struct FingerprintImportInput {
     #[validate(required, extensions("csv", "txt"), max_kilobytes(20480))]
     csv_file: UploadedFile,
     progress_key: Option<String>,
+    #[serde(default)]
+    confirm_overwrite: bool,
 }
 
 #[laravel::input]
@@ -49,6 +51,8 @@ pub struct AbsenceExcelInput {
     absence_excel_file: UploadedFile,
     filter_month: Option<String>,
     progress_key: Option<String>,
+    #[serde(default)]
+    confirm_overwrite: bool,
 }
 
 #[laravel::input]
@@ -67,6 +71,8 @@ pub struct GenerateSchedulesInput {
     #[serde(default)]
     include_saturday: bool,
     department_id: Option<i64>,
+    #[serde(default)]
+    confirm_overwrite: bool,
 }
 
 #[laravel::input]
@@ -80,6 +86,8 @@ pub struct StoreAttendanceInput {
     clock_in: Option<String>,
     clock_out: Option<String>,
     notes: Option<String>,
+    #[serde(default)]
+    confirm_overwrite: bool,
 }
 
 #[laravel::input]
@@ -1123,7 +1131,14 @@ pub async fn import_fingerprint(
         "Memproses log mesin fingerprint & jadwal kerja karyawan...",
     );
 
-    let report = fingerprint_import::import_from_bytes(&bytes, filename, Some(user.id), Some(&request)).await?;
+    let report = fingerprint_import::import_from_bytes_confirmed(
+        &bytes,
+        filename,
+        Some(user.id),
+        Some(&request),
+        form.confirm_overwrite,
+    )
+    .await?;
 
     crate::scoring::engine::report_job_progress(
         pkey,
@@ -1212,12 +1227,13 @@ pub async fn import_absence_excel(
         "Menyimpan rekonsiliasi cuti, sakit, & absensi harian ke database...",
     );
 
-    let report = absence_excel_import::import_from_bytes(
+    let report = absence_excel_import::import_from_bytes_confirmed(
         &bytes,
         filename,
         filter_month.as_deref(),
         Some(user.id),
         Some(&request),
+        form.confirm_overwrite,
     )
     .await?;
 
@@ -1261,10 +1277,10 @@ pub async fn import_absence_excel(
 pub async fn download_fingerprint_template(Authenticated(user): Authenticated<User>) -> laravel::Result<Response> {
     user.require_permission("hrd.view").await?;
     let csv = concat!(
-        "employee_code,date,clock_in,clock_out,device_id\n",
-        "YHS12345,2026-11-30,07:24,16:33,FP-PLANT1-GATE-A\n",
-        "YHS10103,2026-11-30,07:45,16:30,FP-PLANT1-GATE-A\n",
-        "YHS10106,2026-11-30,,,FP-PLANT1-GATE-A\n"
+        "2026-11-30 07:24:00,MASUK,12345\n",
+        "2026-11-30 16:33:00,PULANG,12345\n",
+        "2026-11-30 07:45:00,MASUK,10103\n",
+        "2026-11-30 16:30:00,PULANG,10103\n"
     );
 
     Ok(Response::new(csv.as_bytes().to_vec())
@@ -1273,6 +1289,7 @@ pub async fn download_fingerprint_template(Authenticated(user): Authenticated<Us
             "content-disposition",
             "attachment; filename=\"template_fingerprint_epms.csv\"",
         )
+        .with_header("x-content-type-options", "nosniff")
         .with_header("cache-control", "no-store"))
 }
 
@@ -1293,7 +1310,9 @@ pub async fn download_leave_document(
     .ok_or_else(|| laravel::abort(404))?;
 
     let emp_id: i64 = row.try_get("employee_id")?;
-    if !can_view_employee(&user, emp_id).await? {
+    let allowed = user.can("hrd.view").await?
+        || (user.employee_id == Some(emp_id) && user.can("employees.view-self").await?);
+    if !allowed {
         return Err(laravel::abort(403));
     }
 
@@ -1329,7 +1348,9 @@ pub async fn download_disciplinary_document(
     .ok_or_else(|| laravel::abort(404))?;
 
     let emp_id: i64 = row.try_get("employee_id")?;
-    if !can_view_employee(&user, emp_id).await? {
+    let allowed = user.can("hrd.view").await?
+        || (user.employee_id == Some(emp_id) && user.can("employees.view-self").await?);
+    if !allowed {
         return Err(laravel::abort(403));
     }
 
@@ -1365,7 +1386,14 @@ pub async fn generate_schedules(
     user.require_permission("hrd.manage").await?;
     let form: GenerateSchedulesInput = request.validate().await?;
 
-    let (ym, start_date, end_date, _label) = resolve_month(Some(&form.month));
+    let trimmed_month = form.month.trim();
+    if trimmed_month.len() != 7
+        || trimmed_month.as_bytes().get(4) != Some(&b'-')
+        || NaiveDate::parse_from_str(&format!("{trimmed_month}-01"), "%Y-%m-%d").is_err()
+    {
+        invalid!(month => "Format bulan harus YYYY-MM yang valid (contoh: 2026-11).");
+    }
+    let (ym, start_date, end_date, _label) = resolve_month(Some(trimmed_month));
     let start_t = parse_hm_time(&form.scheduled_start, "scheduled_start")?;
     let end_t = parse_hm_time(&form.scheduled_end, "scheduled_end")?;
     if end_t <= start_t {
@@ -1380,87 +1408,168 @@ pub async fn generate_schedules(
     let include_saturday = form.include_saturday;
     let dept_id = form.department_id;
     let actor_id = user.id;
+    let confirm_overwrite = form.confirm_overwrite;
+
+    let locked_ranges = governance::locked_date_ranges().await?;
+    if let Some((_, _, code)) = locked_ranges
+        .iter()
+        .find(|(ls, le, _)| *ls <= end_date && *le >= start_date)
+    {
+        invalid!(
+            month => format!("Periode penilaian {code} berstatus terkunci (LOCKED). Generate jadwal bulan {ym} diblokir.")
+        );
+    }
+
+    let holidays = holiday::holiday_dates_in_range(start_date, end_date).await?;
 
     let emp_rows = db::query!(
-        "SELECT id, TO_CHAR(join_date, 'YYYY-MM-DD') AS jd
-         FROM employees
-         WHERE deleted_at IS NULL
-           AND employment_status IN ('active', 'probation')
-           AND (CAST({dept_id} AS bigint) IS NULL OR department_id = CAST({dept_id} AS bigint))"
+        "SELECT e.id, TO_CHAR(e.join_date, 'YYYY-MM-DD') AS jd, COALESCE(d.code, '') AS dept_code
+         FROM employees e
+         LEFT JOIN departments d ON d.id = e.department_id
+         WHERE e.deleted_at IS NULL
+           AND e.employment_status IN ('active', 'probation')
+           AND (CAST({dept_id} AS bigint) IS NULL OR e.department_id = CAST({dept_id} AS bigint))"
     )
     .select()
     .await?;
 
-    let mut employees: Vec<(i64, Option<NaiveDate>)> = Vec::with_capacity(emp_rows.len());
+    let mut employees: Vec<(i64, Option<NaiveDate>, String)> = Vec::with_capacity(emp_rows.len());
     for row in emp_rows {
         let id: i64 = row.try_get("id")?;
         let jd: Option<String> = row.try_get("jd")?;
+        let dept_code: String = row.try_get("dept_code")?;
         let join_date = jd
             .as_deref()
             .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
-        employees.push((id, join_date));
+        employees.push((id, join_date, dept_code));
     }
 
     let emp_count = employees.len();
-    let written = db::transaction(async move |tx| {
-        let mut count: usize = 0;
-        for (emp_id, join_date) in employees {
-            let mut day = start_date;
-            while day <= end_date {
-                if join_date.is_some_and(|jd| day < jd) {
-                    day += Duration::days(1);
-                    continue;
-                }
-                let is_working_day = if include_saturday {
-                    day.weekday() != chrono::Weekday::Sun
-                } else {
-                    !is_weekend(day)
-                };
-                let is_friday_std = is_friday(day) && break_minutes == 60 && end_t_str == "16:30:00";
-                let day_end = if is_friday_std {
-                    "17:00:00".to_string()
-                } else {
-                    end_t_str.clone()
-                };
-                let day_break = if is_working_day {
-                    if is_friday_std { 90_i16 } else { break_minutes }
-                } else {
-                    0_i16
-                };
-                let day_net = if is_working_day { net_minutes } else { 0_i16 };
-                let day_shift = if is_friday_std {
-                    "SHIFT-JUMAT".to_string()
-                } else {
-                    shift_code.clone()
-                };
-                let day_str = day.format("%Y-%m-%d").to_string();
+    let start_s = start_date.format("%Y-%m-%d").to_string();
+    let end_s = end_date.format("%Y-%m-%d").to_string();
+    let existing_schedules: i64 = db::query!(
+        "SELECT COUNT(*) FROM attendance_schedules s
+         INNER JOIN employees e ON e.id = s.employee_id
+         WHERE s.work_date >= CAST({start_s} AS date)
+           AND s.work_date <= CAST({end_s} AS date)
+           AND e.deleted_at IS NULL
+           AND e.employment_status IN ('active', 'probation')
+           AND (CAST({dept_id} AS bigint) IS NULL OR e.department_id = CAST({dept_id} AS bigint))"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if existing_schedules > 0 && !confirm_overwrite {
+        invalid!(
+            confirm_overwrite => format!(
+                "Generate jadwal akan menimpa {existing_schedules} jadwal yang sudah ada pada periode {ym}. Konfirmasi timpaan diperlukan."
+            )
+        );
+    }
 
-                db::query!(
-                    tx,
-                    "INSERT INTO attendance_schedules
-                        (employee_id, work_date, shift_code, scheduled_start, scheduled_end,
-                         scheduled_minutes, break_minutes, is_working_day, source, created_by, created_at, updated_at)
-                     VALUES
-                        ({emp_id}, CAST({day_str} AS date), {day_shift}, CAST({start_t_str} AS time),
-                         CAST({day_end} AS time), {day_net}, {day_break}, {is_working_day},
-                         'shift_generator', {actor_id}, NOW(), NOW())
-                     ON CONFLICT (employee_id, work_date) DO UPDATE SET
-                         shift_code = EXCLUDED.shift_code,
-                         scheduled_start = EXCLUDED.scheduled_start,
-                         scheduled_end = EXCLUDED.scheduled_end,
-                         scheduled_minutes = EXCLUDED.scheduled_minutes,
-                         break_minutes = EXCLUDED.break_minutes,
-                         is_working_day = EXCLUDED.is_working_day,
-                         source = EXCLUDED.source,
-                         updated_at = NOW()"
-                )
-                .insert()
-                .await?;
-                count += 1;
+    #[derive(Serialize)]
+    struct BulkScheduleRow {
+        employee_id: i64,
+        work_date: String,
+        shift_code: String,
+        scheduled_start: String,
+        scheduled_end: String,
+        scheduled_minutes: i16,
+        break_minutes: i16,
+        is_working_day: bool,
+        created_by: i64,
+    }
+
+    let mut bulk_rows: Vec<BulkScheduleRow> = Vec::with_capacity(employees.len() * 31);
+    for (emp_id, join_date, dept_code) in employees {
+        let is_security = dept_code.trim().eq_ignore_ascii_case(holiday::SECURITY_DEPT_CODE);
+        let mut day = start_date;
+        while day <= end_date {
+            if join_date.is_some_and(|jd| day < jd) {
                 day += Duration::days(1);
+                continue;
             }
+            let is_holiday = holidays.contains(&day);
+            let is_off_day = !is_security
+                && (is_holiday || is_weekend(day) && !(include_saturday && day.weekday() == chrono::Weekday::Sat));
+            let is_working_day = !is_off_day;
+            let is_friday_std =
+                is_working_day && !is_security && is_friday(day) && break_minutes == 60 && end_t_str == "16:30:00";
+            let day_end = if is_friday_std {
+                "17:00:00".to_string()
+            } else {
+                end_t_str.clone()
+            };
+            let day_break = if is_working_day {
+                if is_friday_std { 90_i16 } else { break_minutes }
+            } else {
+                0_i16
+            };
+            let day_net = if is_working_day { net_minutes } else { 0_i16 };
+            let day_shift = if is_off_day {
+                if is_holiday {
+                    "OFF-HOLIDAY".to_string()
+                } else {
+                    "OFF-WEEKEND".to_string()
+                }
+            } else if is_friday_std {
+                "SHIFT-JUMAT".to_string()
+            } else {
+                shift_code.clone()
+            };
+
+            bulk_rows.push(BulkScheduleRow {
+                employee_id: emp_id,
+                work_date: day.format("%Y-%m-%d").to_string(),
+                shift_code: day_shift,
+                scheduled_start: start_t_str.clone(),
+                scheduled_end: day_end,
+                scheduled_minutes: day_net,
+                break_minutes: day_break,
+                is_working_day,
+                created_by: actor_id,
+            });
+            day += Duration::days(1);
         }
-        Ok(count)
+    }
+
+    let written = bulk_rows.len();
+    db::transaction(async move |tx| {
+        for chunk in bulk_rows.chunks(1000) {
+            let payload = serde_json::to_string(chunk)?;
+            db::query!(
+                tx,
+                "INSERT INTO attendance_schedules
+                    (employee_id, work_date, shift_code, scheduled_start, scheduled_end,
+                     scheduled_minutes, break_minutes, is_working_day, source, created_by, created_at, updated_at)
+                 SELECT
+                    r.employee_id, r.work_date, r.shift_code, r.scheduled_start, r.scheduled_end,
+                    r.scheduled_minutes, r.break_minutes, r.is_working_day, 'shift_generator', r.created_by, NOW(), NOW()
+                 FROM jsonb_to_recordset(CAST({payload} AS jsonb)) AS r(
+                    employee_id bigint,
+                    work_date date,
+                    shift_code varchar(30),
+                    scheduled_start time,
+                    scheduled_end time,
+                    scheduled_minutes smallint,
+                    break_minutes smallint,
+                    is_working_day boolean,
+                    created_by bigint
+                 )
+                 ON CONFLICT (employee_id, work_date) DO UPDATE SET
+                     shift_code = EXCLUDED.shift_code,
+                     scheduled_start = EXCLUDED.scheduled_start,
+                     scheduled_end = EXCLUDED.scheduled_end,
+                     scheduled_minutes = EXCLUDED.scheduled_minutes,
+                     break_minutes = EXCLUDED.break_minutes,
+                     is_working_day = EXCLUDED.is_working_day,
+                     source = EXCLUDED.source,
+                     updated_at = NOW()"
+            )
+            .insert()
+            .await?;
+        }
+        Ok(())
     })
     .await?;
 
@@ -1503,6 +1612,23 @@ pub async fn store_attendance(Authenticated(user): Authenticated<User>, request:
     let Some(emp_name) = emp_name else {
         invalid!(employee_id => "Karyawan tidak ditemukan.");
     };
+
+    let date_s = att_date.format("%Y-%m-%d").to_string();
+    let existing_status: Option<String> = db::query!(
+        "SELECT status FROM attendance_records
+         WHERE employee_id = {emp_id} AND attendance_date = CAST({date_s} AS date) LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    if let Some(prev) = existing_status
+        && !form.confirm_overwrite
+    {
+        invalid!(
+            confirm_overwrite => format!(
+                "Absensi {emp_name} tanggal {date_s} sudah ada (status: {prev}). Konfirmasi timpaan diperlukan."
+            )
+        );
+    }
 
     let explicit_status = match form.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) => match AttendanceStatus::from_db(s) {
@@ -1571,13 +1697,53 @@ pub async fn store_leave(Authenticated(user): Authenticated<User>, request: Requ
     };
 
     let emp_id = form.employee_id;
-    let emp_name: Option<String> =
-        db::query!("SELECT full_name FROM employees WHERE id = {emp_id} AND deleted_at IS NULL LIMIT 1")
-            .scalar()
-            .await?;
-    let Some(emp_name) = emp_name else {
+    let emp_row = db::query!(
+        "SELECT e.full_name, TO_CHAR(e.join_date, 'YYYY-MM-DD') AS jd, COALESCE(d.code, '') AS dept_code
+         FROM employees e
+         LEFT JOIN departments d ON d.id = e.department_id
+         WHERE e.id = {emp_id} AND e.deleted_at IS NULL LIMIT 1"
+    )
+    .select_one()
+    .await?;
+    let Some(emp_row) = emp_row else {
         invalid!(employee_id => "Karyawan tidak ditemukan.");
     };
+    let emp_name: String = emp_row.try_get("full_name")?;
+    let join_date_s: Option<String> = emp_row.try_get("jd")?;
+    let dept_code: String = emp_row.try_get("dept_code")?;
+    if let Some(jd) = join_date_s
+        .as_deref()
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+        && start_date < jd
+    {
+        invalid!(start_date => "Tanggal mulai cuti tidak boleh sebelum tanggal masuk karyawan.");
+    }
+
+    let locked_ranges = governance::locked_date_ranges().await?;
+    if let Some((_, _, code)) = locked_ranges
+        .iter()
+        .find(|(ls, le, _)| *ls <= end_date && *le >= start_date)
+    {
+        invalid!(
+            start_date => format!("Periode penilaian {code} berstatus terkunci (LOCKED). Pengajuan cuti pada rentang tanggal ini diblokir.")
+        );
+    }
+
+    let start_s = start_date.format("%Y-%m-%d").to_string();
+    let end_s = end_date.format("%Y-%m-%d").to_string();
+    let overlap_cnt: i64 = db::query!(
+        "SELECT COUNT(*) FROM leave_records
+         WHERE employee_id = {emp_id}
+           AND approval_status <> 'rejected'
+           AND start_date <= CAST({end_s} AS date)
+           AND end_date >= CAST({start_s} AS date)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if overlap_cnt > 0 {
+        invalid!(start_date => "Sudah ada pengajuan cuti/izin aktif yang beririsan dengan rentang tanggal ini.");
+    }
 
     let doc_path = match form.document {
         Some(file) => {
@@ -1594,18 +1760,26 @@ pub async fn store_leave(Authenticated(user): Authenticated<User>, request: Requ
         None => None,
     };
 
+    let span_calendar_days = (end_date - start_date).num_days() + 1;
+    if !(1..=366).contains(&span_calendar_days) {
+        invalid!(end_date => "Rentang tanggal cuti/izin maksimal 366 hari.");
+    }
+
+    let holidays = holiday::holiday_dates_in_range(start_date, end_date).await?;
+    let is_security = dept_code.trim().eq_ignore_ascii_case(holiday::SECURITY_DEPT_CODE);
     let mut total_days: i16 = 0;
     let mut cur = start_date;
     while cur <= end_date {
-        if !is_weekend(cur) {
-            total_days += 1;
+        if is_security || !holiday::is_holiday_or_weekend(cur, &holidays) {
+            total_days = total_days.saturating_add(1);
         }
         cur += Duration::days(1);
     }
+    if total_days <= 0 {
+        invalid!(start_date => "Rentang tanggal yang dipilih hanya berisi akhir pekan / hari libur (0 hari kerja).");
+    }
 
     let lt_str = leave_type.as_str().to_string();
-    let start_s = start_date.format("%Y-%m-%d").to_string();
-    let end_s = end_date.format("%Y-%m-%d").to_string();
     let approval_status = if form.auto_approve { "approved" } else { "pending" }.to_string();
     let approved_by = if form.auto_approve { Some(user.id) } else { None };
     let approval_notes = if form.auto_approve {
@@ -1696,6 +1870,18 @@ pub async fn decide_leave(
     let e_str: String = row.try_get("e_date")?;
     let old_status: String = row.try_get("approval_status")?;
 
+    if let (Ok(sd), Ok(ed)) = (
+        NaiveDate::parse_from_str(&s_str, "%Y-%m-%d"),
+        NaiveDate::parse_from_str(&e_str, "%Y-%m-%d"),
+    ) {
+        let locked_ranges = governance::locked_date_ranges().await?;
+        if let Some((_, _, code)) = locked_ranges.iter().find(|(ls, le, _)| *ls <= ed && *le >= sd) {
+            invalid!(
+                decision => format!("Periode penilaian {code} berstatus terkunci (LOCKED). Keputusan cuti pada rentang tanggal ini diblokir.")
+            );
+        }
+    }
+
     let notes = form
         .notes
         .as_deref()
@@ -1764,6 +1950,7 @@ pub async fn store_disciplinary(
         invalid!(letter_type => "Jenis surat disiplin tidak valid.");
     };
     let issued_date = parse_date_field(&form.issued_date, "issued_date")?;
+    governance::assert_date_not_locked(issued_date, "issued_date").await?;
     let valid_until = match form.valid_until.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) => {
             let vu = parse_date_field(s, "valid_until")?;
@@ -1865,12 +2052,18 @@ pub async fn revoke_disciplinary(
     user.require_permission("hrd.manage").await?;
     let form: RevokeDisciplinaryInput = request.validate().await?;
 
-    let row = db::query!("SELECT letter_number, status FROM disciplinary_records WHERE id = {id} LIMIT 1")
-        .select_one()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
+    let row = db::query!(
+        "SELECT letter_number, status, TO_CHAR(issued_date, 'YYYY-MM-DD') AS d FROM disciplinary_records WHERE id = {id} LIMIT 1"
+    )
+    .select_one()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
     let letter_number: String = row.try_get("letter_number")?;
     let old_status: String = row.try_get("status")?;
+    let issued_d: String = row.try_get("d")?;
+    if let Ok(dt) = NaiveDate::parse_from_str(&issued_d, "%Y-%m-%d") {
+        governance::assert_date_not_locked(dt, "reason").await?;
+    }
     let reason = form.reason.trim().to_string();
 
     db::query!(
@@ -1916,8 +2109,13 @@ pub async fn store_training(Authenticated(user): Authenticated<User>, request: R
         invalid!(completion_status => "Status penyelesaian pelatihan tidak valid.");
     };
     let sched_date = parse_date_field(&form.scheduled_date, "scheduled_date")?;
+    governance::assert_date_not_locked(sched_date, "scheduled_date").await?;
     let comp_date = match form.completed_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(s) => Some(parse_date_field(s, "completed_date")?),
+        Some(s) => {
+            let cd = parse_date_field(s, "completed_date")?;
+            governance::assert_date_not_locked(cd, "completed_date").await?;
+            Some(cd)
+        }
         None if status == TrainingCompletionStatus::Completed => Some(chrono::Local::now().date_naive()),
         None => None,
     };
@@ -1958,9 +2156,19 @@ pub async fn store_training(Authenticated(user): Authenticated<User>, request: R
     let actor_id = user.id;
 
     let (trn_id, action) = if let Some(existing_id) = form.id.filter(|&id| id > 0) {
+        let existing_trn = db::query!(
+            "SELECT employee_id, TO_CHAR(scheduled_date, 'YYYY-MM-DD') AS sd FROM training_records WHERE id = {existing_id} LIMIT 1"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+        let old_sd: String = existing_trn.try_get("sd")?;
+        if let Ok(dt) = NaiveDate::parse_from_str(&old_sd, "%Y-%m-%d") {
+            governance::assert_date_not_locked(dt, "scheduled_date").await?;
+        }
         db::query!(
             "UPDATE training_records
-             SET training_code = {code}, training_name = {name}, category = {cat_str},
+             SET employee_id = {emp_id}, training_code = {code}, training_name = {name}, category = {cat_str},
                  training_tier = {tier_str}, scheduled_date = CAST({sched_s} AS date),
                  completed_date = CAST({comp_s} AS date), is_mandatory = {is_mandatory},
                  completion_status = {status_str}, score = CAST({score_str} AS numeric(6,2)),
@@ -2068,7 +2276,7 @@ async fn upsert_single_attendance(
         .transpose()?;
 
     let mut late_minutes: i16 = 0;
-    let mut early_leave_minutes: i16 = 0;
+    let early_leave_minutes: i16 = 0;
     let mut actual_work_minutes: i16 = 0;
 
     let final_status = if let Some(
@@ -2095,32 +2303,57 @@ async fn upsert_single_attendance(
                 if sm > 0 { sm } else { crate::hrd::REGULAR_NET_MINUTES },
                 i64::from(bm),
             )
+        } else if is_friday(att_date) {
+            (
+                NaiveTime::from_hms_opt(7, 30, 0).expect("valid"),
+                NaiveTime::from_hms_opt(17, 0, 0).expect("valid"),
+                crate::hrd::REGULAR_NET_MINUTES,
+                i64::from(crate::hrd::FRIDAY_BREAK_MINUTES),
+            )
         } else {
             (
                 NaiveTime::from_hms_opt(7, 30, 0).expect("valid"),
                 NaiveTime::from_hms_opt(16, 30, 0).expect("valid"),
                 crate::hrd::REGULAR_NET_MINUTES,
-                60_i64,
+                i64::from(crate::hrd::REGULAR_BREAK_MINUTES),
             )
         };
 
-        if let Some(cin) = clock_in_t {
-            let diff = (cin - sched_start).num_minutes();
+        let is_overnight = sched_end <= sched_start;
+        let sched_start_dt = att_date.and_time(sched_start);
+        let cin_dt = clock_in_t.map(|cin| {
+            if is_overnight && cin < sched_end {
+                (att_date + Duration::days(1)).and_time(cin)
+            } else {
+                att_date.and_time(cin)
+            }
+        });
+        let cout_dt = clock_out_t.map(|cout| {
+            if is_overnight && cout <= sched_start {
+                (att_date + Duration::days(1)).and_time(cout)
+            } else {
+                att_date.and_time(cout)
+            }
+        });
+
+        if let (Some(c_in), Some(c_out)) = (cin_dt, cout_dt)
+            && c_out <= c_in
+        {
+            invalid!(clock_out => "Jam pulang harus lebih akhir daripada jam masuk.");
+        }
+
+        if let Some(c_in) = cin_dt {
+            let diff = (c_in - sched_start_dt).num_minutes();
             if diff > GRACE_MINUTES {
                 late_minutes = diff.min(1440) as i16;
             }
         }
-        if let Some(cout) = clock_out_t {
-            let diff = (sched_end - cout).num_minutes();
-            if diff > 0 {
-                early_leave_minutes = diff.min(1440) as i16;
-            }
-        }
-        if let (Some(cin), Some(cout)) = (clock_in_t, clock_out_t) {
-            let gross = (cout - cin).num_minutes().max(0);
+        // Policy: early-leave penalty removed — only late check-in is penalized.
+        if let (Some(c_in), Some(c_out)) = (cin_dt, cout_dt) {
+            let gross = (c_out - c_in).num_minutes().max(0);
             actual_work_minutes = (if gross > 240 { (gross - break_min).max(0) } else { gross }).min(1440) as i16;
         } else {
-            actual_work_minutes = (sched_net_mins - late_minutes - early_leave_minutes).max(0);
+            actual_work_minutes = (sched_net_mins - late_minutes).max(0);
         }
 
         if let Some(st) = explicit_status {
@@ -2138,7 +2371,7 @@ async fn upsert_single_attendance(
     let src_str = source.to_string();
     let notes_str = notes.to_string();
 
-    let rec_id: i64 = db::query!(
+    let rec_id: Option<i64> = db::query!(
         "INSERT INTO attendance_records
             (employee_id, attendance_date, clock_in, clock_out, late_minutes, early_leave_minutes,
              actual_work_minutes, status, source, is_locked, notes, recorded_by, created_at, updated_at)
@@ -2157,11 +2390,15 @@ async fn upsert_single_attendance(
              notes = EXCLUDED.notes,
              recorded_by = EXCLUDED.recorded_by,
              updated_at = NOW()
+         WHERE attendance_records.is_locked = false
          RETURNING id"
     )
     .scalar()
-    .await?
-    .expect("attendance_record id");
+    .await?;
+
+    let Some(rec_id) = rec_id else {
+        invalid!(attendance_date => "Catatan absensi pada tanggal tersebut sudah terkunci (LOCKED).");
+    };
 
     Ok((final_status, rec_id))
 }
@@ -2180,28 +2417,51 @@ async fn sync_approved_leave_to_attendance(
         AttendanceStatus::ExcusedLeave
     };
     let note = format!("Sinkronisasi otomatis dari {} (#{leave_id})", leave_type.label());
+    let dept_code: String = db::query!(
+        "SELECT COALESCE(d.code, '')
+         FROM employees e LEFT JOIN departments d ON d.id = e.department_id
+         WHERE e.id = {emp_id} LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .unwrap_or_default();
+    let is_security = dept_code.trim().eq_ignore_ascii_case(holiday::SECURITY_DEPT_CODE);
+    let holidays = holiday::holiday_dates_in_range(start_date, end_date).await?;
     let mut day = start_date;
     while day <= end_date {
         let day_s = day.format("%Y-%m-%d").to_string();
+        let off_day = !is_security && holiday::is_holiday_or_weekend(day, &holidays);
         let sched_working: Option<bool> = db::query!(
             "SELECT is_working_day FROM attendance_schedules
              WHERE employee_id = {emp_id} AND work_date = CAST({day_s} AS date) LIMIT 1"
         )
         .scalar()
         .await?;
-        let skip = match sched_working {
-            Some(false) => true,
-            None if is_weekend(day) => true,
-            _ => false,
+        let skip = if is_security {
+            matches!(sched_working, Some(false))
+        } else {
+            off_day || matches!(sched_working, Some(false))
         };
         if !skip {
-            let locked: Option<bool> = db::query!(
-                "SELECT is_locked FROM attendance_records
+            let existing = db::query!(
+                "SELECT status, is_locked FROM attendance_records
                  WHERE employee_id = {emp_id} AND attendance_date = CAST({day_s} AS date) LIMIT 1"
             )
-            .scalar()
+            .select_one()
             .await?;
-            if locked != Some(true) {
+            let skip_existing = match existing {
+                Some(row) => {
+                    let is_locked: bool = row.try_get("is_locked")?;
+                    let status_str: String = row.try_get("status")?;
+                    is_locked
+                        || matches!(
+                            AttendanceStatus::from_db(&status_str),
+                            Some(AttendanceStatus::Present | AttendanceStatus::Late | AttendanceStatus::Holiday)
+                        )
+                }
+                None => false,
+            };
+            if !skip_existing {
                 let _ = upsert_single_attendance(
                     emp_id,
                     day,
@@ -2373,12 +2633,16 @@ pub async fn delete_attendance(
 ) -> laravel::Result<Redirect> {
     user.require_permission("hrd.manage").await?;
     let row = db::query!(
-        "SELECT employee_id, TO_CHAR(attendance_date, 'YYYY-MM-DD') AS d, status
+        "SELECT employee_id, TO_CHAR(attendance_date, 'YYYY-MM-DD') AS d, status, is_locked
          FROM attendance_records WHERE id = {id} LIMIT 1"
     )
     .select_one()
     .await?
     .ok_or_else(|| laravel::abort(404))?;
+    let is_locked: bool = row.try_get("is_locked")?;
+    if is_locked {
+        invalid!(attendance_date => "Catatan absensi ini sudah terkunci (LOCKED) dan tidak dapat dihapus.");
+    }
     let d_str: String = row.try_get("d")?;
     if let Ok(dt) = NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
         governance::assert_date_not_locked(dt, "attendance_date").await?;
@@ -2415,24 +2679,54 @@ pub async fn delete_leave(
     user.require_permission("hrd.manage").await?;
     let row = db::query!(
         "SELECT employee_id, leave_type, TO_CHAR(start_date, 'YYYY-MM-DD') AS sd, TO_CHAR(end_date, 'YYYY-MM-DD') AS ed
-         FROM leave_requests WHERE id = {id} LIMIT 1"
+         FROM leave_records WHERE id = {id} LIMIT 1"
     )
     .select_one()
     .await?
     .ok_or_else(|| laravel::abort(404))?;
     let sd_str: String = row.try_get("sd")?;
-    if let Ok(dt) = NaiveDate::parse_from_str(&sd_str, "%Y-%m-%d") {
-        governance::assert_date_not_locked(dt, "start_date").await?;
+    let ed_str: String = row.try_get("ed")?;
+    if let (Ok(sd), Ok(ed)) = (
+        NaiveDate::parse_from_str(&sd_str, "%Y-%m-%d"),
+        NaiveDate::parse_from_str(&ed_str, "%Y-%m-%d"),
+    ) {
+        let locked_ranges = governance::locked_date_ranges().await?;
+        if let Some((_, _, code)) = locked_ranges
+            .iter()
+            .find(|(ls, le, _)| *ls <= ed && *le >= sd)
+        {
+            invalid!(
+                date => format!("Periode penilaian {code} berstatus terkunci (LOCKED). Data cuti pada rentang tanggal ini tidak dapat dihapus.")
+            );
+        }
     }
+    let emp_id: i64 = row.try_get("employee_id")?;
     let old_v = json!({
-        "employee_id": row.try_get::<i64>("employee_id")?,
+        "employee_id": emp_id,
         "leave_type": row.try_get::<String>("leave_type")?,
         "start_date": sd_str,
-        "end_date": row.try_get::<String>("ed")?,
+        "end_date": ed_str,
     });
-    db::query!("DELETE FROM leave_requests WHERE id = {id}")
+    let sync_note_like = format!("%(#{id})%");
+    db::transaction(async move |tx| {
+        db::query!(tx, "DELETE FROM leave_records WHERE id = {id}")
+            .delete()
+            .await?;
+        db::query!(
+            tx,
+            "DELETE FROM attendance_records
+             WHERE employee_id = {emp_id}
+               AND attendance_date >= CAST({sd_str} AS date)
+               AND attendance_date <= CAST({ed_str} AS date)
+               AND source = 'leave_sync'
+               AND is_locked = false
+               AND notes LIKE {sync_note_like}"
+        )
         .delete()
         .await?;
+        Ok(())
+    })
+    .await?;
     audit::record(
         Some(user.id),
         "hrd_leave_deleted",
@@ -2499,19 +2793,22 @@ pub async fn delete_training(
     user.require_permission("hrd.manage").await?;
     let row = db::query!(
         "SELECT employee_id, training_code, training_name, TO_CHAR(scheduled_date, 'YYYY-MM-DD') AS d
-         FROM employee_trainings WHERE id = {id} LIMIT 1"
+         FROM training_records WHERE id = {id} LIMIT 1"
     )
     .select_one()
     .await?
     .ok_or_else(|| laravel::abort(404))?;
     let d_str: String = row.try_get("d")?;
+    if let Ok(dt) = NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+        governance::assert_date_not_locked(dt, "scheduled_date").await?;
+    }
     let old_v = json!({
         "employee_id": row.try_get::<i64>("employee_id")?,
         "training_code": row.try_get::<String>("training_code")?,
         "training_name": row.try_get::<String>("training_name")?,
         "scheduled_date": d_str,
     });
-    db::query!("DELETE FROM employee_trainings WHERE id = {id}")
+    db::query!("DELETE FROM training_records WHERE id = {id}")
         .delete()
         .await?;
     audit::record(

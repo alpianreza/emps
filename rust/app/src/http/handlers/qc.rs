@@ -249,26 +249,28 @@ pub async fn index(
                 summary: sum,
             });
         }
-        // Include any non-standard department that already has QC inspections in this period so history is never hidden.
+        // Include any non-standard or historical department that already has QC inspections in this period so history is never hidden.
         let extra_dept_rows = db::query!(
-            "SELECT DISTINCT department_id FROM line_qc_inspections
-             WHERE inspection_date >= CAST({start_str} AS date)
-               AND inspection_date <= CAST({end_str} AS date)"
+            "SELECT DISTINCT l.department_id, d.code, d.name
+             FROM line_qc_inspections l
+             INNER JOIN departments d ON d.id = l.department_id
+             WHERE l.inspection_date >= CAST({start_str} AS date)
+               AND l.inspection_date <= CAST({end_str} AS date)"
         )
         .select()
         .await?;
         for er in extra_dept_rows {
             let did: i64 = er.try_get("department_id")?;
-            if included_ids.insert(did)
-                && let Some(dept) = departments.iter().find(|d| d.id == did)
-            {
-                let sum = qc::evaluate_line_summary(dept.id, start, end).await?;
+            if included_ids.insert(did) {
+                let dcode: String = er.try_get("code")?;
+                let dname: String = er.try_get("name")?;
+                let sum = qc::evaluate_line_summary(did, start, end).await?;
                 line_summaries.push(LineQcSummaryRow {
-                    department_id: dept.id,
-                    department_code: dept.code.clone(),
-                    department_name: dept.name.clone(),
+                    department_id: did,
+                    department_code: dcode,
+                    department_name: dname,
                     active_employees_count: 0,
-                    supervisor_name: supervisors.get(&dept.id).cloned(),
+                    supervisor_name: supervisors.get(&did).cloned(),
                     summary: sum,
                 });
             }
@@ -584,6 +586,11 @@ pub async fn store_inspection(Authenticated(user): Authenticated<User>, request:
     user.require_permission("qc.manage").await?;
     let form: StoreQcInspectionInput = request.validate().await?;
     let d = parse_ymd(&form.inspection_date, "inspection_date")?;
+    governance::assert_date_not_locked(d, "inspection_date").await?;
+
+    if form.rework_qty.unwrap_or(0) > 0 && form.defect_category_id.is_none() {
+        invalid!(defect_category_id => "Pilih kategori defect terlebih dahulu saat mencatat kuantitas rework.");
+    }
 
     // Resolve existing production order or inline-create one from new_style_code (matching Blade)
     let order_id = if let Some(oid) = form.production_order_id.filter(|&id| id > 0) {
@@ -811,12 +818,15 @@ pub async fn delete_inspection(
 ) -> laravel::Result<Redirect> {
     user.require_permission("qc.manage").await?;
     let row = db::query!(
-        "SELECT employee_id, TO_CHAR(inspection_date, 'YYYY-MM-DD') AS d, inspection_qty, defect_qty
+        "SELECT employee_id, TO_CHAR(inspection_date, 'YYYY-MM-DD') AS d, inspection_qty, defect_qty, is_locked
          FROM qc_inspections WHERE id = {id} LIMIT 1"
     )
     .select_one()
     .await?
     .ok_or_else(|| laravel::abort(404))?;
+    if row.try_get::<bool>("is_locked")? {
+        invalid!(inspection_date => "Inspeksi QC pada periode terkunci tidak dapat dihapus.");
+    }
     let d_str: String = row.try_get("d")?;
     if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
         governance::assert_date_not_locked(dt, "inspection_date").await?;
@@ -831,7 +841,8 @@ pub async fn delete_inspection(
         db::query!(
             tx,
             "DELETE FROM rework_records
-             WHERE defect_record_id IN (SELECT id FROM defect_records WHERE qc_inspection_id = {id})"
+             WHERE qc_inspection_id = {id}
+                OR defect_record_id IN (SELECT id FROM defect_records WHERE qc_inspection_id = {id})"
         )
         .delete()
         .await?;

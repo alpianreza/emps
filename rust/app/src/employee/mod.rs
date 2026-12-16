@@ -1,5 +1,7 @@
 pub mod masterlist_import;
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{Duration, NaiveDate};
@@ -9,9 +11,10 @@ use laravel::prelude::Request;
 use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::audit;
-use crate::models::{ROLE_EMPLOYEE, SPATIE_USER_MODEL_TYPE, User};
+use crate::models::{ROLE_EMPLOYEE, ROLE_SUPER_ADMIN, SPATIE_USER_MODEL_TYPE, User};
 use crate::storage_compat;
 
 const AUDITABLE_EMPLOYEE: &str = r"App\Modules\Employee\Models\Employee";
@@ -515,8 +518,9 @@ pub async fn update_employee_profile(
         invalid!(employee_code => "NIK Karyawan sudah digunakan karyawan lain.");
     }
 
+    let old_code = existing.try_get::<String>("employee_code")?;
     let old_vals = json!({
-        "employee_code": existing.try_get::<String>("employee_code")?,
+        "employee_code": old_code,
         "kk_number": existing.try_get::<Option<String>>("kk_number")?,
         "education_level": existing.try_get::<Option<String>>("education_level")?,
         "duty_kind": existing.try_get::<String>("duty_kind")?,
@@ -528,15 +532,59 @@ pub async fn update_employee_profile(
         "notes": existing.try_get::<Option<String>>("notes")?,
     });
 
-    db::query!(
-        "UPDATE employees
-         SET employee_code = {code}, nik = {nik}, kk_number = {kk_number}, education_level = {education_level},
-             duty_kind = {duty_kind_str}, full_name = {full_name}, gender = {gender},
-             join_date = CAST({join_str} AS date), email = {email}, phone = {phone},
-             notes = {notes}, updated_by = {actor_id}, updated_at = NOW()
-         WHERE id = {emp_id}"
-    )
-    .update()
+    let code_tx = code.clone();
+    let nik_tx = nik.clone();
+    let kk_tx = kk_number.clone();
+    let edu_tx = education_level.clone();
+    let duty_tx = duty_kind_str.clone();
+    let name_tx = full_name.clone();
+    let gender_tx = gender.clone();
+    let join_tx = join_str.clone();
+    let email_tx = email.clone();
+    let phone_tx = phone.clone();
+    let notes_tx = notes.clone();
+
+    db::transaction(async move |tx| {
+        if !old_code.eq_ignore_ascii_case(&code_tx) {
+            let username_taken: i64 = db::query!(
+                tx,
+                "SELECT COUNT(*) FROM users
+                 WHERE UPPER(COALESCE(username, '')) = {code_tx}
+                   AND COALESCE(employee_id, -1) <> {emp_id}"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            if username_taken > 0 {
+                invalid!(employee_code => "NIK Karyawan sudah digunakan sebagai username akun pengguna lain.");
+            }
+        }
+
+        db::query!(
+            tx,
+            "UPDATE employees
+             SET employee_code = {code_tx}, nik = {nik_tx}, kk_number = {kk_tx}, education_level = {edu_tx},
+                 duty_kind = {duty_tx}, full_name = {name_tx}, gender = {gender_tx},
+                 join_date = CAST({join_tx} AS date), email = {email_tx}, phone = {phone_tx},
+                 notes = {notes_tx}, updated_by = {actor_id}, updated_at = NOW()
+             WHERE id = {emp_id}"
+        )
+        .update()
+        .await?;
+
+        if !old_code.eq_ignore_ascii_case(&code_tx) {
+            db::query!(
+                tx,
+                "UPDATE users
+                 SET username = {code_tx}, name = {name_tx}, updated_at = NOW()
+                 WHERE employee_id = {emp_id}"
+            )
+            .update()
+            .await?;
+        }
+
+        Ok(())
+    })
     .await?;
 
     let audit_new = json!({
@@ -581,36 +629,6 @@ pub async fn record_movement(
         invalid!(to_supervisor_id => "Karyawan tidak dapat menjadi atasan bagi dirinya sendiri.");
     }
 
-    let emp = db::query!(
-        "SELECT department_id, section_id, position_id, work_location_id,
-                employment_status, employment_type, supervisor_id
-         FROM employees WHERE id = {emp_id} AND deleted_at IS NULL LIMIT 1"
-    )
-    .select_one()
-    .await?
-    .ok_or_else(|| laravel::abort(404))?;
-
-    let from_dept: i64 = emp.try_get("department_id")?;
-    let from_sec: Option<i64> = emp.try_get("section_id")?;
-    let from_pos: i64 = emp.try_get("position_id")?;
-    let from_loc: i64 = emp.try_get("work_location_id")?;
-    let from_status: String = emp.try_get("employment_status")?;
-    let from_type: String = emp.try_get("employment_type")?;
-    let from_sup: Option<i64> = emp.try_get("supervisor_id")?;
-
-    let to_dept = payload.to_department_id.unwrap_or(from_dept);
-    let to_sec = payload.to_section_id.unwrap_or(from_sec);
-    let to_pos = payload.to_position_id.unwrap_or(from_pos);
-    let to_loc = payload.to_work_location_id.unwrap_or(from_loc);
-    let to_status = payload
-        .to_employment_status
-        .map(|s| s.as_str().to_string())
-        .unwrap_or_else(|| from_status.clone());
-    let to_type = payload
-        .to_employment_type
-        .map(|t| t.as_str().to_string())
-        .unwrap_or_else(|| from_type.clone());
-    let to_sup = payload.to_supervisor_id.unwrap_or(from_sup);
     let mov_type_str = payload.movement_type.as_str();
     let eff_date = payload.effective_date;
     let eff_str = eff_date.format("%Y-%m-%d").to_string();
@@ -619,30 +637,114 @@ pub async fn record_movement(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let reason = payload.reason.trim().to_string();
+    let req_to_dept = payload.to_department_id;
+    let req_to_sec = payload.to_section_id;
+    let req_to_pos = payload.to_position_id;
+    let req_to_loc = payload.to_work_location_id;
+    let req_to_status = payload.to_employment_status.map(|s| s.as_str().to_string());
+    let req_to_type = payload.to_employment_type.map(|t| t.as_str().to_string());
+    let req_to_sup = payload.to_supervisor_id;
 
-    let audit_old = json!({
-        "department_id": from_dept,
-        "section_id": from_sec,
-        "position_id": from_pos,
-        "work_location_id": from_loc,
-        "employment_status": from_status,
-        "employment_type": from_type,
-        "supervisor_id": from_sup,
-    });
-    let audit_new = json!({
-        "department_id": to_dept,
-        "section_id": to_sec,
-        "position_id": to_pos,
-        "work_location_id": to_loc,
-        "employment_status": to_status,
-        "employment_type": to_type,
-        "supervisor_id": to_sup,
-        "movement_type": mov_type_str,
-        "effective_date": eff_str,
-        "decree_number": decree,
-    });
+    let (mov_id, audit_old, audit_new, audit_decree, audit_reason) = db::transaction(async move |tx| {
+        let emp = db::query!(
+            tx,
+            "SELECT department_id, section_id, position_id, work_location_id,
+                    employment_status, employment_type, supervisor_id
+             FROM employees WHERE id = {emp_id} AND deleted_at IS NULL
+             FOR UPDATE"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
 
-    let (mov_id, audit_decree, audit_reason) = db::transaction(async move |tx| {
+        let from_dept: i64 = emp.try_get("department_id")?;
+        let from_sec: Option<i64> = emp.try_get("section_id")?;
+        let from_pos: i64 = emp.try_get("position_id")?;
+        let from_loc: i64 = emp.try_get("work_location_id")?;
+        let from_status: String = emp.try_get("employment_status")?;
+        let from_type: String = emp.try_get("employment_type")?;
+        let from_sup: Option<i64> = emp.try_get("supervisor_id")?;
+
+        let to_dept = req_to_dept.unwrap_or(from_dept);
+        let to_sec = req_to_sec.unwrap_or(from_sec);
+        let to_pos = req_to_pos.unwrap_or(from_pos);
+        let to_loc = req_to_loc.unwrap_or(from_loc);
+        let to_status = req_to_status.unwrap_or_else(|| from_status.clone());
+        let to_type = req_to_type.unwrap_or_else(|| from_type.clone());
+        let to_sup = req_to_sup.unwrap_or(from_sup);
+
+        if to_dept != from_dept {
+            let dept_ok: i64 = db::query!(tx, "SELECT COUNT(*) FROM departments WHERE id = {to_dept}")
+                .scalar()
+                .await?
+                .unwrap_or(0);
+            if dept_ok == 0 {
+                invalid!(to_department_id => "Departemen tujuan tidak ditemukan.");
+            }
+        }
+        if let Some(sec_id) = to_sec
+            && (Some(sec_id) != from_sec || to_dept != from_dept)
+        {
+            let sec_dept: Option<i64> = db::query!(tx, "SELECT department_id FROM sections WHERE id = {sec_id} LIMIT 1")
+                .scalar()
+                .await?;
+            if sec_dept != Some(to_dept) {
+                invalid!(to_section_id => "Bagian tujuan tidak berada di bawah departemen tujuan.");
+            }
+        }
+        if to_pos != from_pos || to_dept != from_dept {
+            let pos_dept: Option<i64> =
+                db::query!(tx, "SELECT department_id FROM positions WHERE id = {to_pos} LIMIT 1")
+                    .scalar()
+                    .await?;
+            if pos_dept != Some(to_dept) {
+                invalid!(to_position_id => "Jabatan tujuan tidak berada di bawah departemen tujuan.");
+            }
+        }
+        if to_loc != from_loc {
+            let loc_ok: i64 = db::query!(tx, "SELECT COUNT(*) FROM work_locations WHERE id = {to_loc}")
+                .scalar()
+                .await?
+                .unwrap_or(0);
+            if loc_ok == 0 {
+                invalid!(to_work_location_id => "Lokasi kerja tujuan tidak ditemukan.");
+            }
+        }
+        if let Some(sup_id) = to_sup
+            && Some(sup_id) != from_sup
+        {
+            let sup_ok: i64 =
+                db::query!(tx, "SELECT COUNT(*) FROM employees WHERE id = {sup_id} AND deleted_at IS NULL")
+                    .scalar()
+                    .await?
+                    .unwrap_or(0);
+            if sup_ok == 0 {
+                invalid!(to_supervisor_id => "Atasan tujuan tidak ditemukan.");
+            }
+        }
+
+        let audit_old = json!({
+            "department_id": from_dept,
+            "section_id": from_sec,
+            "position_id": from_pos,
+            "work_location_id": from_loc,
+            "employment_status": from_status,
+            "employment_type": from_type,
+            "supervisor_id": from_sup,
+        });
+        let audit_new = json!({
+            "department_id": to_dept,
+            "section_id": to_sec,
+            "position_id": to_pos,
+            "work_location_id": to_loc,
+            "employment_status": to_status,
+            "employment_type": to_type,
+            "supervisor_id": to_sup,
+            "movement_type": mov_type_str,
+            "effective_date": eff_str,
+            "decree_number": decree,
+        });
+
         let current = db::query!(
             tx,
             "SELECT id, TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff
@@ -720,7 +822,7 @@ pub async fn record_movement(
         .update()
         .await?;
 
-        Ok((mov_id, decree, reason))
+        Ok((mov_id, audit_old, audit_new, decree, reason))
     })
     .await?;
 
@@ -997,8 +1099,34 @@ pub async fn add_contract(
     let e_tx = end_str.clone();
     let dp_tx = document_path.clone();
     let n_tx = notes_opt.clone();
+    let new_emp_type = payload.contract_type.employment_type();
+    let new_emp_type_str = new_emp_type.as_str().to_string();
+    let start_date_val = payload.start_date;
+    let contract_type_label = payload.contract_type.label();
+    let old_type_str: String = emp_row.try_get("employment_type")?;
+    let old_cs: Option<String> = emp_row.try_get("cs_str")?;
+    let old_ce: Option<String> = emp_row.try_get("ce_str")?;
 
-    let contract_id = db::transaction(async move |tx| {
+    let (contract_id, recorded_mov_audit) = db::transaction(async move |tx| {
+        let locked_emp = db::query!(
+            tx,
+            "SELECT department_id, section_id, position_id, work_location_id,
+                    employment_status, employment_type, supervisor_id
+             FROM employees WHERE id = {employee_id} AND deleted_at IS NULL
+             FOR UPDATE"
+        )
+        .select_one()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+
+        let cur_dept: i64 = locked_emp.try_get("department_id")?;
+        let cur_sec: Option<i64> = locked_emp.try_get("section_id")?;
+        let cur_pos: i64 = locked_emp.try_get("position_id")?;
+        let cur_loc: i64 = locked_emp.try_get("work_location_id")?;
+        let cur_status: String = locked_emp.try_get("employment_status")?;
+        let cur_type: String = locked_emp.try_get("employment_type")?;
+        let cur_sup: Option<i64> = locked_emp.try_get("supervisor_id")?;
+
         if is_active {
             db::query!(
                 tx,
@@ -1025,11 +1153,111 @@ pub async fn add_contract(
         .expect("contract id");
         let cid: i64 = row.try_get("id")?;
 
+        let mut mov_audit: Option<(i64, String, serde_json::Value, serde_json::Value)> = None;
         if is_active {
+            let needs_type_movement = cur_type != new_emp_type_str;
+            if needs_type_movement {
+                let current_mov = db::query!(
+                    tx,
+                    "SELECT id, TO_CHAR(effective_date, 'YYYY-MM-DD') AS eff
+                     FROM employee_movements
+                     WHERE employee_id = {employee_id} AND end_date IS NULL
+                     ORDER BY effective_date DESC, id DESC
+                     LIMIT 1
+                     FOR UPDATE"
+                )
+                .select_one()
+                .await?;
+
+                if let Some(cm) = current_mov {
+                    let cm_id: i64 = cm.try_get("id")?;
+                    let cm_eff_str: String = cm.try_get("eff")?;
+                    if let Ok(cm_eff) = NaiveDate::parse_from_str(&cm_eff_str, "%Y-%m-%d") {
+                        if start_date_val < cm_eff {
+                            invalid!(
+                                contract_start_date => format!(
+                                    "Tanggal mulai kontrak ({}) tidak boleh lebih awal dari histori aktif terakhir ({}).",
+                                    start_date_val.format("%d/%m/%Y"),
+                                    cm_eff.format("%d/%m/%Y")
+                                )
+                            );
+                        }
+                        let closing = (start_date_val - Duration::days(1)).max(cm_eff);
+                        let closing_str = closing.format("%Y-%m-%d").to_string();
+                        db::query!(
+                            tx,
+                            "UPDATE employee_movements SET end_date = CAST({closing_str} AS date), updated_at = NOW() WHERE id = {cm_id}"
+                        )
+                        .update()
+                        .await?;
+                    }
+                }
+
+                let mov_type = if new_emp_type == EmploymentType::Pkwtt {
+                    MovementType::KartapConversion.as_str()
+                } else {
+                    MovementType::ContractRenewal.as_str()
+                };
+                let mov_reason = format!("Pembaruan jenis kontrak ke {contract_type_label} ({cno_tx}).");
+                let m_ins = db::query!(
+                    tx,
+                    "INSERT INTO employee_movements (
+                        employee_id, movement_type, effective_date, end_date,
+                        from_department_id, to_department_id,
+                        from_section_id, to_section_id,
+                        from_position_id, to_position_id,
+                        from_work_location_id, to_work_location_id,
+                        from_employment_status, to_employment_status,
+                        from_employment_type, to_employment_type,
+                        from_supervisor_id, to_supervisor_id,
+                        decree_number, reason, approved_by, created_by, created_at, updated_at
+                     ) VALUES (
+                        {employee_id}, {mov_type}, CAST({s_tx} AS date), NULL,
+                        {cur_dept}, {cur_dept},
+                        {cur_sec}, {cur_sec},
+                        {cur_pos}, {cur_pos},
+                        {cur_loc}, {cur_loc},
+                        {cur_status}, 'active',
+                        {cur_type}, {new_emp_type_str},
+                        {cur_sup}, {cur_sup},
+                        {cno_tx}, {mov_reason}, {actor_id}, {actor_id}, NOW(), NOW()
+                     ) RETURNING id"
+                )
+                .select_one()
+                .await?
+                .expect("movement id");
+                let mid: i64 = m_ins.try_get("id")?;
+                mov_audit = Some((
+                    mid,
+                    mov_reason,
+                    json!({ "employment_type": cur_type, "employment_status": cur_status }),
+                    json!({
+                        "employment_type": new_emp_type_str,
+                        "employment_status": "active",
+                        "movement_type": mov_type,
+                        "effective_date": s_tx,
+                        "decree_number": cno_tx,
+                    }),
+                ));
+            }
+
+            let next_emp_type = if needs_type_movement {
+                new_emp_type_str.as_str()
+            } else {
+                cur_type.as_str()
+            };
+            let next_emp_status = if needs_type_movement {
+                "active"
+            } else {
+                cur_status.as_str()
+            };
+
             db::query!(
                 tx,
                 "UPDATE employees
-                 SET contract_start = CAST({s_tx} AS date),
+                 SET employment_type = {next_emp_type},
+                     employment_status = {next_emp_status},
+                     contract_start = CAST({s_tx} AS date),
                      contract_end = CAST({e_tx} AS date),
                      updated_by = {actor_id},
                      updated_at = NOW()
@@ -1039,38 +1267,20 @@ pub async fn add_contract(
             .await?;
         }
 
-        Ok(cid)
+        Ok((cid, mov_audit))
     })
     .await?;
 
-    let old_type_str: String = emp_row.try_get("employment_type")?;
-    let new_emp_type = payload.contract_type.employment_type();
-    if is_active && old_type_str != new_emp_type.as_str() {
-        let mov_type = if new_emp_type == EmploymentType::Pkwtt {
-            MovementType::KartapConversion
-        } else {
-            MovementType::ContractRenewal
-        };
-        let reason = format!(
-            "Pembaruan jenis kontrak ke {} ({contract_no}).",
-            payload.contract_type.label()
-        );
-        record_movement(
-            employee_id,
-            RecordMovementPayload {
-                movement_type: mov_type,
-                effective_date: payload.start_date,
-                to_department_id: None,
-                to_section_id: None,
-                to_position_id: None,
-                to_work_location_id: None,
-                to_employment_status: Some(EmploymentStatus::Active),
-                to_employment_type: Some(new_emp_type),
-                to_supervisor_id: None,
-                decree_number: Some(contract_no.clone()),
-                reason,
-            },
+    if let Some((mov_id, mov_reason, mov_old, mov_new)) = recorded_mov_audit {
+        audit::record(
             actor_id,
+            "employee_movement_recorded",
+            AUDITABLE_MOVEMENT,
+            Some(mov_id),
+            Some(&mov_old),
+            Some(&mov_new),
+            Some(&mov_reason),
+            Some(&contract_no),
             request,
         )
         .await?;
@@ -1078,8 +1288,8 @@ pub async fn add_contract(
 
     let old_audit = json!({
         "employment_type": old_type_str,
-        "contract_start": emp_row.try_get::<Option<String>>("cs_str")?,
-        "contract_end": emp_row.try_get::<Option<String>>("ce_str")?,
+        "contract_start": old_cs,
+        "contract_end": old_ce,
     });
     let new_audit = json!({
         "contract_number": contract_no,
@@ -1268,17 +1478,28 @@ pub struct ProvisionedCredentials {
 }
 
 pub fn generate_secure_password() -> String {
-    let seq = FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let nanos = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0) as u64;
-    let seed = nanos ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let digits = (seed % 9000) + 1000;
+    // Draw fresh OS CSPRNG entropy via multiple independent RandomState seeds (BCryptGenRandom / getrandom)
+    // mixed through SHA-256 so temporary passwords are never predictable from timestamps or counters.
+    let mut hasher = Sha256::new();
+    for i in 0_u8..4 {
+        let rs = RandomState::new();
+        let mut h = rs.build_hasher();
+        h.write_u8(i);
+        hasher.update(h.finish().to_le_bytes());
+    }
+    hasher.update(FILE_SEQ.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    let digest = hasher.finalize();
+
+    let digits = (u32::from_le_bytes([digest[0], digest[1], digest[2], digest[3]]) % 9000) + 1000;
     const UPPER: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
     const LOWER: &[u8] = b"abcdefghjkmnpqrstuvwxyz";
-    let c1 = UPPER[((seed >> 8) as usize) % UPPER.len()] as char;
-    let c2 = LOWER[((seed >> 16) as usize) % LOWER.len()] as char;
-    let c3 = UPPER[((seed >> 24) as usize) % UPPER.len()] as char;
-    let c4 = LOWER[((seed >> 32) as usize) % LOWER.len()] as char;
-    format!("Yhs-{digits}{c1}{c2}{c3}{c4}")
+    let c1 = UPPER[(digest[4] as usize) % UPPER.len()] as char;
+    let c2 = LOWER[(digest[5] as usize) % LOWER.len()] as char;
+    let c3 = UPPER[(digest[6] as usize) % UPPER.len()] as char;
+    let c4 = LOWER[(digest[7] as usize) % LOWER.len()] as char;
+    let c5 = UPPER[(digest[8] as usize) % UPPER.len()] as char;
+    let c6 = LOWER[(digest[9] as usize) % LOWER.len()] as char;
+    format!("Yhs-{digits}{c1}{c2}{c3}{c4}{c5}{c6}")
 }
 
 pub async fn provision_account(
@@ -1308,43 +1529,90 @@ pub async fn provision_account(
         ));
     }
 
+    // Strict lookup ONLY by `employee_id` to prevent hijacking an unrelated admin/user account via email or username!
+    let existing_id: Option<i64> = db::query!(
+        "SELECT id FROM users WHERE employee_id = {employee_id} ORDER BY id ASC LIMIT 1"
+    )
+    .scalar()
+    .await?;
+
+    let exclude_uid = existing_id.unwrap_or(-1);
+    let username_conflict: i64 = db::query!(
+        "SELECT COUNT(*) FROM users WHERE UPPER(COALESCE(username, '')) = {nik_login} AND id <> {exclude_uid}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if username_conflict > 0 {
+        invalid!(email => format!(
+            "Username NIK {nik_login} sudah terdaftar pada akun pengguna lain. Periksa Manajemen Akun terlebih dahulu."
+        ));
+    }
+    if let Some(ref em) = email_opt {
+        let email_conflict: i64 = db::query!(
+            "SELECT COUNT(*) FROM users WHERE LOWER(COALESCE(email, '')) = {em} AND id <> {exclude_uid}"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        if email_conflict > 0 {
+            invalid!(email => format!(
+                "Alamat email {em} sudah digunakan akun pengguna lain. Gunakan email berbeda atau kosongkan email pada profil karyawan."
+            ));
+        }
+    }
+
+    // Prevent non-Super-Admin HRD staff from resetting passwords of privileged admin/manager accounts.
+    if let Some(target_uid) = existing_id {
+        let privileged_roles: i64 = db::query!(
+            "SELECT COUNT(*)
+             FROM model_has_roles mhr
+             INNER JOIN roles r ON r.id = mhr.role_id
+             WHERE mhr.model_id = {target_uid}
+               AND mhr.model_type = {SPATIE_USER_MODEL_TYPE}
+               AND r.name <> {ROLE_EMPLOYEE}"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        if privileged_roles > 0 {
+            let actor_is_super_admin = match actor_id {
+                Some(aid) => {
+                    let cnt: i64 = db::query!(
+                        "SELECT COUNT(*)
+                         FROM model_has_roles mhr
+                         INNER JOIN roles r ON r.id = mhr.role_id
+                         WHERE mhr.model_id = {aid}
+                           AND mhr.model_type = {SPATIE_USER_MODEL_TYPE}
+                           AND r.name = {ROLE_SUPER_ADMIN}"
+                    )
+                    .scalar()
+                    .await?
+                    .unwrap_or(0);
+                    cnt > 0
+                }
+                None => false,
+            };
+            if !actor_is_super_admin {
+                invalid!(email => "Akun karyawan ini memiliki peran manajemen/admin. Hanya Super Admin yang dapat mereset kata sandinya.");
+            }
+        }
+    }
+
     let plain_password = generate_secure_password();
     let hashed = hash::make(&plain_password).await?;
     let hashed_str = hashed.as_str().to_string();
-
-    let existing_id: Option<i64> = if let Some(ref em) = email_opt {
-        db::query!(
-            "SELECT id FROM users
-             WHERE employee_id = {employee_id}
-                OR UPPER(COALESCE(username, '')) = {nik_login}
-                OR LOWER(COALESCE(email, '')) = {em}
-             ORDER BY id ASC LIMIT 1"
-        )
-        .scalar()
-        .await?
-    } else {
-        db::query!(
-            "SELECT id FROM users
-             WHERE employee_id = {employee_id}
-                OR UPPER(COALESCE(username, '')) = {nik_login}
-             ORDER BY id ASC LIMIT 1"
-        )
-        .scalar()
-        .await?
-    };
 
     let is_new = existing_id.is_none();
     let uid = if let Some(id) = existing_id {
         db::query!(
             "UPDATE users
-             SET employee_id = {employee_id},
-                 name = {full_name},
+             SET name = {full_name},
                  username = {nik_login},
                  email = COALESCE({email_opt}, email),
                  password = {hashed_str},
                  is_active = true,
                  must_change_password = true,
-                 password_sent_at = CASE WHEN {send_email} THEN NOW() ELSE password_sent_at END,
                  updated_at = NOW()
              WHERE id = {id}"
         )
@@ -1358,7 +1626,7 @@ pub async fn provision_account(
                  password_sent_at, created_at, updated_at)
              VALUES
                 ({employee_id}, {full_name}, {nik_login}, {email_opt}, {hashed_str}, true, true,
-                 CASE WHEN {send_email} THEN NOW() ELSE NULL END, NOW(), NOW())
+                 NULL, NOW(), NOW())
              RETURNING id"
         )
         .select_one()
@@ -1408,7 +1676,7 @@ pub async fn provision_account(
         "employee_id": employee_id,
         "nik_login": nik_login,
         "email": email_opt,
-        "email_dispatched": send_email,
+        "email_dispatched": false,
     });
     audit::record(
         actor_id,

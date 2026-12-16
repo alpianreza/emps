@@ -14,6 +14,18 @@ export const MONTH_OPTIONS_ID = [
 ] as const;
 
 /**
+ * Return today's local calendar date as ISO `YYYY-MM-DD` (never UTC `toISOString().slice(0, 10)`,
+ * which shifts backward by 1 day before 07:00 WIB).
+ */
+export function todayIsoLocal(): string {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
+/**
  * Convert ISO `YYYY-MM-DD` string to `dd/mm/yyyy`.
  * Returns `—` for empty values, or the original string if not ISO.
  */
@@ -42,7 +54,7 @@ export function ddMmYyyyToIso(raw: string): string | null {
     const dd = Number(m[1]);
     const mm = Number(m[2]);
     const yyyy = Number(m[3]);
-    if (yyyy < 2000 || yyyy > 2100 || mm < 1 || mm > 12 || dd < 1 || dd > 31) {
+    if (yyyy < 1900 || yyyy > 2100 || mm < 1 || mm > 12 || dd < 1 || dd > 31) {
         return null;
     }
     const probe = new Date(Date.UTC(yyyy, mm - 1, dd));
