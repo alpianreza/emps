@@ -339,16 +339,57 @@ where
     F: Fn(i64, NaiveDate, NaiveDate) -> Fut,
     Fut: Future<Output = laravel::Result<ModuleEvaluation>>,
 {
+    evaluate_employee_board_scoped(
+        period_start,
+        period_end,
+        search,
+        dept_id,
+        sec_id,
+        None,
+        page,
+        detail_emp_id,
+        eval_fn,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn evaluate_employee_board_scoped<F, Fut>(
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+    search: &str,
+    dept_id: Option<i64>,
+    sec_id: Option<i64>,
+    allowed_dept_ids: Option<&[i64]>,
+    page: i64,
+    detail_emp_id: Option<i64>,
+    eval_fn: F,
+) -> laravel::Result<OpScoreBoard>
+where
+    F: Fn(i64, NaiveDate, NaiveDate) -> Fut,
+    Fut: Future<Output = laravel::Result<ModuleEvaluation>>,
+{
     let search_like = if search.trim().is_empty() {
         None
     } else {
         Some(format!("%{}%", search.trim()))
+    };
+    let allowed_dept_json: Option<String> = match allowed_dept_ids {
+        Some(ids) => Some(serde_json::to_string(ids)?),
+        None => None,
     };
 
     let total: i64 = db::query!(
         "SELECT COUNT(*) FROM employees e
          WHERE e.deleted_at IS NULL
            AND e.employment_status IN ('active', 'probation')
+           AND (
+               CAST({allowed_dept_json} AS text) IS NULL
+               OR e.department_id IN (
+                   SELECT value::bigint
+                   FROM jsonb_array_elements_text(CAST(COALESCE({allowed_dept_json}, '[]') AS jsonb))
+               )
+           )
            AND (CAST({dept_id} AS bigint) IS NULL OR e.department_id = CAST({dept_id} AS bigint))
            AND (CAST({sec_id} AS bigint) IS NULL OR e.section_id = CAST({sec_id} AS bigint))
            AND (
@@ -375,6 +416,13 @@ where
          LEFT JOIN positions p ON p.id = e.position_id
          WHERE e.deleted_at IS NULL
            AND e.employment_status IN ('active', 'probation')
+           AND (
+               CAST({allowed_dept_json} AS text) IS NULL
+               OR e.department_id IN (
+                   SELECT value::bigint
+                   FROM jsonb_array_elements_text(CAST(COALESCE({allowed_dept_json}, '[]') AS jsonb))
+               )
+           )
            AND (CAST({dept_id} AS bigint) IS NULL OR e.department_id = CAST({dept_id} AS bigint))
            AND (CAST({sec_id} AS bigint) IS NULL OR e.section_id = CAST({sec_id} AS bigint))
            AND (

@@ -1167,20 +1167,15 @@ export default function LineProfilePage({
                                     : `Rincian Indikator Performa Produksi — ${profile.department_name}`}
                             </h2>
                             {!isQc ? (
-                                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                                     {[
                                         {
-                                            label: 'Pencapaian Target (Bobot 50%)',
+                                            label: 'Pencapaian Target (Bobot 70%)',
                                             score: prodSummary.target_achievement_score,
                                             sub: `${prodSummary.total_actual_output.toLocaleString('id-ID')} / ${prodSummary.total_target_output.toLocaleString('id-ID')} pcs`,
                                         },
                                         {
-                                            label: 'Produktivitas Manpower (Bobot 30%)',
-                                            score: prodSummary.manpower_productivity_score,
-                                            sub: `Rata MP ${prodSummary.avg_actual_manpower} / ${prodSummary.avg_standard_manpower} org`,
-                                        },
-                                        {
-                                            label: 'Konsistensi Target ≥95% (Bobot 20%)',
+                                            label: 'Konsistensi Target ≥95% (Bobot 30%)',
                                             score: prodSummary.target_consistency_score,
                                             sub: `${prodSummary.consistent_days} dari ${prodSummary.working_days_count} hari`,
                                         },

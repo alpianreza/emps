@@ -1335,13 +1335,16 @@ async fn render_profile_page(
         ("month", ym, s, e, format!("Bulan {lbl}"))
     };
 
-    // Evaluate all 6 assessment modules live for this employee
-    let hrd_eval = hrd_scoring::evaluate_employee(employee_id, eval_start, eval_end).await?;
-    let prod_eval = production::evaluate(employee_id, eval_start, eval_end).await?;
-    let qc_eval = qc::evaluate(employee_id, eval_start, eval_end).await?;
-    let ie_eval = ie::evaluate(employee_id, eval_start, eval_end).await?;
-    let hse_eval = hse::evaluate(employee_id, eval_start, eval_end).await?;
-    let five_s_eval = five_s::evaluate(employee_id, eval_start, eval_end).await?;
+    // Resolve KPI profile module weights so non-production/office employees only see applicable modules
+    let kpi_profile = crate::kpi::runtime::resolve_profile_for_employee(employee_id, eval_end).await?;
+    let module_weights =
+        crate::kpi::runtime::resolve_profile_module_weights(kpi_profile.as_ref(), eval_end).await?;
+    let is_mod_applicable = |key: &str| -> bool {
+        match &module_weights {
+            Some(w) => w.get(key).is_none_or(|&(wt, req)| wt > 0 || req),
+            None => true,
+        }
+    };
 
     let pack_op = |key: &str, label: &str, ev: ModuleEvaluation| -> Value {
         json!({
@@ -1356,37 +1359,53 @@ async fn render_profile_page(
         })
     };
 
-    let hrd_card = match hrd_eval {
-        Some(ev) => json!({
-            "key": "hrd",
-            "label": "HRD & Kedisiplinan",
-            "is_complete": ev.is_complete,
-            "status": ev.status,
-            "total_score": ev.total_score,
-            "profile_code": ev.profile_code,
-            "missing_reasons": ev.missing_reasons,
-            "indicators": ev.indicators,
-        }),
-        None => json!({
-            "key": "hrd",
-            "label": "HRD & Kedisiplinan",
-            "is_complete": false,
-            "status": "PENDING ASSESSMENT",
-            "total_score": Value::Null,
-            "profile_code": Value::Null,
-            "missing_reasons": ["Data penilaian HRD tidak ditemukan."],
-            "indicators": [],
-        }),
-    };
-
-    let live_modules = vec![
-        hrd_card,
-        pack_op("production", "Produksi & Output", prod_eval),
-        pack_op("qc", "Quality Control (QC)", qc_eval),
-        pack_op("ie", "IE & Skill Matrix", ie_eval),
-        pack_op("hse", "K3 / HSE", hse_eval),
-        pack_op("five_s", "Audit 5R", five_s_eval),
-    ];
+    let mut live_modules: Vec<Value> = Vec::with_capacity(6);
+    if is_mod_applicable("hrd") {
+        let hrd_eval = hrd_scoring::evaluate_employee(employee_id, eval_start, eval_end).await?;
+        let hrd_card = match hrd_eval {
+            Some(ev) => json!({
+                "key": "hrd",
+                "label": "HRD & Kedisiplinan",
+                "is_complete": ev.is_complete,
+                "status": ev.status,
+                "total_score": ev.total_score,
+                "profile_code": ev.profile_code,
+                "missing_reasons": ev.missing_reasons,
+                "indicators": ev.indicators,
+            }),
+            None => json!({
+                "key": "hrd",
+                "label": "HRD & Kedisiplinan",
+                "is_complete": false,
+                "status": "PENDING ASSESSMENT",
+                "total_score": Value::Null,
+                "profile_code": Value::Null,
+                "missing_reasons": ["Data penilaian HRD tidak ditemukan."],
+                "indicators": [],
+            }),
+        };
+        live_modules.push(hrd_card);
+    }
+    if is_mod_applicable("production") {
+        let prod_eval = production::evaluate(employee_id, eval_start, eval_end).await?;
+        live_modules.push(pack_op("production", "Produksi & Output", prod_eval));
+    }
+    if is_mod_applicable("qc") {
+        let qc_eval = qc::evaluate(employee_id, eval_start, eval_end).await?;
+        live_modules.push(pack_op("qc", "Quality Control (QC)", qc_eval));
+    }
+    if is_mod_applicable("ie") {
+        let ie_eval = ie::evaluate(employee_id, eval_start, eval_end).await?;
+        live_modules.push(pack_op("ie", "IE & Skill Matrix", ie_eval));
+    }
+    if is_mod_applicable("hse") {
+        let hse_eval = hse::evaluate(employee_id, eval_start, eval_end).await?;
+        live_modules.push(pack_op("hse", "K3 / HSE", hse_eval));
+    }
+    if is_mod_applicable("five_s") {
+        let five_s_eval = five_s::evaluate(employee_id, eval_start, eval_end).await?;
+        live_modules.push(pack_op("five_s", "Audit 5R", five_s_eval));
+    }
     let complete_modules = live_modules
         .iter()
         .filter(|m| m["is_complete"].as_bool().unwrap_or(false))

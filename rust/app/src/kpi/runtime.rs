@@ -661,6 +661,58 @@ pub async fn resolve_for_module(
     })
 }
 
+/// Resolve the active module weight `(weight_e2, is_required)` for a KPI profile as of `as_of_date`.
+/// Returns `Ok(None)` when no profile or no versioned weight rows exist (allowing default fallback).
+pub async fn resolve_profile_module_weights(
+    profile: Option<&ResolvedProfile>,
+    as_of_date: NaiveDate,
+) -> laravel::Result<Option<HashMap<&'static str, (i128, bool)>>> {
+    let Some(prof) = profile else {
+        return Ok(None);
+    };
+    let pid = prof.id;
+    let d_str = as_of_date.format("%Y-%m-%d").to_string();
+    let ver: Option<i32> = db::query!(
+        "SELECT version
+         FROM assessment_weights
+         WHERE assessment_profile_id = {pid}
+           AND effective_date <= CAST({d_str} AS date)
+         ORDER BY effective_date DESC, version DESC
+         LIMIT 1"
+    )
+    .scalar()
+    .await?;
+
+    let Some(ver) = ver else {
+        return Ok(None);
+    };
+
+    let rows = db::query!(
+        "SELECT source_module, CAST(weight_pct AS text) AS wp_str, is_required
+         FROM assessment_weights
+         WHERE assessment_profile_id = {pid} AND version = {ver}"
+    )
+    .select()
+    .await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+
+    let mut map = HashMap::with_capacity(AssessmentSource::ALL.len());
+    for src in AssessmentSource::ALL {
+        map.insert(src.as_str(), (0i128, false));
+    }
+    for r in rows {
+        let raw: String = r.try_get("source_module")?;
+        if let Some(src) = AssessmentSource::from_db(&raw) {
+            let w_str: String = r.try_get("wp_str")?;
+            let req: bool = r.try_get("is_required")?;
+            map.insert(src.as_str(), (parse_e2(&w_str), req));
+        }
+    }
+    Ok(Some(map))
+}
+
 pub fn numeric_param_e4(params: &Value, key: &str, default_e4: i128, min_e4: i128, max_e4: i128) -> i128 {
     let Some(obj) = params.as_object() else {
         return default_e4;
@@ -715,7 +767,12 @@ fn retired_codes_for(source: AssessmentSource, smv_enabled: bool) -> Vec<&'stati
         AssessmentSource::FiveS | AssessmentSource::Hrd => Vec::new(),
     };
     if source == AssessmentSource::Production {
-        list.push(if smv_enabled { "PROD-CST" } else { "PROD-RWK" });
+        if smv_enabled {
+            list.push("PROD-CST");
+        } else {
+            list.push("PROD-RWK");
+            list.push("PROD-PRD");
+        }
     }
     list
 }

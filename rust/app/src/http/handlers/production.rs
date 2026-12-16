@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::governance;
 use crate::http::handlers::op_common::{
-    OpFilterQuery, available_years_for, evaluate_employee_board, fetch_line_supervisors_map, fetch_org_options,
+    OpFilterQuery, available_years_for, evaluate_employee_board_scoped, fetch_line_supervisors_map, fetch_org_options,
     fetch_prod_lines, parse_ymd, render_line_profile, resolve_period,
 };
 use crate::models::User;
@@ -392,12 +392,27 @@ pub async fn index(
         });
     }
 
-    let board = evaluate_employee_board(
+    let mut prod_dept_id_set: std::collections::HashSet<i64> = prod_lines.iter().map(|l| l.id).collect();
+    for ls in &line_summaries {
+        prod_dept_id_set.insert(ls.department_id);
+    }
+    let prod_dept_ids: Vec<i64> = prod_dept_id_set.iter().copied().collect();
+    let scoped_departments: Vec<_> = departments
+        .into_iter()
+        .filter(|d| prod_dept_id_set.contains(&d.id))
+        .collect();
+
+    let board = evaluate_employee_board_scoped(
         start,
         end,
         &search,
         query.department_id,
         query.section_id,
+        if prod_dept_ids.is_empty() {
+            None
+        } else {
+            Some(&prod_dept_ids)
+        },
         query.page,
         query.detail,
         production::evaluate,
@@ -544,7 +559,7 @@ pub async fn index(
             orders => orders,
             operations => operations,
             downtimes => downtimes,
-            departments => departments,
+            departments => scoped_departments,
             prodLines => prod_lines,
             sections => sections,
             styles => crate::operations::list_saved_styles().await?,

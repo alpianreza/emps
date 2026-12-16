@@ -1202,10 +1202,6 @@ struct LineProdRow {
     record_date: String,
     target_output: i64,
     actual_output: i64,
-    standard_manpower: i64,
-    actual_manpower: i64,
-    standard_working_minutes: i64,
-    actual_working_minutes: i64,
 }
 
 struct LineCalcResult {
@@ -1214,18 +1210,14 @@ struct LineCalcResult {
     total_actual_output: i64,
     target_raw_pct_e2: i128,
     target_score_e6: i128,
-    productivity_raw_pct_e2: i128,
-    productivity_score_e6: i128,
     consistent_days: usize,
     consistency_score_e6: i128,
 }
 
 struct LineScoreParams {
     tgt_cap_e6: i128,
-    prd_cap_e6: i128,
     consistency_threshold_e4: i128,
     tgt_min_e6: i128,
-    prd_min_e6: i128,
     cst_min_e6: i128,
     max_consistency_e6: i128,
 }
@@ -1234,7 +1226,6 @@ fn compute_line_non_smv_scores(records: &[LineProdRow], p: &LineScoreParams) -> 
     let mut total_actual: i64 = 0;
     let mut total_target: i64 = 0;
     let mut consistent_days = 0usize;
-    let mut sum_daily_prod_e6: i128 = 0;
 
     let mut by_line_day: BTreeMap<(i64, String), Vec<&LineProdRow>> = BTreeMap::new();
     for r in records {
@@ -1248,27 +1239,10 @@ fn compute_line_non_smv_scores(records: &[LineProdRow], p: &LineScoreParams) -> 
     for day_recs in by_line_day.values() {
         let mut day_target: i64 = 0;
         let mut day_actual: i64 = 0;
-        let mut day_prod_weighted_sum_e6: i128 = 0;
-        let mut day_prod_weight_total: i128 = 0;
 
         for rec in day_recs {
             day_target += rec.target_output;
             day_actual += rec.actual_output;
-
-            if rec.target_output > 0
-                && rec.actual_manpower > 0
-                && rec.actual_working_minutes > 0
-                && rec.standard_manpower > 0
-                && rec.standard_working_minutes > 0
-            {
-                let num = i128::from(rec.actual_output)
-                    * i128::from(rec.standard_manpower * rec.standard_working_minutes)
-                    * 100;
-                let den = i128::from(rec.target_output) * i128::from(rec.actual_manpower * rec.actual_working_minutes);
-                let row_prod_e6 = if den > 0 { (num * 1_000_000) / den } else { 0 };
-                day_prod_weighted_sum_e6 += row_prod_e6 * i128::from(rec.target_output);
-                day_prod_weight_total += i128::from(rec.target_output);
-            }
         }
 
         total_target += day_target;
@@ -1282,24 +1256,10 @@ fn compute_line_non_smv_scores(records: &[LineProdRow], p: &LineScoreParams) -> 
         if day_ach_e6 >= p.consistency_threshold_e4 * 100 {
             consistent_days += 1;
         }
-
-        let day_prod_pct_e6 = if day_prod_weight_total > 0 {
-            day_prod_weighted_sum_e6 / day_prod_weight_total
-        } else {
-            0
-        };
-        sum_daily_prod_e6 += day_prod_pct_e6;
     }
 
     let target_raw_pct_e2 = pct_i128_e2(i128::from(total_actual), i128::from(total_target));
     let target_score_e6 = (target_raw_pct_e2 * 10_000).clamp(p.tgt_min_e6, p.tgt_cap_e6);
-
-    let prod_raw_pct_e2 = if working_days_count > 0 {
-        round2_from_e6(sum_daily_prod_e6 / (working_days_count as i128))
-    } else {
-        0
-    };
-    let productivity_score_e6 = (prod_raw_pct_e2 * 10_000).clamp(p.prd_min_e6, p.prd_cap_e6);
 
     let cons_e2 = pct_i128_e2(consistent_days as i128, working_days_count as i128);
     let consistency_score_e6 = (cons_e2 * 10_000).clamp(p.cst_min_e6, p.max_consistency_e6);
@@ -1310,8 +1270,6 @@ fn compute_line_non_smv_scores(records: &[LineProdRow], p: &LineScoreParams) -> 
         total_actual_output: total_actual,
         target_raw_pct_e2,
         target_score_e6,
-        productivity_raw_pct_e2: prod_raw_pct_e2,
-        productivity_score_e6,
         consistent_days,
         consistency_score_e6,
     }
@@ -1369,15 +1327,11 @@ pub async fn evaluate_line_summary(
             record_date: r.try_get("rec_date")?,
             target_output: i64::from(r.try_get::<i32>("target_output")?),
             actual_output: i64::from(r.try_get::<i32>("actual_output")?),
-            standard_manpower: std_mp,
-            actual_manpower: act_mp,
-            standard_working_minutes: i64::from(r.try_get::<i16>("standard_working_minutes")?),
-            actual_working_minutes: i64::from(r.try_get::<i16>("actual_working_minutes")?),
         });
     }
 
     let profile = resolve_profile_for_department(department_id, period_end).await?;
-    // Line summary always evaluates the Non-SMV 3-indicator contract (PROD-TGT, PROD-PRD, PROD-CST).
+    // Line summary evaluates the Non-SMV 2-indicator contract (PROD-TGT 70%, PROD-CST 30%).
     let cfg = resolve_for_module(profile.as_ref(), AssessmentSource::Production, period_end, false).await?;
     let cnt = recs.len() as i128;
     let scorable_recs: Vec<LineProdRow> = recs.iter().filter(|r| r.target_output > 0).cloned().collect();
@@ -1403,12 +1357,8 @@ pub async fn evaluate_line_summary(
     }
 
     let tgt_def = cfg.find("PROD-TGT");
-    let prd_def = cfg.find("PROD-PRD");
     let cst_def = cfg.find("PROD-CST");
     let tgt_cap_e4 = tgt_def.map_or(1_000_000, |d| {
-        numeric_param_e4(&d.parameters, "cap_max", d.max_score_e2 * 100, 10_000, 2_000_000)
-    });
-    let prd_cap_e4 = prd_def.map_or(1_000_000, |d| {
         numeric_param_e4(&d.parameters, "cap_max", d.max_score_e2 * 100, 10_000, 2_000_000)
     });
     let cst_thresh_e4 = cst_def.map_or(950_000, |d| {
@@ -1418,17 +1368,14 @@ pub async fn evaluate_line_summary(
         &scorable_recs,
         &LineScoreParams {
             tgt_cap_e6: tgt_cap_e4 * 100,
-            prd_cap_e6: prd_cap_e4 * 100,
             consistency_threshold_e4: cst_thresh_e4,
             tgt_min_e6: tgt_def.map_or(0, |d| d.min_score_e2 * 10_000),
-            prd_min_e6: prd_def.map_or(0, |d| d.min_score_e2 * 10_000),
             cst_min_e6: cst_def.map_or(0, |d| d.min_score_e2 * 10_000),
             max_consistency_e6: cst_def.map_or(100_000_000, |d| d.max_score_e2 * 10_000),
         },
     );
-    let w_sum_e4 = ((calc.target_score_e6 * tgt_def.map_or(4500, |d| d.weight_e2)) / 1_000_000)
-        + ((calc.productivity_score_e6 * prd_def.map_or(3500, |d| d.weight_e2)) / 1_000_000)
-        + ((calc.consistency_score_e6 * cst_def.map_or(2000, |d| d.weight_e2)) / 1_000_000);
+    let w_sum_e4 = ((calc.target_score_e6 * tgt_def.map_or(7000, |d| d.weight_e2)) / 1_000_000)
+        + ((calc.consistency_score_e6 * cst_def.map_or(3000, |d| d.weight_e2)) / 1_000_000);
 
     Ok(LineProductionSummary {
         has_data: true,
@@ -1437,7 +1384,7 @@ pub async fn evaluate_line_summary(
         total_target_output: calc.total_target_output,
         total_actual_output: calc.total_actual_output,
         target_achievement_score: Some(format_e2(round2_from_e6(calc.target_score_e6))),
-        manpower_productivity_score: Some(format_e2(round2_from_e6(calc.productivity_score_e6))),
+        manpower_productivity_score: None,
         target_consistency_score: Some(format_e2(round2_from_e6(calc.consistency_score_e6))),
         total_score: Some(format_e2(crate::operations::round2_from_e4_local(
             w_sum_e4.clamp(0, 1_000_000),
@@ -1456,6 +1403,24 @@ pub async fn evaluate(
 ) -> laravel::Result<ModuleEvaluation> {
     let smv_enabled = governance::is_smv_enabled().await?;
     let profile = resolve_profile_for_employee(employee_id, period_end).await?;
+    if let Some(weights) =
+        crate::kpi::runtime::resolve_profile_module_weights(profile.as_ref(), period_end).await?
+        && let Some(&(w_e2, is_req)) = weights.get("production")
+        && w_e2 <= 0
+        && !is_req
+    {
+        return Ok(ModuleEvaluation {
+            is_complete: true,
+            status: "TIDAK DINILAI (NON-PRODUKSI)",
+            total_score: None,
+            missing_reasons: Vec::new(),
+            indicators: Vec::new(),
+            metrics: json!({ "not_applicable": true, "scoring_mode": "non_production_profile" }),
+            profile_code: profile.as_ref().map(|p| p.code.clone()),
+            profile_version: profile.as_ref().map(|p| p.version),
+            executed_formulas: BTreeMap::new(),
+        });
+    }
     let cfg = resolve_for_module(profile.as_ref(), AssessmentSource::Production, period_end, smv_enabled).await?;
 
     if !cfg.is_valid {
@@ -1709,8 +1674,7 @@ async fn evaluate_line_non_smv(
 
     let rows = db::query!(
         "SELECT department_id, TO_CHAR(record_date, 'YYYY-MM-DD') AS rec_date,
-                target_output, actual_output,
-                standard_manpower, actual_manpower, standard_working_minutes, actual_working_minutes
+                target_output, actual_output
          FROM line_production_records
          WHERE department_id IN (SELECT value::bigint FROM jsonb_array_elements_text(CAST({dept_ids_json} AS jsonb)))
            AND record_date >= CAST({start_str} AS date)
@@ -1736,10 +1700,6 @@ async fn evaluate_line_non_smv(
                 record_date: d,
                 target_output: tgt,
                 actual_output: i64::from(r.try_get::<i32>("actual_output")?),
-                standard_manpower: i64::from(r.try_get::<i16>("standard_manpower")?),
-                actual_manpower: i64::from(r.try_get::<i16>("actual_manpower")?),
-                standard_working_minutes: i64::from(r.try_get::<i16>("standard_working_minutes")?),
-                actual_working_minutes: i64::from(r.try_get::<i16>("actual_working_minutes")?),
             });
         }
     }
@@ -1772,13 +1732,9 @@ async fn evaluate_line_non_smv(
     }
 
     let tgt_def = cfg.find("PROD-TGT");
-    let prd_def = cfg.find("PROD-PRD");
     let cst_def = cfg.find("PROD-CST");
 
     let tgt_cap_e4 = tgt_def.map_or(1_000_000, |d| {
-        numeric_param_e4(&d.parameters, "cap_max", d.max_score_e2 * 100, 10_000, 2_000_000)
-    });
-    let prd_cap_e4 = prd_def.map_or(1_000_000, |d| {
         numeric_param_e4(&d.parameters, "cap_max", d.max_score_e2 * 100, 10_000, 2_000_000)
     });
     let cst_thresh_e4 = cst_def.map_or(950_000, |d| {
@@ -1789,10 +1745,8 @@ async fn evaluate_line_non_smv(
         &matched,
         &LineScoreParams {
             tgt_cap_e6: tgt_cap_e4 * 100,
-            prd_cap_e6: prd_cap_e4 * 100,
             consistency_threshold_e4: cst_thresh_e4,
             tgt_min_e6: tgt_def.map_or(0, |d| d.min_score_e2 * 10_000),
-            prd_min_e6: prd_def.map_or(0, |d| d.min_score_e2 * 10_000),
             cst_min_e6: cst_def.map_or(0, |d| d.min_score_e2 * 10_000),
             max_consistency_e6: cst_def.map_or(100_000_000, |d| d.max_score_e2 * 10_000),
         },
@@ -1835,16 +1789,6 @@ async fn evaluate_line_non_smv(
                 calc.total_target_output,
                 format_e2(calc.target_raw_pct_e2),
                 format_param_factor(tgt_cap_e4),
-            ),
-        },
-        IndicatorRawInput {
-            code: "PROD-PRD",
-            raw_e6: calc.productivity_score_e6,
-            detail: format!(
-                "Rata-rata produktivitas manpower line {}% dari {} hari hadir aktif (Cap {}%)",
-                format_e2(calc.productivity_raw_pct_e2),
-                calc.working_days_count,
-                format_param_factor(prd_cap_e4),
             ),
         },
         IndicatorRawInput {

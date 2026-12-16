@@ -31,7 +31,7 @@ export const SOURCE_MODULES: SourceMeta[] = [
         plainDescription: (smv) =>
             smv
                 ? 'Target produksi, produktivitas kerja aktual (SMV), dan rework produksi (tanpa downtime/fleksibilitas).'
-                : 'Hasil kolektif per Line pada hari hadir: target produksi line, produktivitas manpower, dan konsistensi target harian.',
+                : 'Hasil kolektif per Line pada hari hadir: pencapaian target produksi line dan konsistensi target harian.',
     },
     {
         key: 'qc',

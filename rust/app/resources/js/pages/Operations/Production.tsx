@@ -378,23 +378,15 @@ export default function ProductionPage({
     const linePreview = useMemo(() => {
         const tgt = Number(lineForm.target_output) || 0;
         const act = Number(lineForm.actual_output) || 0;
-        const stdMp = Number(lineForm.standard_manpower) || 0;
-        const actMp = Number(lineForm.actual_manpower) || 0;
-        const stdMin = Number(lineForm.standard_working_minutes) || 0;
-        const actMin = Number(lineForm.actual_working_minutes) || 0;
-        if (tgt <= 0 || stdMp <= 0 || actMp <= 0 || stdMin <= 0 || actMin <= 0) {
+        if (tgt <= 0) {
             return null;
         }
         const targetPct = Math.min(100, (act / tgt) * 100);
-        const stdRate = tgt / (stdMp * stdMin);
-        const actRate = act / (actMp * actMin);
-        const prodPct = stdRate > 0 ? Math.min(100, (actRate / stdRate) * 100) : 0;
         return {
             targetPct: targetPct.toFixed(1),
-            prodPct: prodPct.toFixed(1),
             consistent: targetPct >= 95,
         };
-    }, [lineForm]);
+    }, [lineForm.target_output, lineForm.actual_output]);
 
     // Modal 2: Individual SMV Output
     const [smvModal, setSmvModal] = useState(false);
@@ -847,8 +839,6 @@ export default function ProductionPage({
                                                     </p>
                                                     <p className="text-[10px] font-mono text-slate-500">
                                                         TGT {ls.summary.target_achievement_score ?? '-'} |
-                                                        PRD{' '}
-                                                        {ls.summary.manpower_productivity_score ?? '-'} |
                                                         CST {ls.summary.target_consistency_score ?? '-'}
                                                     </p>
                                                 </>
@@ -1299,10 +1289,6 @@ export default function ProductionPage({
                             <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-slate-800">
                                 <span>
                                     Target <strong>{linePreview.targetPct}%</strong>
-                                </span>
-                                <span>·</span>
-                                <span>
-                                    Produktivitas <strong>{linePreview.prodPct}%</strong>
                                 </span>
                                 <span>·</span>
                                 <span

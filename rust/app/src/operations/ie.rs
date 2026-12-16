@@ -835,6 +835,24 @@ pub async fn evaluate(
 ) -> laravel::Result<ModuleEvaluation> {
     let smv_enabled = governance::is_smv_enabled().await?;
     let profile = resolve_profile_for_employee(employee_id, period_end).await?;
+    if let Some(weights) =
+        crate::kpi::runtime::resolve_profile_module_weights(profile.as_ref(), period_end).await?
+        && let Some(&(w_e2, is_req)) = weights.get("ie")
+        && w_e2 <= 0
+        && !is_req
+    {
+        return Ok(ModuleEvaluation {
+            is_complete: true,
+            status: "TIDAK DINILAI (NON-IE)",
+            total_score: None,
+            missing_reasons: Vec::new(),
+            indicators: Vec::new(),
+            metrics: json!({ "not_applicable": true, "scoring_mode": "non_ie_profile" }),
+            profile_code: profile.as_ref().map(|p| p.code.clone()),
+            profile_version: profile.as_ref().map(|p| p.version),
+            executed_formulas: std::collections::BTreeMap::new(),
+        });
+    }
     let cfg = resolve_for_module(profile.as_ref(), AssessmentSource::Ie, period_end, smv_enabled).await?;
 
     if !cfg.is_valid {

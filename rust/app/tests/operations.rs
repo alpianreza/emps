@@ -315,15 +315,14 @@ async fn production_line_non_smv_transfer_attendance_and_period_lock(_app: Appli
 
     assert!(ev.is_complete);
     assert_eq!(ev.status, "COMPLETE");
-    // 2970 / 3000 = 99.00%, avg daily prod (110 + 72 + 97)/3 = 93.00%, consistent 2/3 = 66.67%
-    // Weighted: 99*0.45 (44.55) + 93*0.35 (32.55) + 66.67*0.20 (13.334) = 90.434 -> 90.43
-    assert_eq!(ev.total_score.as_deref(), Some("90.43"));
+    // 2970 / 3000 = 99.00% (70% = 69.3000), consistent 2/3 = 66.67% (30% = 20.0010)
+    // Weighted: 69.3000 + 20.0010 = 89.3010 -> 89.30 (PROD-PRD manpower productivity removed)
+    assert_eq!(ev.total_score.as_deref(), Some("89.30"));
+    assert_eq!(ev.indicators.len(), 2);
     assert_eq!(ev.indicators[0].code, "PROD-TGT");
     assert_eq!(ev.indicators[0].score.as_deref(), Some("99.00"));
-    assert_eq!(ev.indicators[1].code, "PROD-PRD");
-    assert_eq!(ev.indicators[1].score.as_deref(), Some("93.00"));
-    assert_eq!(ev.indicators[2].code, "PROD-CST");
-    assert_eq!(ev.indicators[2].score.as_deref(), Some("66.67"));
+    assert_eq!(ev.indicators[1].code, "PROD-CST");
+    assert_eq!(ev.indicators[1].score.as_deref(), Some("66.67"));
 
     // Department line summaries
     let line2_sum = production::evaluate_line_summary(2, start, end).await?;
@@ -522,7 +521,8 @@ async fn production_smv_mode_missing_working_hours_downtime_exclusion_and_switch
     .await?;
     let switched_back = production::evaluate(102, start, end).await?;
     assert_eq!(switched_back.status, "PENDING ASSESSMENT");
-    assert_eq!(switched_back.indicators[2].code, "PROD-CST");
+    assert_eq!(switched_back.indicators.len(), 2);
+    assert_eq!(switched_back.indicators[1].code, "PROD-CST");
 
     Ok(())
 }
@@ -1525,19 +1525,18 @@ async fn php_fractional_parity_across_all_5_modules(_app: Application) -> larave
     }
 
     let prod_line = production::evaluate(999, start, end).await?;
-    assert_eq!(prod_line.total_score.as_deref(), Some("90.43"));
+    assert_eq!(prod_line.total_score.as_deref(), Some("88.93"));
+    assert_eq!(prod_line.indicators.len(), 2);
     assert_eq!(prod_line.indicators[0].score.as_deref(), Some("98.47"));
-    assert_eq!(prod_line.indicators[0].weighted_score.as_deref(), Some("44.31"));
-    assert_eq!(prod_line.indicators[1].score.as_deref(), Some("93.67"));
-    assert_eq!(prod_line.indicators[1].weighted_score.as_deref(), Some("32.78"));
-    assert_eq!(prod_line.indicators[2].score.as_deref(), Some("66.67"));
-    assert_eq!(prod_line.indicators[2].weighted_score.as_deref(), Some("13.33"));
+    assert_eq!(prod_line.indicators[0].weighted_score.as_deref(), Some("68.93"));
+    assert_eq!(prod_line.indicators[1].score.as_deref(), Some("66.67"));
+    assert_eq!(prod_line.indicators[1].weighted_score.as_deref(), Some("20.00"));
 
     let line1_sum = production::evaluate_line_summary(1, start, end).await?;
     assert_eq!(line1_sum.target_achievement_score.as_deref(), Some("71.50"));
-    assert_eq!(line1_sum.manpower_productivity_score.as_deref(), Some("71.27"));
+    assert_eq!(line1_sum.manpower_productivity_score, None);
     assert_eq!(line1_sum.target_consistency_score.as_deref(), Some("66.67"));
-    assert_eq!(line1_sum.total_score.as_deref(), Some("70.45"));
+    assert_eq!(line1_sum.total_score.as_deref(), Some("70.05"));
 
     let qc_line = qc::evaluate(999, start, end).await?;
     assert_eq!(qc_line.total_score.as_deref(), Some("76.82"));

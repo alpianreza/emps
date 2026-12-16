@@ -4,6 +4,7 @@ import {
     Building2,
     Calculator,
     CalendarRange,
+    ChevronDown,
     ChevronRight,
     ClipboardCheck,
     Factory,
@@ -125,7 +126,9 @@ export default function AppHeader({ active }: AppHeaderProps) {
 
     const [collapsed, setCollapsed] = useState<boolean>(readInitialCollapsed);
     const [mobileOpen, setMobileOpen] = useState(false);
+    const [userMenuOpen, setUserMenuOpen] = useState(false);
     const desktopNavRef = useRef<HTMLElement | null>(null);
+    const userMenuRef = useRef<HTMLDivElement | null>(null);
 
     // Keep sidebar shell layout class continuous across Inertia SPA page transitions (zero 1-frame jump)
     useLayoutEffect(() => {
@@ -163,10 +166,32 @@ export default function AppHeader({ active }: AppHeaderProps) {
         }
     }, [collapsed]);
 
-    // Close mobile drawer on route/active change
+    // Close mobile drawer & user dropdown on route/active change
     useEffect(() => {
         setMobileOpen(false);
+        setUserMenuOpen(false);
     }, [active]);
+
+    // Click-outside & Escape close for headbar user dropdown
+    useEffect(() => {
+        if (!userMenuOpen) return;
+        function onPointerDown(e: MouseEvent) {
+            if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+                setUserMenuOpen(false);
+            }
+        }
+        function onKeyDown(e: KeyboardEvent) {
+            if (e.key === 'Escape') {
+                setUserMenuOpen(false);
+            }
+        }
+        document.addEventListener('mousedown', onPointerDown);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', onPointerDown);
+            document.removeEventListener('keydown', onKeyDown);
+        };
+    }, [userMenuOpen]);
 
     // Escape key & body scroll lock for mobile drawer
     useEffect(() => {
@@ -217,6 +242,13 @@ export default function AppHeader({ active }: AppHeaderProps) {
                     show: hasPerm('movements.view-any'),
                 },
                 {
+                    id: 'holidays',
+                    href: '/hrd/holidays',
+                    label: 'Kalender Hari Libur',
+                    icon: CalendarRange,
+                    show: hasPerm('hrd.view'),
+                },
+                {
                     id: 'profile',
                     href: '/my-profile',
                     label: 'Profil & Histori Saya',
@@ -252,13 +284,6 @@ export default function AppHeader({ active }: AppHeaderProps) {
                     href: '/hrd',
                     label: 'Penilaian HRD',
                     icon: ClipboardCheck,
-                    show: hasPerm('hrd.view'),
-                },
-                {
-                    id: 'holidays',
-                    href: '/hrd/holidays',
-                    label: 'Kalender Hari Libur',
-                    icon: CalendarRange,
                     show: hasPerm('hrd.view'),
                 },
                 {
@@ -662,45 +687,121 @@ export default function AppHeader({ active }: AppHeaderProps) {
                         </nav>
                     </div>
 
-                    {/* Right: Role badge + Security + Logout */}
-                    <div className="flex shrink-0 items-center gap-2">
-                        {user && (
-                            <span className="hidden md:inline-flex items-center gap-1.5 rounded-md border border-[#D8E5F8] bg-[#EEF4FC] px-2.5 py-1 text-[11px] font-semibold text-[#1E4D8C]">
-                                <span
-                                    className="h-1.5 w-1.5 rounded-full bg-[#1E4D8C]"
+                    {/* Right: User Account Dropdown (Profile, Change Password, Logout) */}
+                    {user && (
+                        <div ref={userMenuRef} className="relative shrink-0">
+                            <button
+                                type="button"
+                                onClick={() => setUserMenuOpen((prev) => !prev)}
+                                aria-haspopup="menu"
+                                aria-expanded={userMenuOpen}
+                                className={`inline-flex h-9 items-center gap-2 rounded-lg border px-2 py-1 text-left transition-colors cursor-pointer ${
+                                    userMenuOpen || active === 'password'
+                                        ? 'border-[#1E4D8C]/40 bg-[#EEF4FC]/70 text-slate-900'
+                                        : 'border-[#E4E7EC] bg-white text-slate-700 hover:border-[#CBD2DC] hover:bg-slate-50'
+                                }`}
+                            >
+                                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#1E4D8C] text-[10px] font-semibold tracking-wide text-white">
+                                    {getInitials(user.name)}
+                                </span>
+                                <span className="hidden sm:flex flex-col leading-tight max-w-[150px]">
+                                    <span className="truncate text-xs font-semibold text-slate-900">
+                                        {user.name}
+                                    </span>
+                                    <span className="truncate text-[10px] font-medium text-[#1E4D8C]">
+                                        {primaryRole}
+                                    </span>
+                                </span>
+                                <ChevronDown
                                     aria-hidden="true"
+                                    className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 ${
+                                        userMenuOpen ? 'rotate-180 text-[#1E4D8C]' : ''
+                                    }`}
                                 />
-                                {primaryRole}
-                            </span>
-                        )}
+                            </button>
 
-                        <Link
-                            href="/change-password"
-                            title="Ubah Kata Sandi"
-                            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
-                                active === 'password'
-                                    ? 'border-[#1E4D8C] bg-[#1E4D8C] text-white'
-                                    : 'border-[#E4E7EC] bg-white text-slate-700 hover:border-[#CBD2DC] hover:bg-slate-50 hover:text-slate-900'
-                            }`}
-                        >
-                            <KeyRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                            <span className="hidden sm:inline">Sandi</span>
-                        </Link>
-
-                        <Form action="/logout" method="post">
-                            {({ processing }) => (
-                                <button
-                                    type="submit"
-                                    disabled={processing}
-                                    title="Keluar dari EPMS"
-                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E4E7EC] bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 cursor-pointer disabled:opacity-50"
+                            {userMenuOpen && (
+                                <div
+                                    role="menu"
+                                    aria-label="Menu akun pengguna"
+                                    className="absolute right-0 mt-2 w-60 origin-top-right rounded-xl border border-[#E4E7EC] bg-white shadow-lg ring-1 ring-slate-950/5 z-40 overflow-hidden"
                                 >
-                                    <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                    <span className="hidden sm:inline">Keluar</span>
-                                </button>
+                                    <div className="border-b border-[#E4E7EC] bg-[#FAFBFD] px-3.5 py-2.5">
+                                        <p className="truncate text-xs font-semibold text-slate-900">
+                                            {user.name}
+                                        </p>
+                                        <p className="truncate font-mono text-[11px] text-slate-500 mt-0.5">
+                                            {user.username ?? user.email ?? primaryRole}
+                                        </p>
+                                        <span className="mt-1.5 inline-flex items-center gap-1.5 rounded-md border border-[#D8E5F8] bg-[#EEF4FC] px-2 py-0.5 text-[10px] font-semibold text-[#1E4D8C]">
+                                            <span
+                                                className="h-1.5 w-1.5 rounded-full bg-[#1E4D8C]"
+                                                aria-hidden="true"
+                                            />
+                                            {primaryRole}
+                                        </span>
+                                    </div>
+
+                                    <div className="p-1.5 space-y-0.5">
+                                        {user.employee_id != null && (
+                                            <Link
+                                                href="/my-profile"
+                                                role="menuitem"
+                                                onClick={() => setUserMenuOpen(false)}
+                                                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
+                                                    active === 'profile'
+                                                        ? 'bg-[#EEF4FC] text-[#1E4D8C] font-semibold'
+                                                        : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                                                }`}
+                                            >
+                                                <IdCard
+                                                    className="h-3.5 w-3.5 shrink-0"
+                                                    aria-hidden="true"
+                                                />
+                                                <span>Profil &amp; Histori Saya</span>
+                                            </Link>
+                                        )}
+
+                                        <Link
+                                            href="/change-password"
+                                            role="menuitem"
+                                            onClick={() => setUserMenuOpen(false)}
+                                            className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
+                                                active === 'password'
+                                                    ? 'bg-[#EEF4FC] text-[#1E4D8C] font-semibold'
+                                                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                                            }`}
+                                        >
+                                            <KeyRound
+                                                className="h-3.5 w-3.5 shrink-0"
+                                                aria-hidden="true"
+                                            />
+                                            <span>Ubah Kata Sandi</span>
+                                        </Link>
+                                    </div>
+
+                                    <div className="border-t border-[#E4E7EC] p-1.5">
+                                        <Form action="/logout" method="post">
+                                            {({ processing }) => (
+                                                <button
+                                                    type="submit"
+                                                    role="menuitem"
+                                                    disabled={processing}
+                                                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-red-700 transition-colors hover:bg-red-50 cursor-pointer disabled:opacity-50"
+                                                >
+                                                    <LogOut
+                                                        className="h-3.5 w-3.5 shrink-0"
+                                                        aria-hidden="true"
+                                                    />
+                                                    <span>{processing ? 'Keluar...' : 'Keluar'}</span>
+                                                </button>
+                                            )}
+                                        </Form>
+                                    </div>
+                                </div>
                             )}
-                        </Form>
-                    </div>
+                        </div>
+                    )}
                 </div>
             </header>
 
