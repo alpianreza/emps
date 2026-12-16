@@ -8,6 +8,7 @@ pub mod holidays;
 pub mod hse;
 pub mod ie;
 pub mod kpi;
+pub mod office_reviews;
 pub mod op_common;
 pub mod organization;
 pub mod production;

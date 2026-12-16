@@ -1,6 +1,7 @@
 import { Form, Link, usePage } from '@inertiajs/react';
 import {
     Award,
+    Briefcase,
     Building2,
     Calculator,
     CalendarRange,
@@ -64,6 +65,7 @@ export type ActiveNavId =
     | 'history'
     | 'hrd'
     | 'holidays'
+    | 'office_reviews'
     | 'production'
     | 'qc'
     | 'ie'
@@ -285,6 +287,13 @@ export default function AppHeader({ active }: AppHeaderProps) {
                     label: 'Penilaian HRD',
                     icon: ClipboardCheck,
                     show: hasPerm('hrd.view'),
+                },
+                {
+                    id: 'office_reviews',
+                    href: '/office-reviews',
+                    label: 'Kinerja Office & Staf',
+                    icon: Briefcase,
+                    show: hasPerm('hrd.view') || hasPerm('production.view') || hasPerm('scoring.view'),
                 },
                 {
                     id: 'production',

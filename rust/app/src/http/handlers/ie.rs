@@ -7,7 +7,8 @@ use serde::Serialize;
 
 use crate::governance;
 use crate::http::handlers::op_common::{
-    OpFilterQuery, evaluate_employee_board, fetch_org_options, parse_ymd, resolve_month, serve_op_evidence,
+    OpFilterQuery, evaluate_employee_board_scoped, fetch_org_options, fetch_prod_lines, parse_ymd, resolve_month,
+    serve_op_evidence,
 };
 use crate::models::User;
 use crate::operations::ie::{
@@ -263,6 +264,15 @@ async fn fetch_kpi_departments() -> laravel::Result<Vec<KpiDepartmentOption>> {
          FROM assessment_profiles p
          WHERE p.is_active = true
            AND p.department_id IS NOT NULL
+           AND NOT EXISTS (
+               SELECT 1
+               FROM assessment_weights w
+               WHERE w.assessment_profile_id = p.id
+                 AND w.source_module = 'ie'
+                 AND w.is_active = true
+                 AND w.weight_pct <= 0
+                 AND w.is_required = false
+           )
          ORDER BY p.id ASC"
     )
     .select()
@@ -371,16 +381,59 @@ pub async fn index(
         .filter(|s| matches!(s.as_str(), "pending" | "verified" | "rejected"));
 
     let (departments, sections, _) = fetch_org_options().await?;
+    let prod_lines = fetch_prod_lines().await?;
     let kpi_departments = fetch_kpi_departments().await?;
     let kpi_dept_name_by_id: std::collections::HashMap<i64, String> =
         kpi_departments.iter().map(|d| (d.id, d.name.clone())).collect();
 
-    let board = evaluate_employee_board(
+    // Scope IE board & department filter to production/technical departments,
+    // plus any department with active IE weight > 0 or existing skill matrix history.
+    let mut ie_dept_id_set: std::collections::HashSet<i64> = prod_lines.iter().map(|l| l.id).collect();
+    let extra_ie_depts = db::query!(
+        "SELECT DISTINCT dept_id FROM (
+            SELECT e.department_id AS dept_id
+            FROM employee_skills es
+            INNER JOIN employees e ON e.id = es.employee_id
+            WHERE e.deleted_at IS NULL
+            UNION
+            SELECT e.department_id AS dept_id
+            FROM skill_assessments sa
+            INNER JOIN employees e ON e.id = sa.employee_id
+            WHERE e.deleted_at IS NULL
+            UNION
+            SELECT p.department_id AS dept_id
+            FROM assessment_profiles p
+            INNER JOIN assessment_weights w
+              ON w.assessment_profile_id = p.id
+             AND w.source_module = 'ie'
+             AND w.is_active = true
+             AND w.weight_pct > 0
+            WHERE p.is_active = true
+              AND p.department_id IS NOT NULL
+        ) t"
+    )
+    .select()
+    .await?;
+    for r in extra_ie_depts {
+        ie_dept_id_set.insert(r.try_get::<i64>("dept_id")?);
+    }
+    let ie_dept_ids: Vec<i64> = ie_dept_id_set.iter().copied().collect();
+    let scoped_departments: Vec<_> = departments
+        .into_iter()
+        .filter(|d| ie_dept_id_set.contains(&d.id))
+        .collect();
+
+    let board = evaluate_employee_board_scoped(
         start,
         end,
         &search,
         query.department_id,
         query.section_id,
+        if ie_dept_ids.is_empty() {
+            None
+        } else {
+            Some(&ie_dept_ids)
+        },
         query.page,
         query.detail,
         ie::evaluate,
@@ -616,7 +669,7 @@ pub async fn index(
             smvStandards => smv_standards,
             skillCategories => skill_categories,
             operations => operations,
-            departments => departments,
+            departments => scoped_departments,
             kpiDepartments => kpi_departments,
             sections => sections,
         },

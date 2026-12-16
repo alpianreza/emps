@@ -186,6 +186,7 @@ pub fn parse_ymd(raw: &str, field: &str) -> laravel::Result<NaiveDate> {
         "effective_date" => invalid!(effective_date => "Format tanggal harus DD/MM/YYYY atau YYYY-MM-DD."),
         "start_date" => invalid!(start_date => "Format tanggal harus DD/MM/YYYY atau YYYY-MM-DD."),
         "due_date" => invalid!(due_date => "Format tanggal harus DD/MM/YYYY atau YYYY-MM-DD."),
+        "review_date" => invalid!(review_date => "Format tanggal penilaian harus DD/MM/YYYY atau YYYY-MM-DD."),
         _ => invalid!(date => "Format tanggal harus DD/MM/YYYY atau YYYY-MM-DD."),
     }
 }

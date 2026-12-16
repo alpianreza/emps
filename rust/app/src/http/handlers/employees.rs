@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 
 use crate::employee::masterlist_import;
 use crate::employee::{
-    self, AddContractPayload, ContractStatus, ContractType, CreateEmployeePayload, DocumentType, DutyKind,
-    EmploymentStatus, EmploymentType, MovementType, PickerEmployeeOption, RecordMovementPayload,
-    UpdateEmployeeProfilePayload, UploadDocumentPayload, add_contract, can_view_employee, delete_document,
-    provision_account, upload_document,
+    self, AddContractPayload, BulkProvisionedRow, ContractStatus, ContractType, CreateEmployeePayload, DocumentType,
+    DutyKind, EmploymentStatus, EmploymentType, MovementType, PickerEmployeeOption, RecordMovementPayload,
+    UpdateEmployeeProfilePayload, UploadDocumentPayload, add_contract, bulk_provision_accounts, can_view_employee,
+    delete_document, provision_account, upload_document,
 };
 use crate::hrd::{
     DisciplinaryLetterType, TrainingCategory, TrainingCompletionStatus, TrainingTier, scoring as hrd_scoring,
@@ -145,6 +145,16 @@ pub struct MasterlistUploadInput {
     progress_key: Option<String>,
     #[serde(default)]
     confirm_overwrite: bool,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct BulkProvisionInput {
+    department_id: Option<i64>,
+    #[serde(default)]
+    reset_existing: bool,
+    #[serde(default)]
+    confirm_reset: bool,
 }
 
 #[derive(Serialize)]
@@ -1003,7 +1013,13 @@ async fn render_profile_page(
 ) -> laravel::Result<Page> {
     let active_tab = match query.tab.as_deref() {
         Some(t @ ("info" | "movements" | "contracts" | "documents" | "performance")) => t.to_string(),
-        _ => "info".to_string(),
+        _ => {
+            if is_self_route {
+                "performance".to_string()
+            } else {
+                "info".to_string()
+            }
+        }
     };
     let lookup_date = query
         .lookup_date
@@ -1388,7 +1404,15 @@ async fn render_profile_page(
     }
     if is_mod_applicable("production") {
         let prod_eval = production::evaluate(employee_id, eval_start, eval_end).await?;
-        live_modules.push(pack_op("production", "Produksi & Output", prod_eval));
+        let prod_label = if kpi_profile
+            .as_ref()
+            .is_some_and(|p| crate::operations::office_review::is_non_production_profile_code(&p.code))
+        {
+            "Kinerja Kerja (Office / Staf)"
+        } else {
+            "Produksi & Output"
+        };
+        live_modules.push(pack_op("production", prod_label, prod_eval));
     }
     if is_mod_applicable("qc") {
         let qc_eval = qc::evaluate(employee_id, eval_start, eval_end).await?;
@@ -1915,4 +1939,233 @@ pub async fn store_provision_account(
     )?;
     inertia::flash("provisionedCredentials", &creds)?;
     Ok(Redirect::back())
+}
+
+struct BulkCredBatch {
+    owner_user_id: i64,
+    created_at: std::time::Instant,
+    dept_label: String,
+    rows: Vec<BulkProvisionedRow>,
+}
+
+fn bulk_cred_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, BulkCredBatch>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, BulkCredBatch>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn purge_expired_bulk_batches(map: &mut std::collections::HashMap<String, BulkCredBatch>) {
+    let ttl = std::time::Duration::from_secs(600);
+    map.retain(|_, v| v.created_at.elapsed() <= ttl);
+}
+
+fn generate_bulk_token() -> String {
+    use sha2::{Digest, Sha256};
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = Sha256::new();
+    for i in 0_u8..4 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u8(i);
+        hasher.update(h.finish().to_le_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(32);
+    for b in &digest[..16] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn sanitize_bulk_xlsx_cell(val: &str) -> String {
+    let trimmed = val.trim_start();
+    if trimmed.starts_with('=')
+        || trimmed.starts_with('+')
+        || trimmed.starts_with('-')
+        || trimmed.starts_with('@')
+    {
+        format!("'{val}")
+    } else {
+        val.to_string()
+    }
+}
+
+pub async fn store_bulk_provision(
+    Authenticated(user): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.require_permission("employees.update").await?;
+    let form: BulkProvisionInput = request.validate().await?;
+    if form.reset_existing && !form.confirm_reset {
+        invalid!(confirm_reset => "Centang konfirmasi reset kata sandi untuk mereset akun karyawan yang sudah ada.");
+    }
+
+    let dept_label = if let Some(did) = form.department_id {
+        db::query!("SELECT name FROM departments WHERE id = {did} LIMIT 1")
+            .scalar::<String>()
+            .await?
+            .unwrap_or_else(|| format!("Dept_{did}"))
+    } else {
+        "Semua_Departemen".to_string()
+    };
+
+    let report = bulk_provision_accounts(form.department_id, form.reset_existing, Some(user.id), Some(&request)).await?;
+
+    let token = if !report.rows.is_empty() {
+        let tok = generate_bulk_token();
+        let mut guard = bulk_cred_cache().lock().unwrap_or_else(|e| e.into_inner());
+        purge_expired_bulk_batches(&mut guard);
+        guard.insert(
+            tok.clone(),
+            BulkCredBatch {
+                owner_user_id: user.id,
+                created_at: std::time::Instant::now(),
+                dept_label: dept_label.clone(),
+                rows: report.rows.clone(),
+            },
+        );
+        Some(tok)
+    } else {
+        None
+    };
+
+    let generated = report.created_count + report.reset_count;
+    inertia::flash(
+        "toast",
+        if generated > 0 {
+            format!(
+                "Berhasil memproses {generated} akun portal karyawan ({} baru, {} reset). Segera unduh rekap Excel sebelum 10 menit.",
+                report.created_count, report.reset_count
+            )
+        } else {
+            format!(
+                "Tidak ada akun baru dibuat (sudah memiliki akun: {}, dilewati admin/konflik: {}).",
+                report.skipped_existing,
+                report.skipped_privileged + report.skipped_conflicts
+            )
+        },
+    )?;
+    inertia::flash(
+        "bulkProvisionReport",
+        json!({
+            "token": token,
+            "dept_label": dept_label,
+            "total_candidates": report.total_candidates,
+            "created_count": report.created_count,
+            "reset_count": report.reset_count,
+            "skipped_existing": report.skipped_existing,
+            "skipped_privileged": report.skipped_privileged,
+            "skipped_conflicts": report.skipped_conflicts,
+            "total_generated": generated,
+        }),
+    )?;
+    Ok(Redirect::back())
+}
+
+pub async fn download_bulk_provision_xlsx(
+    Params(token): Params<String>,
+    Authenticated(user): Authenticated<User>,
+) -> laravel::Result<Response> {
+    user.require_permission("employees.update").await?;
+
+    let (dept_label, rows) = {
+        let mut guard = bulk_cred_cache().lock().unwrap_or_else(|e| e.into_inner());
+        purge_expired_bulk_batches(&mut guard);
+        let Some(batch) = guard.get(&token) else {
+            return Err(laravel::abort(404));
+        };
+        if batch.owner_user_id != user.id {
+            return Err(laravel::abort(403));
+        }
+        (batch.dept_label.clone(), batch.rows.clone())
+    };
+
+    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook};
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        let _ = ws.set_name("Akun Portal Karyawan");
+
+        let title_fmt = Format::new()
+            .set_bold()
+            .set_font_size(13)
+            .set_font_color(Color::RGB(0x1E4D8C));
+        let sub_fmt = Format::new().set_italic().set_font_size(10).set_font_color(Color::RGB(0x475569));
+        let hdr_fmt = Format::new()
+            .set_bold()
+            .set_font_color(Color::White)
+            .set_background_color(Color::RGB(0x1E4D8C))
+            .set_align(FormatAlign::Center)
+            .set_border(FormatBorder::Thin);
+        let cell_fmt = Format::new().set_border(FormatBorder::Thin);
+        let mono_fmt = Format::new().set_bold().set_border(FormatBorder::Thin);
+
+        let _ = ws.write_string_with_format(
+            0,
+            0,
+            "PT YOUNGHYUN STAR — REKAP AKUN PORTAL MANDIRI KARYAWAN (EPMS)",
+            &title_fmt,
+        );
+        let _ = ws.write_string_with_format(
+            1,
+            0,
+            "RAHASIA HRD · Karyawan wajib mengganti kata sandi sementara saat login pertama kali di portal EPMS.",
+            &sub_fmt,
+        );
+
+        let headers = [
+            "No",
+            "NIK Login",
+            "Nama Karyawan",
+            "Departemen",
+            "Jabatan",
+            "Kata Sandi Sementara",
+            "Status",
+        ];
+        for (c, h) in headers.iter().enumerate() {
+            let _ = ws.write_string_with_format(3, c as u16, *h, &hdr_fmt);
+        }
+
+        for (idx, r) in rows.iter().enumerate() {
+            let row_i = (idx + 4) as u32;
+            let _ = ws.write_number_with_format(row_i, 0, (idx + 1) as f64, &cell_fmt);
+            let _ = ws.write_string_with_format(row_i, 1, sanitize_bulk_xlsx_cell(&r.nik_login), &mono_fmt);
+            let _ = ws.write_string_with_format(row_i, 2, sanitize_bulk_xlsx_cell(&r.full_name), &cell_fmt);
+            let _ = ws.write_string_with_format(row_i, 3, sanitize_bulk_xlsx_cell(&r.department_name), &cell_fmt);
+            let _ = ws.write_string_with_format(row_i, 4, sanitize_bulk_xlsx_cell(&r.position_name), &cell_fmt);
+            let _ = ws.write_string_with_format(row_i, 5, sanitize_bulk_xlsx_cell(&r.plain_password), &mono_fmt);
+            let _ = ws.write_string_with_format(row_i, 6, sanitize_bulk_xlsx_cell(&r.status_label), &cell_fmt);
+        }
+
+        let widths = [6.0, 14.0, 30.0, 22.0, 24.0, 22.0, 16.0];
+        for (c, w) in widths.iter().enumerate() {
+            let _ = ws.set_column_width(c as u16, *w);
+        }
+
+        wb.save_to_buffer().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| laravel::Error::msg(format!("Gagal menghasilkan file Excel: {e}")))?
+    .map_err(|e| laravel::Error::msg(format!("Gagal membuat workbook Excel: {e}")))?;
+
+    let safe_dept: String = dept_label
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(36)
+        .collect();
+    let date_tag = chrono::Local::now().format("%Y%m%d").to_string();
+    let filename = storage_compat::sanitize_download_name(
+        &format!("Rekap_Akun_Portal_{safe_dept}_{date_tag}.xlsx"),
+        "Rekap_Akun_Portal.xlsx",
+    );
+
+    Ok(Response::new(bytes)
+        .with_header(
+            "content-type",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        .with_header("content-disposition", format!("attachment; filename=\"{filename}\""))
+        .with_header("x-content-type-options", "nosniff")
+        .with_header("cache-control", "no-store, private"))
 }

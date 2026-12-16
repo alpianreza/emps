@@ -508,7 +508,122 @@ export default function EmployeeShow() {
                     </div>
                 )}
 
-                {/* Header card + Quick 6-Module Score Overview Strip */}
+                {/* Mobile-Friendly Rapor Kinerja Saya Hero Banner on /my-profile */}
+                {props.isSelfRoute && live && (() => {
+                    const numericScores = live.modules
+                        .map((m) => (m.total_score ? Number(m.total_score) : null))
+                        .filter((v): v is number => v !== null && Number.isFinite(v));
+                    const headlineScore =
+                        pr?.final_score ??
+                        (numericScores.length > 0
+                            ? (
+                                  numericScores.reduce((a, b) => a + b, 0) / numericScores.length
+                              ).toFixed(2)
+                            : null);
+                    const scoreNum = headlineScore ? Number(headlineScore) : null;
+                    const gradeLabel =
+                        scoreNum === null
+                            ? 'Sedang Berjalan'
+                            : scoreNum >= 90
+                              ? 'Sangat Baik'
+                              : scoreNum >= 80
+                                ? 'Baik'
+                                : scoreNum >= 70
+                                  ? 'Cukup'
+                                  : 'Perlu Pembinaan';
+                    return (
+                        <section className="rounded-2xl bg-gradient-to-br from-[#163C72] via-[#1E4D8C] to-[#2760AD] p-4 sm:p-5 text-white shadow-sm space-y-4">
+                            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                                <div className="space-y-1 min-w-0">
+                                    <p className="text-[11px] font-semibold uppercase tracking-wider text-blue-200">
+                                        Rapor Kinerja Saya · {live.label}
+                                    </p>
+                                    <h1 className="text-lg sm:text-xl font-bold leading-snug truncate">
+                                        {emp.full_name}
+                                    </h1>
+                                    <p className="text-xs text-blue-100">
+                                        <span className="font-mono font-semibold">{emp.employee_code}</span> ·{' '}
+                                        {emp.department_name} · {emp.position_name}
+                                    </p>
+                                </div>
+
+                                <div className="flex items-center justify-between sm:justify-end gap-3 rounded-xl bg-white/12 px-4 py-2.5 backdrop-blur-xs">
+                                    <div>
+                                        <p className="text-[10px] uppercase tracking-wide text-blue-100">
+                                            {pr?.final_score ? 'Skor Akhir Resmi' : 'Rata-Rata Live'}
+                                        </p>
+                                        <p className="text-2xl font-bold font-mono tabular-nums leading-tight">
+                                            {headlineScore ?? '—'}
+                                        </p>
+                                    </div>
+                                    <span className="rounded-full bg-white/20 px-2.5 py-1 text-[11px] font-semibold text-white">
+                                        {gradeLabel}
+                                    </span>
+                                </div>
+                            </div>
+
+                            {/* Touch-friendly module progress bars */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                {live.modules.map((m) => {
+                                    const num = m.total_score ? Number(m.total_score) : 0;
+                                    const pct = Math.min(100, Math.max(0, Number.isFinite(num) ? num : 0));
+                                    return (
+                                        <button
+                                            key={m.key}
+                                            type="button"
+                                            onClick={() => {
+                                                selectTab('performance');
+                                                setExpandedModules((prev) => ({ ...prev, [m.key]: true }));
+                                            }}
+                                            className="text-left rounded-xl bg-white/10 hover:bg-white/16 transition px-3.5 py-2.5 space-y-1.5 cursor-pointer"
+                                        >
+                                            <div className="flex items-center justify-between gap-2 text-xs">
+                                                <span className="font-semibold truncate">{m.label}</span>
+                                                <span className="font-mono font-bold tabular-nums shrink-0">
+                                                    {m.total_score ?? 'Menunggu'}
+                                                </span>
+                                            </div>
+                                            <div className="h-1.5 w-full rounded-full bg-white/20 overflow-hidden">
+                                                <div
+                                                    className={`h-full rounded-full ${
+                                                        m.is_complete ? 'bg-emerald-300' : 'bg-amber-300'
+                                                    }`}
+                                                    style={{ width: `${m.total_score ? pct : 0}%` }}
+                                                />
+                                            </div>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/15 text-xs">
+                                <div className="flex items-center gap-2">
+                                    <span className="text-blue-100 text-[11px]">Pilih Bulan:</span>
+                                    <input
+                                        type="month"
+                                        value={live.month}
+                                        onChange={(e) =>
+                                            e.target.value &&
+                                            reloadParams({ month: e.target.value, tab: 'performance' })
+                                        }
+                                        className="rounded-lg border border-white/25 bg-white/15 px-2.5 py-1 text-xs font-mono text-white"
+                                    />
+                                </div>
+                                <a
+                                    href={`/reports/employee-dossier/${emp.id}/pdf${
+                                        props.selectedPeriodId ? `?period_id=${props.selectedPeriodId}` : ''
+                                    }`}
+                                    className="inline-flex items-center rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-[#1E4D8C] hover:bg-blue-50"
+                                >
+                                    Unduh Rapor PDF
+                                </a>
+                            </div>
+                        </section>
+                    );
+                })()}
+
+                {/* Header card + Quick Module Score Overview Strip (Admin/HRD View) */}
+                {!props.isSelfRoute && (
                 <section className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 space-y-4">
                     <div className="flex flex-wrap items-start justify-between gap-4">
                         <div className="space-y-1">
@@ -579,7 +694,7 @@ export default function EmployeeShow() {
                         <div className="border-t border-slate-100 pt-3.5 space-y-2">
                             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                                 <span className="font-semibold text-slate-600">
-                                    Ringkasan 6 Penilaian Aktif ·{' '}
+                                    Ringkasan {live.total_modules} Penilaian Aktif ·{' '}
                                     <span className="font-normal text-slate-500">{live.label}</span>
                                 </span>
                                 <button
@@ -631,6 +746,7 @@ export default function EmployeeShow() {
                         </div>
                     )}
                 </section>
+                )}
 
                 {/* Tab bar — Zero-refresh client-side switch */}
                 <div className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto">
@@ -882,18 +998,18 @@ export default function EmployeeShow() {
                             ) : (
                                 <p className="text-slate-500">
                                     Skor komposit resmi periode ini belum dikalkulasi di Scoring Engine.
-                                    Di bawah ini ditampilkan evaluasi live seluruh 6 modul penilaian secara real-time.
+                                    Di bawah ini ditampilkan evaluasi live seluruh {live?.total_modules ?? 6} modul penilaian aktif secara real-time.
                                 </p>
                             )}
                         </section>
 
-                        {/* All 6 Live Module Assessments with Full Indicator Breakdown */}
+                        {/* All Live Module Assessments with Full Indicator Breakdown */}
                         {live && (
                             <section className="space-y-3">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div>
                                         <h2 className="text-sm font-semibold text-slate-900">
-                                            Detail Lengkap 6 Modul Penilaian (Live)
+                                            Detail Lengkap {live.total_modules} Modul Penilaian (Live)
                                         </h2>
                                         <p className="text-[11px] text-slate-500">
                                             Rentang evaluasi: <strong>{live.label}</strong>

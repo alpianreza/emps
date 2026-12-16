@@ -48,6 +48,18 @@ interface EmployeeRow {
     notes: string | null;
 }
 
+interface BulkProvisionReport {
+    token: string | null;
+    dept_label: string;
+    total_candidates: number;
+    created_count: number;
+    reset_count: number;
+    skipped_existing: number;
+    skipped_privileged: number;
+    skipped_conflicts: number;
+    total_generated: number;
+}
+
 interface MasterlistReport {
     total_read: number;
     created: number;
@@ -158,6 +170,10 @@ export default function EmployeesIndex({
         flash.masterlistReport && typeof flash.masterlistReport === 'object'
             ? (flash.masterlistReport as MasterlistReport)
             : null;
+    const bulkProvisionReport =
+        flash.bulkProvisionReport && typeof flash.bulkProvisionReport === 'object'
+            ? (flash.bulkProvisionReport as BulkProvisionReport)
+            : null;
 
     const [searchInput, setSearchInput] = useState(filters.search);
     const [busy, setBusy] = useState(false);
@@ -167,6 +183,13 @@ export default function EmployeesIndex({
     const [editingEmp, setEditingEmp] = useState<EmployeeRow | null>(null);
     const [movingEmp, setMovingEmp] = useState<EmployeeRow | null>(null);
     const [showMasterlist, setShowMasterlist] = useState(false);
+    const [showBulkProvision, setShowBulkProvision] = useState(false);
+    const [bpDeptId, setBpDeptId] = useState<string>(
+        filters.departmentId ? String(filters.departmentId) : '',
+    );
+    const [bpResetExisting, setBpResetExisting] = useState(false);
+    const [bpConfirmReset, setBpConfirmReset] = useState(false);
+    const [bpBusy, setBpBusy] = useState(false);
 
     // Create / Edit fields
     const [fCode, setFCode] = useState('');
@@ -432,6 +455,28 @@ export default function EmployeesIndex({
         );
     }
 
+    function submitBulkProvision(e: React.FormEvent) {
+        e.preventDefault();
+        if (bpBusy) return;
+        setBpBusy(true);
+        router.post(
+            '/employees/bulk-provision',
+            {
+                department_id: bpDeptId ? Number(bpDeptId) : null,
+                reset_existing: bpResetExisting,
+                confirm_reset: bpConfirmReset,
+            },
+            {
+                preserveState: true,
+                preserveScroll: true,
+                onSuccess: () => {
+                    setBpConfirmReset(false);
+                },
+                onFinish: () => setBpBusy(false),
+            },
+        );
+    }
+
     const firstError = Object.values(errors)[0] ?? null;
 
     return (
@@ -456,6 +501,22 @@ export default function EmployeesIndex({
                             >
                                 Riwayat Mutasi
                             </Link>
+                            {canUpdate && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setBpDeptId(
+                                            filters.departmentId ? String(filters.departmentId) : '',
+                                        );
+                                        setBpResetExisting(false);
+                                        setBpConfirmReset(false);
+                                        setShowBulkProvision(true);
+                                    }}
+                                    className="rounded-lg border border-[#1E4D8C] bg-[#EEF4FC] px-3.5 py-2 text-xs font-semibold text-[#1E4D8C] hover:bg-[#DCEAF9] cursor-pointer"
+                                >
+                                    Generate Akun Massal
+                                </button>
+                            )}
                             {canCreate && (
                                 <>
                                     <button
@@ -1510,6 +1571,125 @@ export default function EmployeesIndex({
                             className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
                         >
                             {busy ? 'Mengimpor...' : 'Jalankan Impor Masterlist'}
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+
+            {/* Bulk Account Provisioning Modal */}
+            <Modal
+                open={showBulkProvision}
+                onClose={() => !bpBusy && setShowBulkProvision(false)}
+                preventClose={bpBusy}
+                size="md"
+                title="Generate Akun Portal Karyawan Massal"
+                subtitle="Buat akun login NIK & kata sandi sementara secara otomatis, lalu unduh rekap Excel (.xlsx) untuk dibagikan HRD."
+            >
+                <form onSubmit={submitBulkProvision} className="space-y-4 text-xs">
+                    <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                            Target Departemen / Line
+                        </label>
+                        <select
+                            value={bpDeptId}
+                            onChange={(e) => setBpDeptId(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                        >
+                            <option value="">Semua Departemen Aktif</option>
+                            {departments.map((d) => (
+                                <option key={d.id} value={d.id}>
+                                    {d.name} ({d.code})
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] text-slate-600 space-y-1">
+                        <p>
+                            • Secara default hanya karyawan aktif yang <strong>belum punya akun</strong>{' '}
+                            yang akan dibuatkan akun baru (peran <code>Employee</code>).
+                        </p>
+                        <p>
+                            • Akun manajemen / admin (Super Admin, HRD, SPV, dll.) selalu dilindungi dan
+                            tidak pernah direset massal.
+                        </p>
+                    </div>
+
+                    <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                            type="checkbox"
+                            checked={bpResetExisting}
+                            onChange={(e) => {
+                                setBpResetExisting(e.target.checked);
+                                if (!e.target.checked) setBpConfirmReset(false);
+                            }}
+                            className="mt-0.5 rounded border-slate-300"
+                        />
+                        <span>Reset ulang kata sandi karyawan yang sudah memiliki akun portal</span>
+                    </label>
+
+                    {bpResetExisting && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2">
+                            <label className="flex items-start gap-2 text-xs text-amber-900 cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    checked={bpConfirmReset}
+                                    onChange={(e) => setBpConfirmReset(e.target.checked)}
+                                    className="mt-0.5 rounded border-amber-400"
+                                />
+                                <span>
+                                    Saya mengonfirmasi reset ulang kata sandi akun karyawan yang sudah
+                                    ada (karyawan wajib mengganti sandi saat login berikutnya).
+                                </span>
+                            </label>
+                            {errors.confirm_reset && (
+                                <p className="text-red-600">{errors.confirm_reset}</p>
+                            )}
+                        </div>
+                    )}
+
+                    {bulkProvisionReport && (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 space-y-2.5">
+                            <div className="space-y-1 text-emerald-900">
+                                <p className="font-semibold">
+                                    Hasil Generate Akun ({bulkProvisionReport.dept_label})
+                                </p>
+                                <p className="font-mono text-[11px] text-emerald-800">
+                                    Baru: {bulkProvisionReport.created_count} · Reset:{' '}
+                                    {bulkProvisionReport.reset_count} · Sudah Ada (dilewati):{' '}
+                                    {bulkProvisionReport.skipped_existing}
+                                    {bulkProvisionReport.skipped_privileged > 0
+                                        ? ` · Admin dilindungi: ${bulkProvisionReport.skipped_privileged}`
+                                        : ''}
+                                </p>
+                            </div>
+                            {bulkProvisionReport.token && bulkProvisionReport.total_generated > 0 && (
+                                <a
+                                    href={`/employees/bulk-provision/${bulkProvisionReport.token}/xlsx`}
+                                    className="inline-flex w-full items-center justify-center rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+                                >
+                                    Unduh Rekap NIK &amp; Kata Sandi Sementara (.xlsx) —{' '}
+                                    {bulkProvisionReport.total_generated} akun
+                                </a>
+                            )}
+                        </div>
+                    )}
+
+                    <div className="epms-modal-footer">
+                        <button
+                            type="button"
+                            disabled={bpBusy}
+                            onClick={() => setShowBulkProvision(false)}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                            Tutup
+                        </button>
+                        <button
+                            type="submit"
+                            disabled={bpBusy || (bpResetExisting && !bpConfirmReset)}
+                            className="rounded-lg bg-[#1E4D8C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D70] disabled:opacity-50 cursor-pointer"
+                        >
+                            {bpBusy ? 'Memproses Akun...' : 'Generate Akun Sekarang'}
                         </button>
                     </div>
                 </form>

@@ -1700,6 +1700,247 @@ pub async fn provision_account(
     })
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct BulkProvisionedRow {
+    pub employee_code: String,
+    pub full_name: String,
+    pub department_name: String,
+    pub position_name: String,
+    pub nik_login: String,
+    pub plain_password: String,
+    pub status_label: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BulkProvisionReport {
+    pub total_candidates: usize,
+    pub created_count: usize,
+    pub reset_count: usize,
+    pub skipped_existing: usize,
+    pub skipped_privileged: usize,
+    pub skipped_conflicts: usize,
+    pub rows: Vec<BulkProvisionedRow>,
+}
+
+/// Bulk-provisions portal login accounts for active/probation employees (optionally filtered by department).
+/// Never resets accounts holding non-Employee admin/manager roles.
+pub async fn bulk_provision_accounts(
+    department_id: Option<i64>,
+    reset_existing: bool,
+    actor_id: Option<i64>,
+    request: Option<&Request>,
+) -> laravel::Result<BulkProvisionReport> {
+    let emp_rows = db::query!(
+        "SELECT e.id, e.employee_code, e.full_name, e.email,
+                COALESCE(d.name, '-') AS dept_name,
+                COALESCE(p.name, '-') AS pos_name
+         FROM employees e
+         LEFT JOIN departments d ON d.id = e.department_id
+         LEFT JOIN positions p ON p.id = e.position_id
+         WHERE e.deleted_at IS NULL
+           AND e.employment_status IN ('active', 'probation')
+           AND (CAST({department_id} AS bigint) IS NULL OR e.department_id = CAST({department_id} AS bigint))
+         ORDER BY d.name ASC, e.employee_code ASC"
+    )
+    .select()
+    .await?;
+
+    let emp_role_id: i64 = match db::query!("SELECT id FROM roles WHERE name = {ROLE_EMPLOYEE} LIMIT 1")
+        .scalar()
+        .await?
+    {
+        Some(rid) => rid,
+        None => {
+            let r = db::query!(
+                "INSERT INTO roles (name, guard_name, created_at, updated_at)
+                 VALUES ({ROLE_EMPLOYEE}, 'web', NOW(), NOW()) RETURNING id"
+            )
+            .select_one()
+            .await?
+            .expect("employee role id");
+            r.try_get("id")?
+        }
+    };
+
+    // Batch-load existing users & privileged role holders to avoid N+1 queries
+    let user_rows = db::query!("SELECT id, employee_id, UPPER(COALESCE(username, '')) AS uname FROM users")
+        .select()
+        .await?;
+    let mut user_by_emp: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+    let mut username_owner: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    for ur in user_rows {
+        let uid: i64 = ur.try_get("id")?;
+        let eid: Option<i64> = ur.try_get("employee_id")?;
+        let uname: String = ur.try_get("uname")?;
+        if let Some(emp_id) = eid {
+            user_by_emp.entry(emp_id).or_insert(uid);
+        }
+        if !uname.is_empty() {
+            username_owner.entry(uname).or_insert(uid);
+        }
+    }
+
+    let priv_rows = db::query!(
+        "SELECT DISTINCT mhr.model_id
+         FROM model_has_roles mhr
+         INNER JOIN roles r ON r.id = mhr.role_id
+         WHERE mhr.model_type = {SPATIE_USER_MODEL_TYPE}
+           AND r.name <> {ROLE_EMPLOYEE}"
+    )
+    .select()
+    .await?;
+    let mut privileged_uids: std::collections::HashSet<i64> = std::collections::HashSet::with_capacity(priv_rows.len());
+    for pr in priv_rows {
+        privileged_uids.insert(pr.try_get("model_id")?);
+    }
+
+    let mut created_count = 0usize;
+    let mut reset_count = 0usize;
+    let mut skipped_existing = 0usize;
+    let mut skipped_privileged = 0usize;
+    let mut skipped_conflicts = 0usize;
+    let mut generated_rows: Vec<BulkProvisionedRow> = Vec::new();
+    let total_candidates = emp_rows.len();
+
+    for er in emp_rows {
+        let emp_id: i64 = er.try_get("id")?;
+        let nik_login = er.try_get::<String>("employee_code")?.trim().to_ascii_uppercase();
+        if nik_login.is_empty() {
+            skipped_conflicts += 1;
+            continue;
+        }
+        let full_name: String = er.try_get("full_name")?;
+        let dept_name: String = er.try_get("dept_name")?;
+        let pos_name: String = er.try_get("pos_name")?;
+        let email_opt = er
+            .try_get::<Option<String>>("email")?
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        let existing_uid = user_by_emp.get(&emp_id).copied();
+        if let Some(uid) = existing_uid {
+            if !reset_existing {
+                skipped_existing += 1;
+                continue;
+            }
+            if privileged_uids.contains(&uid) {
+                skipped_privileged += 1;
+                continue;
+            }
+        }
+
+        if let Some(&owner_uid) = username_owner.get(&nik_login)
+            && Some(owner_uid) != existing_uid
+        {
+            skipped_conflicts += 1;
+            continue;
+        }
+
+        let plain_password = generate_secure_password();
+        let hashed = hash::make(&plain_password).await?;
+        let hashed_str = hashed.as_str().to_string();
+
+        let (uid, status_label) = if let Some(id) = existing_uid {
+            db::query!(
+                "UPDATE users
+                 SET name = {full_name},
+                     username = {nik_login},
+                     password = {hashed_str},
+                     is_active = true,
+                     must_change_password = true,
+                     password_sent_at = NULL,
+                     updated_at = NOW()
+                 WHERE id = {id}"
+            )
+            .update()
+            .await?;
+            reset_count += 1;
+            (id, "Sandi Direset".to_string())
+        } else {
+            // Avoid email unique constraint conflict if an employee shares an email with an existing user
+            let safe_email = if let Some(ref em) = email_opt {
+                let ecnt: i64 = db::query!(
+                    "SELECT COUNT(*) FROM users WHERE LOWER(COALESCE(email, '')) = {em}"
+                )
+                .scalar()
+                .await?
+                .unwrap_or(0);
+                if ecnt > 0 { None } else { Some(em.clone()) }
+            } else {
+                None
+            };
+            let row = db::query!(
+                "INSERT INTO users
+                    (employee_id, name, username, email, password, is_active, must_change_password,
+                     password_sent_at, created_at, updated_at)
+                 VALUES
+                    ({emp_id}, {full_name}, {nik_login}, {safe_email}, {hashed_str}, true, true,
+                     NULL, NOW(), NOW())
+                 RETURNING id"
+            )
+            .select_one()
+            .await?
+            .expect("bulk provisioned user id");
+            let new_uid: i64 = row.try_get("id")?;
+            user_by_emp.insert(emp_id, new_uid);
+            username_owner.insert(nik_login.clone(), new_uid);
+            created_count += 1;
+            (new_uid, "Akun Baru".to_string())
+        };
+
+        db::query!(
+            "INSERT INTO model_has_roles (role_id, model_type, model_id)
+             VALUES ({emp_role_id}, {SPATIE_USER_MODEL_TYPE}, {uid})
+             ON CONFLICT DO NOTHING"
+        )
+        .insert()
+        .await?;
+
+        generated_rows.push(BulkProvisionedRow {
+            employee_code: nik_login.clone(),
+            full_name,
+            department_name: dept_name,
+            position_name: pos_name,
+            nik_login,
+            plain_password,
+            status_label,
+        });
+    }
+
+    let audit_val = json!({
+        "department_id": department_id,
+        "reset_existing": reset_existing,
+        "total_candidates": total_candidates,
+        "created_count": created_count,
+        "reset_count": reset_count,
+        "skipped_existing": skipped_existing,
+        "skipped_privileged": skipped_privileged,
+        "skipped_conflicts": skipped_conflicts,
+    });
+    audit::record(
+        actor_id,
+        "employee_accounts_bulk_provisioned",
+        AUDITABLE_USER,
+        None,
+        None,
+        Some(&audit_val),
+        Some("Generate akun portal karyawan secara massal"),
+        None,
+        request,
+    )
+    .await?;
+
+    Ok(BulkProvisionReport {
+        total_candidates,
+        created_count,
+        reset_count,
+        skipped_existing,
+        skipped_privileged,
+        skipped_conflicts,
+        rows: generated_rows,
+    })
+}
+
 pub async fn change_own_password(
     user: &User,
     current_password: &str,

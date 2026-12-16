@@ -13,6 +13,7 @@ pub mod excel_importers;
 pub mod five_s;
 pub mod hse;
 pub mod ie;
+pub mod office_review;
 pub mod production;
 pub mod qc;
 

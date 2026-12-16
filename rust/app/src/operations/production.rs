@@ -1421,6 +1421,11 @@ pub async fn evaluate(
             executed_formulas: BTreeMap::new(),
         });
     }
+    if let Some(ref prof) = profile
+        && crate::operations::office_review::is_non_production_profile_code(&prof.code)
+    {
+        return crate::operations::office_review::evaluate(employee_id, period_start, period_end).await;
+    }
     let cfg = resolve_for_module(profile.as_ref(), AssessmentSource::Production, period_end, smv_enabled).await?;
 
     if !cfg.is_valid {

@@ -49,6 +49,7 @@ export default function Dashboard(props: PageProps) {
         { href: '/ranking', title: 'Peringkat Karyawan', desc: 'Peringkat adil per departemen, bagian, atau jabatan.', show: can('ranking.view') },
         { href: '/reports', title: 'Pusat Laporan (PDF & Excel)', desc: 'Unduh 9 jenis laporan resmi dalam format PDF dan Excel.', show: can('reports.view') },
         { href: '/hrd', title: 'Penilaian HRD', desc: 'Kehadiran, ketepatan waktu, catatan SP, jam kerja, dan pelatihan tambahan.', show: can('hrd.view') },
+        { href: '/office-reviews', title: 'Kinerja Office & Staf', desc: 'Penilaian bulanan atasan (SLA, kualitas kerja, inisiatif) untuk departemen non-produksi.', show: can('hrd.view') || can('production.view') || can('scoring.view') },
         { href: '/production', title: 'Penilaian Produksi', desc: 'Target harian, output per line, dan impor jadwal target mingguan.', show: can('production.view') },
         { href: '/qc', title: 'Quality Control (QC)', desc: 'Inspeksi QC Finishing, QC Endline, QC Inline, dan rincian cacat produk.', show: can('qc.view') },
         { href: '/ie', title: 'IE & Matriks Keterampilan (A–D)', desc: 'Penilaian keterampilan mesin/operasi karyawan dengan grade A–D.', show: can('ie.view') },

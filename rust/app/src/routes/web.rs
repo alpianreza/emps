@@ -4,8 +4,8 @@ use laravel::prelude::*;
 use laravel::time::ToSpan;
 
 use crate::http::handlers::{
-    auth, dashboard, employees, five_s, governance, hrd, holidays, hse, ie, kpi, organization, production, qc, reports,
-    scoring,
+    auth, dashboard, employees, five_s, governance, hrd, holidays, hse, ie, kpi, office_reviews, organization,
+    production, qc, reports, scoring,
 };
 use crate::http::middleware::ensure_active_user;
 
@@ -101,6 +101,10 @@ pub fn routes(route: &mut Router) {
             .middleware(Timeout::after(10.minutes()));
 
         // Wave 4: Operational Modules (Non-HRD)
+        route.get("/office-reviews", office_reviews::index);
+        route.post("/office-reviews", office_reviews::store);
+        route.post("/office-reviews/{id}/delete", office_reviews::destroy);
+
         route.get("/production", production::index);
         route.get("/production/lines/{id}", production::show_line);
         route.get("/production/line-manpower", production::line_manpower);
@@ -237,6 +241,13 @@ pub fn routes(route: &mut Router) {
             .middleware(LimitUploads::megabytes(10));
         route.post("/employees/{id}/documents/{doc_id}/delete", employees::destroy_document);
         route.post("/employees/{id}/provision-account", employees::store_provision_account);
+        route
+            .post("/employees/bulk-provision", employees::store_bulk_provision)
+            .middleware(Timeout::after(10.minutes()));
+        route.get(
+            "/employees/bulk-provision/{token}/xlsx",
+            employees::download_bulk_provision_xlsx,
+        );
         route.get(
             "/employees/{id}/documents/{doc_id}/download",
             employees::download_document,
